@@ -292,6 +292,21 @@
   section），List 的 Key 保持唯一，两组的目录折叠独立；组折叠状态
   `groupCollapsed` 缺省展开、独立于目录收起集。
 
+- **watch 自激励回环的三层修复（2026-11-29 二十三次决策）**：坑 6 修订的
+  实施定版。① 读命令在 `Run` 统一带 `GIT_OPTIONAL_LOCKS=0`（与
+  GIT_TERMINAL_PROMPT 同点）：status 不再机会式写 index.lock，回环的持续
+  写入源头消失，add/commit 等必需写不受影响；② `handleFsEvents` 的采集
+  命中口径不含 "." 全量提示（`collectHits`）——"." 无法归属到仓库，放行
+  即回环；diff/文件/目录重读仍响应 "."（读-only 无回环，保住丢失变更后
+  的内容恢复）；③ 采集收进 `collectChanges`/`applyCollectChanges`：在途
+  标记 + 待采集合（workspace 根层两字段），提示间隔短于采集耗时不再叠
+  并发轮次，落地后按最新模型补采一轮。Decision 十「多收无害」的边界
+  修订：多收在形成回环时有害，漏收由 15s 兜底与焦点刷新覆盖。
+  `TestReadStatusDoesNotRefreshIndex`（阴性对照证明夹具有效）、
+  `TestHandleFsEventsFullHintSkipsCollect`、`TestCollectChangesDedupsInFlight`
+  （手动排干队列模拟异步时序）三测试钉住。兜底扫描对已删除根目录停表
+  （os.Stat 失败即 return，root 在 startWatch 后不可变）。
+
 ## 踩过的坑（后来者必读）
 
 1. **帧内同步调用窗口 API 死锁**：MyGo 窗口调用 hop 主线程队列，view 帧与
@@ -327,6 +342,22 @@
 6. **Ignore 必须按路径任意段匹配**：嵌套仓库的 `.git`（zhimareview/.git）
    不在首段，漏排会让 git status 写 index 触发新 hint，形成
    「采集 → 写 index → hint → 再采集」的无限回环（界面持续闪烁 + git 进程风暴）。
+   **修订（2026-11-29，实测抓到残余通路）**：按段过滤只挡住 .git **内部**内容的
+   事件；`.git` 目录自身的目录项变化（status 刷新 index 改 .git 的 mtime）
+   归属父目录，mygo 以全量提示放行（根仓库是 "."，嵌套仓库落在仓库目录
+   路径上）——采集管线自己驱动自己：挂后台每 ~300ms 一轮 status，实测
+   40 秒 233 个 git 进程。修复三层：读命令统一 `GIT_OPTIONAL_LOCKS=0`
+   （status 不再写 .git，持续写入源头消失）；全量提示不再作为仓库重采集
+   依据（无法归属；仓库集合变化由 15s 兜底覆盖，.git-only 变化按设计由
+   焦点刷新覆盖，见决策二十三）；采集加在途去重（重叠轮次互相撞
+   index.lock，刷新全部失败后每轮都退化成全量扫描——这是 CPU 居高不下的
+   放大器）。已知取舍：根仓库根层直接新增/删除文件也以 "." 提示到达，
+   不再即时重采，等焦点刷新或下一次可归属提示；嵌套仓库的同类提示与
+   「根层直接变更」在提示粒度上无法区分，靠读命令不写 .git 兜底。
+   诊断取证（诊断会话实抓，探针为一次性脚本未入库）：原生
+   ReadDirectoryChangesW 探针确认事件流只剩
+   .git/index.lock churn 与 .git 目录项变化（除此之外全树零事件、无外部
+   写入者），git.exe 父链全部指向 zhimareview。
 7. **调试日志别写进被监听的目录**：crash.log 放 build/ 下时，打日志 → hint →
    打日志，自指回环。放 %TEMP%。
 8. **列表行用 ButtonBase，不用 Button**：Button 是「ButtonBase + 主题外观」，

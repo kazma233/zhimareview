@@ -49,8 +49,12 @@ func Run(dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, gitPath(), append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = dir
 	// GUI 没有可交互终端：禁止 git 等待终端输入（凭据提示会一直挂到超时）；
-	// 已配置的 credential helper 不受影响。
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	// 已配置的 credential helper 不受影响。GIT_OPTIONAL_LOCKS=0 禁掉读命令的
+	// 机会式 index 刷新（status 不再写 .git/index.lock）：这份写入既会与外部
+	// git 撞锁，又会被文件监听当成事件触发下一轮采集，形成
+	// 「采集 → 写 index → 提示 → 再采集」的自激励回环（决策坑 6）。
+	// add/commit 等必需写不受影响。
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	hideConsole(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

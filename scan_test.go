@@ -69,8 +69,8 @@ func TestStatusFailureKeepsOpenDiff(t *testing.T) {
 	if len(ws.changes) != 1 || ws.diffv.open == nil {
 		t.Fatalf("rescan treated failure as no changes: changes=%+v open=%v", ws.changes, ws.diffv.open != nil)
 	}
-	// watch 重采合并：同一保护
-	ws.handleFsEvents(root, []string{"."})
+	// watch 重采合并：同一保护（文件级 hint 命中仓库）
+	ws.handleFsEvents(root, []string{"base.txt"})
 	if len(ws.changes) != 1 || ws.diffv.open == nil {
 		t.Fatalf("watch merge treated failure as no changes: changes=%+v open=%v", ws.changes, ws.diffv.open != nil)
 	}

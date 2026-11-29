@@ -84,6 +84,13 @@ type workspace struct {
 	// 生产环境读写 application.cfg.Diff（见 diffPrefs）
 	localDiff   store.DiffPrefs
 	watchCancel context.CancelFunc
+	// collectInFlight 标记 watch 增量采集在途：提示间隔（300ms 合批）可能短于
+	// 一轮 git status（大仓库 + 杀软逐进程扫描），重叠轮次并发跑同一仓库的
+	// status 会互相撞 index.lock，刷新全部失败后 index 缓存建立不起来，每轮
+	// 都退化成全量扫描的最贵路径。在途时把受影响仓库并入 collectPending，
+	// 由 applyCollectChanges 落地后统一补采一轮。
+	collectInFlight bool
+	collectPending  map[string]bool
 
 	// 视图分区（值字段，永远在场；字段与其唯一写点见各分区类型）
 	tree   changeTreePane

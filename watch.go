@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -36,8 +37,8 @@ func (s *watchSched) push(paths []string) {
 	s.pending = append(s.pending, paths...)
 }
 
-// flush 取出待处理批；无批返回 false。「.」全量提示限流：处理已经很贵
-// （全仓库重采集 + 打开内容重载），系统缓冲抖动时会连续到达，1 秒内只
+// flush 取出待处理批；无批返回 false。「.」全量提示限流：处理（打开内容
+// 重载 + 目录列表重读）落在每一批上，系统缓冲抖动时会连续到达，1 秒内只
 // 放行一次，限流丢弃整批；普通批不受限流。lastFullFlush 只随放行的
 // 「.」批更新——普通批放行不续延限流窗口。
 func (s *watchSched) flush(now time.Time) ([]string, bool) {
@@ -129,12 +130,19 @@ func (ws *workspace) startWatch() {
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		root := ws.root
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				found := git.FindRepos(ws.root)
+				// 根目录已被外部删除：仓库集合不可能再有变化，兜底扫描失去
+				// 对象，停表空转。root 在 startWatch 后不可变（换目录经
+				// chooseDir 重走 startWatch），与上面的监听 goroutine 同源。
+				if _, err := os.Stat(root); err != nil {
+					return
+				}
+				found := git.FindRepos(root)
 				if ws.post == nil {
 					continue
 				}
@@ -200,25 +208,33 @@ func pathsContainAll(paths []string) bool {
 	return false
 }
 
+// hintHitAny 报告提示批 paths 里是否存在命中 abs 的提示（hitHint 双向
+// 匹配，覆盖「事件粗于/细于目标」两个方向）。includeFull=false 跳过 "."
+// 全量提示：采集口径专用——它无法归属到具体仓库（见 handleFsEvents）；
+// diff/文件/目录重读需要它（读-only 无回环）。
+func hintHitAny(root string, paths []string, abs string, includeFull bool) bool {
+	for _, p := range paths {
+		if p == "." && !includeFull {
+			continue
+		}
+		if hitHint(root, p, abs) {
+			return true
+		}
+	}
+	return false
+}
+
 // handleFsEvents 按事件提示刷新对应内容（主线程调用）。
 func (ws *workspace) handleFsEvents(root string, paths []string) {
 	if ws.mode != "work" || ws.root != root {
 		return
 	}
-	hits := func(abs string) bool {
-		for _, p := range paths {
-			if hitHint(root, p, abs) {
-				return true
-			}
-		}
-		return false
-	}
 	// 打开中的 diff 或文件内容变化 → 重读（提示是目录级，是否真的变化由
 	// 重读结果判定，内容相同不动已打开的会话）
-	if ws.diffv.open != nil && hits(ws.diffv.target()) {
+	if ws.diffv.open != nil && hintHitAny(root, paths, ws.diffv.target(), true) {
 		ws.reloadDiff()
 	}
-	if ws.dirs.file != nil && hits(ws.dirs.file.abs) {
+	if ws.dirs.file != nil && hintHitAny(root, paths, ws.dirs.file.abs, true) {
 		ws.reloadOpenFile()
 	}
 	// 目录模式：受影响的已加载目录重读
@@ -231,49 +247,88 @@ func (ws *workspace) handleFsEvents(root string, paths []string) {
 		}
 		var affected []string
 		for _, target := range targets {
-			for _, p := range paths {
-				// hitHint 双向匹配已覆盖「事件粗于/细于目标」两个方向
-				if hitHint(root, p, target) {
-					affected = append(affected, target)
-					break
-				}
+			if hintHitAny(root, paths, target, true) {
+				affected = append(affected, target)
 			}
 		}
 		if len(affected) > 0 {
 			ws.reloadDirs(affected)
 		}
 	}
-	// 受影响仓库 → 后台重新采集（主线程不做 git 调用）
-	scoped := map[string]bool{}
-	for _, r := range ws.repos {
-		if hits(r.Path) {
-			scoped[r.Path] = true
-		}
-	}
-	if len(scoped) == 0 {
-		return
-	}
+	// 受影响仓库 → 后台重新采集（主线程不做 git 调用）。采集口径不含 "."
+	// 全量提示：它无法归属到具体仓库，而根仓库 .git 的目录项变化（status
+	// 刷新 index 改 .git 的 mtime）恰以 "." 提示到达，放行会让采集管线
+	// 自己驱动自己（「采集 → 写 index → 提示 → 再采集」自激励回环，决策
+	// 坑 6 的另一半）。归属缺口由两条既有路径补：仓库集合变化走 15s 兜底
+	// 扫描，.git-only 变化按设计走焦点刷新（refreshOnDemand）。嵌套仓库的
+	// 同类提示落在仓库目录路径上、与「根层直接新增文件」无法区分，只能靠
+	// 读命令不写 .git 兜底（GIT_OPTIONAL_LOCKS=0）。
 	var repos []git.Repo
 	for _, r := range ws.repos {
-		if scoped[r.Path] {
+		if hintHitAny(root, paths, r.Path, false) {
 			repos = append(repos, r)
 		}
 	}
+	if len(repos) == 0 {
+		return
+	}
+	ws.collectChanges(repos, root)
+}
+
+// collectChanges 发起一轮 watch 增量采集（主线程调用）。采集没有天然的
+// 「完成」信号，提示间隔短于采集耗时时新批会直接叠上来：并发轮次跑同一
+// 批仓库的 git status，互相撞 index.lock，刷新全部失败后 index 缓存永远
+// 建立不起来，每轮都走全量扫描的最贵路径。在途时不叠加新轮，受影响仓库
+// 并入待采集合，落地后统一补采一轮。
+func (ws *workspace) collectChanges(repos []git.Repo, root string) {
+	if ws.collectInFlight {
+		if ws.collectPending == nil {
+			ws.collectPending = map[string]bool{}
+		}
+		for _, r := range repos {
+			ws.collectPending[r.Path] = true
+		}
+		return
+	}
+	ws.collectInFlight = true
 	loadAsync(ws, func() git.CollectChangesResult { return git.CollectChangesChecked(repos) },
-		func(r git.CollectChangesResult) {
-			// 期间已切走（回选择态/换目录）时作废
-			if ws.mode != "work" || ws.root != root {
-				return
+		func(r git.CollectChangesResult) { ws.applyCollectChanges(root, repos, r) })
+}
+
+// applyCollectChanges 结算一轮采集。在途标记先无条件复位（结果是否作废
+// 都不影响「采集已结束」），待采集合再按落定后的模型补采。
+func (ws *workspace) applyCollectChanges(root string, repos []git.Repo, r git.CollectChangesResult) {
+	ws.collectInFlight = false
+	pending := ws.collectPending
+	ws.collectPending = nil
+	// 期间已切走（回选择态/换目录）时作废
+	if ws.mode != "work" || ws.root != root {
+		return
+	}
+	scoped := map[string]bool{}
+	for _, repo := range repos {
+		scoped[repo.Path] = true
+	}
+	// 读取失败的仓库沿用上一版条目：从受影响集合里摘掉，合并视为
+	// 未变化——否则瞬态失败会被当成「这个仓库没有改动了」
+	for path := range r.Failed {
+		delete(scoped, path)
+	}
+	if ws.mergeChanges(r.Changes, scoped) {
+		ws.applyChangedModel()
+	}
+	// 在途期间到达的提示合并成补采集：按当前模型取仓库（集合可能已变）
+	if len(pending) > 0 {
+		var more []git.Repo
+		for _, repo := range ws.repos {
+			if pending[repo.Path] {
+				more = append(more, repo)
 			}
-			// 读取失败的仓库沿用上一版条目：从受影响集合里摘掉，合并视为
-			// 未变化——否则瞬态失败会被当成「这个仓库没有改动了」
-			for path := range r.Failed {
-				delete(scoped, path)
-			}
-			if ws.mergeChanges(r.Changes, scoped) {
-				ws.applyChangedModel()
-			}
-		})
+		}
+		if len(more) > 0 {
+			ws.collectChanges(more, root)
+		}
+	}
 }
 
 // mergeChanges 用 fresh 替换受影响仓库的条目，其余仓库保持；返回是否有变

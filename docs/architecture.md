@@ -34,7 +34,8 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 ## 关键实现说明
 
 - **线程模型**：MyGo 的 view 在主线程逐帧构建；窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程；`App.Path` 只加锁读配置不 hop 队列，线程安全。
-- **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——watcher 触发的 `git status`（opportunistic 更新 index）与用户暂存并发时会撞锁。
+- **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。
+- **watch 刷新口径**：可归属的目录级提示触发仓库重采（在途去重，落地后补采）；"." 全量提示只做打开内容/目录列表的读-only 重载，不触发重采集——它无法归属到仓库，根仓库 `.git` 的目录项变化恰以它到达（决策二十三）。仓库集合变化由 15s 兜底扫描覆盖，.git-only 变化由焦点刷新覆盖。
 - **测试**：`ui.NewTester` 无窗口渲染视图直接断言（Go 单测级，秒级）；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。
 - **挂载契约**：内容必须在 `Children` 闭包内创建，闭包外建的元素不会挂载。
 - **有状态控件**：Tabs / Segmented / Combobox / TextInput / Split / 两棵树构建前统一加 `c.Key`，否则重建后状态错乱。

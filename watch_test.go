@@ -128,9 +128,11 @@ func TestHandleFsEventsClosesGoneDiff(t *testing.T) {
 	}
 }
 
-// 事件命中仓库 → 管线重采合并：受影响仓库条目被替换、派生行重建
-// （headless 下同步落地；"." 是系统丢失变更后的全量提示）。
-func TestHandleFsEventsCollectMerge(t *testing.T) {
+// 全量提示（"."）不触发仓库重采：它无法归属到具体仓库，而根仓库 .git 的
+// 目录项变化（status 刷新 index 改 .git 的 mtime）恰以 "." 提示到达——放行
+// 会让采集管线自己驱动自己（自激励回环，决策坑 6 修订）。可归属的文件级
+// 提示仍触发重采合并（另一路覆盖见 TestHandleFsEventsCollectDeepHint）。
+func TestHandleFsEventsFullHintSkipsCollect(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
 	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\nv2\n"), 0o644); err != nil {
@@ -144,13 +146,18 @@ func TestHandleFsEventsCollectMerge(t *testing.T) {
 	if len(ws.changes) != 1 {
 		t.Fatalf("changes = %d, want 1 unstaged entry", len(ws.changes))
 	}
-	// 工作区改回基线（变干净）→ 全量事件触发重采，合并后条目清空
+	// 工作区改回基线（变干净）→ "." 全量提示到达也不重采，条目保持
 	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ws.handleFsEvents(root, []string{"."})
+	if len(ws.changes) != 1 {
+		t.Fatalf("changes = %d after full hint, want uncollected", len(ws.changes))
+	}
+	// 可归属的文件级提示仍触发重采，合并后条目清空
+	ws.handleFsEvents(root, []string{"base.txt"})
 	if len(ws.changes) != 0 {
-		t.Fatalf("changes = %d after full-flush event, want merged to 0", len(ws.changes))
+		t.Fatalf("changes = %d after file hint, want merged to 0", len(ws.changes))
 	}
 	// 派生行同步重建：两组都空，干净仓库不再作为空节点出现
 	if len(ws.tree.rows) != 0 || len(ws.tree.flatRows) != 0 {

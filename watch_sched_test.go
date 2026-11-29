@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,5 +232,79 @@ func TestHandleFsEventsCollectDeepHint(t *testing.T) {
 	ws.handleFsEvents(root, []string{"base.txt"})
 	if len(ws.changes) != 0 {
 		t.Fatalf("changes = %d after file-level hint, want merged to 0", len(ws.changes))
+	}
+}
+
+// 采集在途去重：采集进行中到达的提示并入待采集合，落地后补采一轮，不
+// 叠加并发轮次——重叠的 git status 会互相撞 index.lock，刷新全部失败后
+// index 缓存建立不起来，每轮都退化成全量扫描。post 换成手动排干的队列
+// 模拟异步时序（headless 默认同步，走不到在途分支）。
+func TestCollectChangesDedupsInFlight(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	write(t, root+"/a.txt", "base\nv2\n")
+	write(t, root+"/b.txt", "new\n")
+
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+
+	var mu sync.Mutex
+	var queue []func()
+	ws.post = func(f func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		queue = append(queue, f)
+	}
+	queueLen := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(queue)
+	}
+
+	// 第一轮在途：落地回调入队，在途标记置位
+	ws.collectChanges(repos, root)
+	if !ws.collectInFlight {
+		t.Fatal("collect not marked in flight")
+	}
+	waitFor(t, func() bool { return queueLen() > 0 }, 5*time.Second, "collect apply not queued")
+	// 在途期间的第二次请求：并入待采集合，不叠加新轮
+	ws.collectChanges(repos, root)
+	if queueLen() != 1 {
+		t.Fatalf("queue = %d, want still 1 (no overlapping round)", queueLen())
+	}
+	if !ws.collectPending[root] {
+		t.Fatalf("pending = %v, want the repo queued", ws.collectPending)
+	}
+
+	// 排干第一轮：待采集合并成补采轮（回调经 goroutine 异步入队），在途
+	// 标记重新置位、集合清空
+	mu.Lock()
+	first := queue[0]
+	queue = queue[1:]
+	mu.Unlock()
+	first()
+	waitFor(t, func() bool { return queueLen() > 0 }, 5*time.Second, "follow-up round not enqueued")
+	if queueLen() != 1 {
+		t.Fatalf("queue = %d, want follow-up round enqueued", queueLen())
+	}
+	if !ws.collectInFlight || ws.collectPending != nil {
+		t.Fatalf("inFlight=%v pending=%v, want follow-up in flight with pending drained",
+			ws.collectInFlight, ws.collectPending)
+	}
+
+	// 排干补采轮：标记复位、集合清空，模型保持
+	mu.Lock()
+	second := queue[0]
+	queue = queue[1:]
+	mu.Unlock()
+	second()
+	if ws.collectInFlight || ws.collectPending != nil {
+		t.Fatalf("inFlight=%v pending=%v, want both settled", ws.collectInFlight, ws.collectPending)
+	}
+	if len(ws.changes) != 2 {
+		t.Fatalf("changes = %d, want 2 (a unstaged + b untracked) after rounds", len(ws.changes))
 	}
 }
