@@ -221,6 +221,34 @@ func TestTabBarRenameMenuEscapeCancels(t *testing.T) {
 	}
 }
 
+// tab 右键「复制 tab 名称」取展示名：自定义名优先，否则是目录名。
+func TestTabBarCopyNameFromMenu(t *testing.T) {
+	a, tt := tabApp(t)
+	if err := tt.RightClick("projA"); err != nil {
+		t.Fatalf("right click: %v", err)
+	}
+	if err := tt.ChooseMenuItem("复制 tab 名称"); err != nil {
+		t.Fatalf("choose copy name: %v", err)
+	}
+	tt.Frame()
+	if got := tt.Clipboard(); got != "projA" {
+		t.Fatalf("clipboard = %q, want projA", got)
+	}
+
+	a.tabs[0].tabMeta.name = "前端"
+	tt.Frame()
+	if err := tt.RightClick("前端"); err != nil {
+		t.Fatalf("right click renamed tab: %v", err)
+	}
+	if err := tt.ChooseMenuItem("复制 tab 名称"); err != nil {
+		t.Fatalf("choose copy renamed tab: %v", err)
+	}
+	tt.Frame()
+	if got := tt.Clipboard(); got != "前端" {
+		t.Fatalf("clipboard = %q, want custom tab name", got)
+	}
+}
+
 // 右键菜单预设颜色落到状态与会话，并在 tab 底边画出对应色条。
 func TestTabBarColorMenuPaintsBottomBar(t *testing.T) {
 	a, tt := tabApp(t)

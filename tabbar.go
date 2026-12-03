@@ -281,6 +281,9 @@ func tabView(c *ui.Context, a *application, tabs ui.TabsParts, i int, barH float
 		if m.Item("重命名").Disabled(editing).Chosen() {
 			ws.startTabRename()
 		}
+		if m.Item("复制 tab 名称").Chosen() {
+			c.WriteClipboard(name)
+		}
 		m.Submenu("颜色", func(sub *ui.Menu) {
 			// 自动色跟随路径规则；无颜色是显式覆盖（存 none），不能只用
 			// 空键表达——空键在规则命中时仍会被自动上色。
