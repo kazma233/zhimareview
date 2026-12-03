@@ -23,6 +23,23 @@ func tabApp(t *testing.T) (*application, *ui.Tester) {
 	return a, tt
 }
 
+// countColorBarPixels 统计 tab 底部色条区域中目标色的像素数；视觉断言
+// 共用同一扫描范围，避免每个测试各写一份几何。
+func countColorBarPixels(t *testing.T, tt *ui.Tester, label, close ui.Rect, want ui.Color) int {
+	t.Helper()
+	img := tt.Image()
+	n := 0
+	for y := int(label.Y + label.H/2); y < 28; y++ {
+		for x := int(label.X) - 8; x < int(close.X+close.W); x++ {
+			c := img.RGBAAt(x, y)
+			if c.R == want.R && c.G == want.G && c.B == want.B {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // 两个 work tab 都渲染出目录名，激活项默认会话里的第一个。
 func TestTabBarRendersTabs(t *testing.T) {
 	_, tt := tabApp(t)
@@ -229,31 +246,131 @@ func TestTabBarColorMenuPaintsBottomBar(t *testing.T) {
 	if !ok {
 		t.Fatalf("close button not found")
 	}
-	img := tt.Image()
 	want := ui.Hex("#ef4444")
-	found := 0
-	for y := int(label.Y + label.H/2); y < 28; y++ {
-		for x := int(label.X) - 8; x < int(close.X+close.W); x++ {
-			c := img.RGBAAt(x, y)
-			if c.R == want.R && c.G == want.G && c.B == want.B {
-				found++
-			}
-		}
-	}
-	if found < 10 {
+	if found := countColorBarPixels(t, tt, label, close, want); found < 10 {
 		t.Fatalf("color bar not painted: %d matching pixels", found)
 	}
-	// 「无颜色」清掉色条与会话值
+	// 「无颜色」是显式覆盖（none），不随后的自动配色规则改色
 	if err := tt.RightClick("projA"); err != nil {
 		t.Fatalf("right click: %v", err)
 	}
 	if err := tt.ChooseMenuItem("颜色", "无颜色"); err != nil {
-		t.Fatalf("clear color: %v", err)
+		t.Fatalf("set none: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if a.tabs[0].tabMeta.color != tabColorNone || a.sessionState().Tabs[0].Color != tabColorNone {
+		t.Fatalf("color = %q, session = %q; want none", a.tabs[0].tabMeta.color, a.sessionState().Tabs[0].Color)
+	}
+	// 「自动」清掉手动覆盖，回到规则/默认
+	if err := tt.RightClick("projA"); err != nil {
+		t.Fatalf("right click: %v", err)
+	}
+	if err := tt.ChooseMenuItem("颜色", "自动"); err != nil {
+		t.Fatalf("set auto: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
 	if a.tabs[0].tabMeta.color != "" || a.sessionState().Tabs[0].Color != "" {
-		t.Fatalf("color not cleared: %q", a.tabs[0].tabMeta.color)
+		t.Fatalf("color not auto: %q", a.tabs[0].tabMeta.color)
+	}
+}
+
+// 规则色只来自 config：tabMeta 保持空，底部色条按规则着色；手动色与
+// none 都优先于规则。
+func TestTabBarGroupRuleColor(t *testing.T) {
+	a, tt := tabApp(t)
+	a.cfg.TabGroups = []store.TabGroup{{Path: "/tmp/**", Color: tabColorGreen}}
+	tt.Frame()
+	tt.Frame()
+	ws := a.tabs[0]
+	if ws.tabMeta.color != "" || ws.effectiveTabColor() != tabColorGreen {
+		t.Fatalf("color = %q auto = %q, want rule green", ws.tabMeta.color, ws.effectiveTabColor())
+	}
+	label, ok := tt.Find("projA")
+	if !ok {
+		t.Fatalf("tab label not found")
+	}
+	close, ok := tt.Find("关闭标签页 projA")
+	if !ok {
+		t.Fatalf("close button not found")
+	}
+	want := ui.Hex("#10b981")
+	if found := countColorBarPixels(t, tt, label, close, want); found < 10 {
+		t.Fatalf("rule color bar not painted: %d matching pixels", found)
+	}
+
+	ws.setTabColor(tabColorRed)
+	if got := ws.effectiveTabColor(); got != tabColorRed {
+		t.Fatalf("manual color = %q, want red", got)
+	}
+	ws.setTabColor(tabColorNone)
+	if got := ws.effectiveTabColor(); got != tabColorNone {
+		t.Fatalf("none color = %q, want none", got)
+	}
+	tt.Frame()
+	tt.Frame()
+	if found := countColorBarPixels(t, tt, label, close, want); found != 0 {
+		t.Fatalf("none still painted %d rule pixels", found)
+	}
+}
+
+// 右键一级项打开应用级规则模态，并预填当前 tab 根路径。
+func TestTabBarGroupDialogOpensFromMenu(t *testing.T) {
+	a, tt := tabApp(t)
+	if err := tt.RightClick("projA"); err != nil {
+		t.Fatalf("right click: %v", err)
+	}
+	if err := tt.ChooseMenuItem("自动配色规则…"); err != nil {
+		t.Fatalf("open rules: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.tabGroups.open {
+		t.Fatal("rules dialog not open")
+	}
+	if !tt.HasText("自动配色规则") {
+		t.Fatalf("dialog title missing: %v", tt.Texts())
+	}
+	if a.tabGroups.path != "/tmp/projA" {
+		t.Fatalf("draft path = %q, want current root", a.tabGroups.path)
+	}
+}
+
+// 模态内添加/改色/删除即时写 config，并立即影响 tab 的有效颜色。
+func TestTabBarGroupDialogEditsRules(t *testing.T) {
+	a, tt := tabApp(t)
+	if err := tt.RightClick("projA"); err != nil {
+		t.Fatalf("right click: %v", err)
+	}
+	if err := tt.ChooseMenuItem("自动配色规则…"); err != nil {
+		t.Fatalf("open rules: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("添加"); err != nil {
+		t.Fatalf("add rule: %v", err)
+	}
+	tt.Frame()
+	if len(a.cfg.TabGroups) != 1 || a.cfg.TabGroups[0].Path != "/tmp/projA" || a.cfg.TabGroups[0].Color != tabColorBlue {
+		t.Fatalf("rules = %+v, want /tmp/projA blue", a.cfg.TabGroups)
+	}
+	if err := tt.Click("规则颜色 /tmp/projA 绿"); err != nil {
+		t.Fatalf("recolor rule: %v", err)
+	}
+	tt.Frame()
+	if a.cfg.TabGroups[0].Color != tabColorGreen {
+		t.Fatalf("rule color = %q, want green", a.cfg.TabGroups[0].Color)
+	}
+	if got := a.tabs[0].effectiveTabColor(); got != tabColorGreen {
+		t.Fatalf("tab color = %q, want green", got)
+	}
+	if err := tt.Click("删除规则 /tmp/projA"); err != nil {
+		t.Fatalf("delete rule: %v", err)
+	}
+	tt.Frame()
+	if len(a.cfg.TabGroups) != 0 {
+		t.Fatalf("rules = %+v, want empty after delete", a.cfg.TabGroups)
 	}
 }
 

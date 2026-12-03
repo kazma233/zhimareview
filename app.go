@@ -23,9 +23,11 @@ type application struct {
 	// userDir 是配置与会话的持久化目录（userDataDir）；空（headless
 	// 测试）= 不读写磁盘
 	userDir string
-	// cfg 是应用级配置（config.json）：diff 查看偏好全局一份，所有 tab
-	// 共享同一结构，显式切换时立即落盘
+	// cfg 是应用级配置（config.json）：diff 查看偏好与 tab 自动配色规则
+	// 全局一份，所有 tab 共享同一结构，显式切换时立即落盘
 	cfg store.Config
+	// tabGroups 是自动配色规则模态的编辑态；规则跨 tab 共享，归应用级
+	tabGroups tabGroupsPane
 	// tabScroll 是 tab 滚动区的横向偏移（TrackScroll 契约：状态挂应用，
 	// 跨帧保持滚动位置；tab 增删后越界由滚动容器钳回）
 	tabScroll ui.ScrollState
@@ -64,12 +66,15 @@ func newApplication(userDir string) *application {
 	a := restoreApplication(sess)
 	a.userDir = userDir
 	a.cfg = cfg
+	// 规则颜色与路径归应用层语义（主题色键/glob），store 只负责结构；
+	// 手改配置留下的非法项在这里统一丢弃，匹配侧因此不必反复校验路径。
+	a.cfg.TabGroups = sanitizeTabGroups(a.cfg.TabGroups)
 	return a
 }
 
-// saveConfig 持久化应用级配置（diff 查看偏好的显式切换触发）。偏好是
-// 小文件，同步写避免并发写互相覆盖；失败静默——内存值仍然生效，下次
-// 显式操作会重试。
+// saveConfig 持久化应用级配置（diff 偏好与自动配色规则的显式操作触发）。
+// 配置是小文件，同步写避免并发写互相覆盖；失败静默——内存值仍然生效，
+// 下次显式操作会重试。
 func (a *application) saveConfig() {
 	if a == nil || a.userDir == "" {
 		return
@@ -88,7 +93,10 @@ func restoreApplication(sess *store.Session) *application {
 			ws.root = tab.Root
 			ws.mode = "work"
 			ws.tabMeta.name = tab.Name
-			ws.tabMeta.color = tab.Color
+			// 旧会话里的无效色键不阻断自动配色规则；none 与预设色保留
+			if tab.Color == tabColorNone || tabColorValid(tab.Color) {
+				ws.tabMeta.color = tab.Color
+			}
 			a.tabs = append(a.tabs, ws)
 		}
 		if n := len(a.tabs); n > 0 {
@@ -348,6 +356,8 @@ func (a *application) view(c *ui.Context) {
 			errDialog(c, ws)
 			fetchAllDialog(c, ws)
 		}
+		// 自动配色规则是应用级的，不随 tab 切换丢失
+		tabGroupDialog(c, a)
 	})
 }
 

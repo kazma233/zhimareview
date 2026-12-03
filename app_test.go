@@ -208,6 +208,24 @@ func TestSessionStateCarriesTabMeta(t *testing.T) {
 	}
 }
 
+// 旧会话里的未知色键不阻断自动配色规则；none 与预设色保留。
+func TestRestoreTabColorSanitizes(t *testing.T) {
+	a := restoreApplication(&store.Session{
+		Tabs: []store.Tab{
+			{Root: "/a", Color: "neon"},
+			{Root: "/b", Color: tabColorNone},
+			{Root: "/c", Color: tabColorRed},
+		},
+		Active: 0,
+	})
+	if a.tabs[0].tabMeta.color != "" {
+		t.Errorf("unknown color = %q, want dropped", a.tabs[0].tabMeta.color)
+	}
+	if a.tabs[1].tabMeta.color != tabColorNone || a.tabs[2].tabMeta.color != tabColorRed {
+		t.Errorf("colors = %q/%q, want none/red", a.tabs[1].tabMeta.color, a.tabs[2].tabMeta.color)
+	}
+}
+
 // 会话恢复回填名称/颜色，tabTitle 优先自定义名。
 func TestRestoreTabMeta(t *testing.T) {
 	a := restoreApplication(&store.Session{

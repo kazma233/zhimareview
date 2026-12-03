@@ -1,6 +1,6 @@
 # AGENTS.md
 
-zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v0.10.0（go.mod 固定）。
+zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v0.11.1（go.mod 固定）。
 
 ## 通用
 

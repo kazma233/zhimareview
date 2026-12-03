@@ -11,10 +11,17 @@ import (
 const configVersion = 1
 
 // Config 是应用级配置（config.json），跨 tab 共享、重启后保留。
-// 目前只有 diff 查看偏好。
 type Config struct {
-	Version int       `json:"version"`
-	Diff    DiffPrefs `json:"diff"`
+	Version   int        `json:"version"`
+	Diff      DiffPrefs  `json:"diff"`
+	TabGroups []TabGroup `json:"tabGroups,omitempty"`
+}
+
+// TabGroup 是一条 tab 自动配色规则：按根路径 glob 命中后套用预设颜色键。
+// 规则归 config.json（所有 tab 共享）；tab 上的手动颜色仍归 session.json。
+type TabGroup struct {
+	Path  string `json:"path"`
+	Color string `json:"color"`
 }
 
 // DiffPrefs 是 diff 查看的全局偏好（三个开关各只有一个值，不按文件/tab

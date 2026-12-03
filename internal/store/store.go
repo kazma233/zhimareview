@@ -49,8 +49,9 @@ func RememberRecent(dir, root string) []string {
 	return out
 }
 
-// Tab 是会话里一个项目 tab：根目录 + 用户自定义的展示名与颜色键。
-// 名称/颜色为空表示按根目录自动命名、不设色；tab 内部的查看状态不恢复。
+// Tab 是会话里一个项目 tab：根目录 + 用户自定义的展示名与手动颜色键。
+// 名称/颜色为空表示按根目录自动命名、颜色跟随自动配色规则；颜色键
+// none 表示显式不上色。tab 内部的查看状态不恢复。
 type Tab struct {
 	Root  string `json:"root"`
 	Name  string `json:"name,omitempty"`

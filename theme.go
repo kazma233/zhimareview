@@ -103,10 +103,23 @@ const (
 	tabColorPurple = "purple"
 	tabColorPink   = "pink"
 	tabColorGray   = "gray"
+	// tabColorNone 是显式不上色：覆盖自动配色规则，区别于空键「自动」。
+	tabColorNone = "none"
 )
 
-// tabColor 把持久化的颜色键映射为令牌色；空键或未知键返回 false（不画
-// 色条），旧会话里的无效值因此自然退化为默认外观。
+// tabColorValid 判断 key 是否是规则可用的预设色；none/空键不是规则颜色。
+func tabColorValid(key string) bool {
+	switch key {
+	case tabColorRed, tabColorOrange, tabColorGreen, tabColorBlue,
+		tabColorPurple, tabColorPink, tabColorGray:
+		return true
+	default:
+		return false
+	}
+}
+
+// tabColor 把持久化的颜色键映射为令牌色；空键（自动）、none（显式不上色）
+// 与未知键返回 false（不画色条），旧会话里的无效值因此自然退化为默认外观。
 func (tk tokens) tabColor(key string) (ui.Color, bool) {
 	switch key {
 	case tabColorRed:

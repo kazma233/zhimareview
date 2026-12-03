@@ -148,8 +148,9 @@ func drawSolidArrow(p *ui.Painter, r ui.Rect, right bool, color ui.Color) {
 	p.FillPath(&path, color)
 }
 
-// tabColorMenu 是右键「颜色」子菜单的顺序与文案；颜色本身由 tokens 映射。
-var tabColorMenu = []struct{ key, label string }{
+// tabColorPresets 是颜色菜单与规则编辑器的顺序与文案；持久化的是 key。
+// 文案归 tab UI，色值与键映射仍归 theme.go。
+var tabColorPresets = []struct{ key, label string }{
 	{tabColorRed, "红"},
 	{tabColorOrange, "橙"},
 	{tabColorGreen, "绿"},
@@ -157,6 +158,16 @@ var tabColorMenu = []struct{ key, label string }{
 	{tabColorPurple, "紫"},
 	{tabColorPink, "粉"},
 	{tabColorGray, "灰"},
+}
+
+// tabColorLabel 返回预设色的中文名；none 与空键没有菜单文案。
+func tabColorLabel(key string) string {
+	for _, opt := range tabColorPresets {
+		if opt.key == key {
+			return opt.label
+		}
+	}
+	return ""
 }
 
 // tabView 渲染单个 tab：项目名 + 关闭钮。每个 tab 都有独立胶囊底做分割：
@@ -199,7 +210,7 @@ func tabView(c *ui.Context, a *application, tabs ui.TabsParts, i int, barH float
 		tab.Drag(i)
 	}
 	dragSrc, dragOver := ui.DragOver[int](tab)
-	color, hasColor := tk.tabColor(ws.tabMeta.color)
+	color, hasColor := tk.tabColor(ws.effectiveTabColor())
 	// 底部色条与拖拽插入线都画在内容之上：色条不占文字宽度，插入线
 	// 指示松手后源 tab 会落在目标的哪一侧（向右拖画右缘，向左拖画左缘）。
 	if hasColor || (dragOver && dragSrc != i) {
@@ -271,15 +282,29 @@ func tabView(c *ui.Context, a *application, tabs ui.TabsParts, i int, barH float
 			ws.startTabRename()
 		}
 		m.Submenu("颜色", func(sub *ui.Menu) {
-			if sub.Item("无颜色").Radio(ws.tabMeta.color == "").Chosen() {
+			// 自动色跟随路径规则；无颜色是显式覆盖（存 none），不能只用
+			// 空键表达——空键在规则命中时仍会被自动上色。
+			autoLabel := "自动"
+			if label := tabColorLabel(ws.autoTabColor()); label != "" {
+				autoLabel = "自动（" + label + "）"
+			}
+			if sub.Item(autoLabel).Radio(ws.tabMeta.color == "").Chosen() {
 				ws.setTabColor("")
 			}
-			for _, opt := range tabColorMenu {
+			if sub.Item("无颜色").Radio(ws.tabMeta.color == tabColorNone).Chosen() {
+				ws.setTabColor(tabColorNone)
+			}
+			sub.Separator()
+			for _, opt := range tabColorPresets {
 				if sub.Item(opt.label).Radio(ws.tabMeta.color == opt.key).Chosen() {
 					ws.setTabColor(opt.key)
 				}
 			}
 		})
+		m.Separator()
+		if m.Item("自动配色规则…").Chosen() && ws.app != nil {
+			ws.app.openTabGroupsDialog(ws.root)
+		}
 	})
 	// 只记非编辑态的宽度：编辑框按它定宽，避免输入框出现/消失时整条
 	// tab 变宽变窄，后面的 tab 在点击过程中移出指针落点。
@@ -341,8 +366,9 @@ func (ws *workspace) finishTabRename(commit bool) {
 	}
 }
 
-// setTabColor 落地右键菜单选择的颜色键；空串表示清除。颜色不影响其他
-// tab 状态，下一帧重绘即可，不需要走 tab 操作队列。
+// setTabColor 落地右键菜单选择的颜色键：空串=自动（跟随路径规则），
+// none=显式不上色，预设键=手动覆盖。颜色不影响其他 tab 状态，下一帧
+// 重绘即可，不需要走 tab 操作队列。
 func (ws *workspace) setTabColor(key string) {
 	if ws.tabMeta.color == key {
 		return

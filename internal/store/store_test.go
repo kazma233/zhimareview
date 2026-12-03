@@ -139,6 +139,26 @@ func TestConfigRoundtrip(t *testing.T) {
 	}
 }
 
+func TestConfigTabGroupsRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	want := []TabGroup{
+		{Path: "/Users/me/work", Color: "blue"},
+		{Path: "/Users/me/**/client", Color: "green"},
+	}
+	if err := SaveConfig(dir, Config{TabGroups: want}); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadConfig(dir).TabGroups
+	if len(got) != len(want) {
+		t.Fatalf("tab groups = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("tab groups[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
 func TestLoadConfigCorruptAndInvalid(t *testing.T) {
 	dir := t.TempDir()
 	// 损坏 → 默认值
