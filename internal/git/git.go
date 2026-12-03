@@ -169,6 +169,21 @@ func UnstageFiles(repoPath string, paths []string) error {
 	return err
 }
 
+// RestoreFiles 把文件在 index 与工作区都还原到 HEAD（整文件回滚）：
+// 一条 restore 同时覆盖已暂存与未暂存改动，改名要把新旧路径一起传入。
+// 新增文件在 HEAD 没有对象时由 restore 从 index 移除并删除工作区副本。
+func RestoreFiles(repoPath string, paths []string) error {
+	_, err := runWriteGit(repoPath, append([]string{"restore", "--source=HEAD", "--staged", "--worktree", "--"}, paths...)...)
+	return err
+}
+
+// RemoveAddedFile 删除已加入 index 的新增文件（index 与工作区一起）。
+// HEAD 尚未建立（unborn）时 RestoreFiles 没有来源可依，整文件回滚走 rm。
+func RemoveAddedFile(repoPath, path string) error {
+	_, err := runWriteGit(repoPath, "rm", "-f", "--", path)
+	return err
+}
+
 // CommitRepo 提交暂存区；无内容或身份未配置时 git 非零退出，由调用方展示。
 func CommitRepo(repoPath, message string) error {
 	_, err := runWriteGit(repoPath, "commit", "-m", message)

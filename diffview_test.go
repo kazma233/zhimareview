@@ -660,6 +660,9 @@ func TestDiffImageSidesRender(t *testing.T) {
 		if tt.HasText("旧版") || !tt.HasText("二进制文件") {
 			t.Errorf("texts = %q, want binary empty state without side labels", tt.Texts())
 		}
+		if !tt.HasText("无法以文本方式比较，可在侧栏列表右键暂存、取消暂存或还原文件") {
+			t.Errorf("texts = %q, want updated binary hint", tt.Texts())
+		}
 	})
 }
 

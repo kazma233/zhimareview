@@ -21,7 +21,7 @@ dialog.go            通用模态骨架：标题/副标题、分隔线、正文�
 widgets.go           复用组件：tapRow/badge/emptyState、侧栏树三件套 sideRow/sideRowView/treeList、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Handle.Bind 供打开请求聚焦）
 search.go            侧栏全局搜索（文件名/目录名/内容）
 sidebar.go           改动树构建（分区组、跨仓库折叠、状态色继承）与列表排序
-diffview.go          diff 视图接入（editor.DiffView + 落盘还原）、图片两侧并排对比与写操作编排
+diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还原）、图片两侧并排对比与写操作编排
 history.go           提交历史数据与管线（加载、分页、世代、筛选、详情、revert）
 historyview.go       提交历史页渲染（列表/表头/行/分支状态/提交详情 diff）
 repopicker.go        历史页仓库下拉（分支/ahead-behind 展示与过滤）
@@ -29,14 +29,14 @@ dirmode.go           目录树懒加载/拍平/聚合
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 theme.go             设计令牌：色调三层（主色/状态色/中性色）、字号阶梯、行度量
 watch.go             WatchFiles 监听循环、按仓库合并刷新、结构兜底
-internal/git/        git CLI 封装：仓库发现、porcelain 三区、对象读取、暂存/revert、log 解析、fetch/pull、分支跟踪状态、全局搜索
+internal/git/        git CLI 封装：仓库发现、porcelain 三区、对象读取、暂存/整文件还原/revert、log 解析、fetch/pull、分支跟踪状态、全局搜索
 internal/store/      最近目录、会话与全局配置 JSON 持久化（会话按 tab 记录根目录/名称/手动颜色；config.json 存 diff 查看偏好与自动配色规则）
 ```
 
 ## 关键实现说明
 
 - **线程模型**：MyGo 的 view 在主线程逐帧构建；窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程；`App.Path` 只加锁读配置不 hop 队列，线程安全。
-- **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。
+- **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/还原/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。
 - **watch 刷新口径**：可归属的目录级提示触发仓库重采（在途去重，落地后补采）；"." 全量提示只做打开内容/目录列表的读-only 重载，不触发重采集——它无法归属到仓库，根仓库 `.git` 的目录项变化恰以它到达（决策二十三）。仓库集合变化由 15s 兜底扫描覆盖，.git-only 变化由焦点刷新覆盖。
 - **测试**：`ui.NewTester` 无窗口渲染视图直接断言（Go 单测级，秒级）；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。
 - **挂载契约**：内容必须在 `Children` 闭包内创建，闭包外建的元素不会挂载。

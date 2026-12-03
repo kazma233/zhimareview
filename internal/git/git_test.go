@@ -298,6 +298,113 @@ func TestStageUnstageCommit(t *testing.T) {
 	}
 }
 
+// 整文件回滚：HEAD 是唯一来源，已暂存与未暂存改动一起丢弃；已暂存新增
+// 删除 index 与工作区文件，改名要同时覆盖新旧路径；unborn 仓库没有
+// HEAD 对象，新增文件走 rm。
+func TestRestoreFilesAndRemoveAdded(t *testing.T) {
+	t.Run("已暂存与未暂存一起回 HEAD", func(t *testing.T) {
+		root := filepath.ToSlash(t.TempDir())
+		initRepo(t, root)
+		write(t, root+"/base.txt", "base\nstaged\n")
+		gitIn(t, root, "add", "base.txt")
+		write(t, root+"/base.txt", "base\nstaged\nwork\n")
+
+		if err := RestoreFiles(root, []string{"base.txt"}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, "base.txt"))
+		if err != nil || string(data) != "base\n" {
+			t.Fatalf("content = %q err = %v, want HEAD content", data, err)
+		}
+		assertStatusClean(t, root)
+	})
+
+	t.Run("已暂存新增删除", func(t *testing.T) {
+		root := filepath.ToSlash(t.TempDir())
+		initRepo(t, root)
+		write(t, root+"/added.txt", "added\n")
+		gitIn(t, root, "add", "added.txt")
+
+		if err := RemoveAddedFile(root, "added.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "added.txt")); !os.IsNotExist(err) {
+			t.Fatalf("added file still exists: %v", err)
+		}
+		assertStatusClean(t, root)
+	})
+
+	t.Run("已暂存删除恢复", func(t *testing.T) {
+		root := filepath.ToSlash(t.TempDir())
+		initRepo(t, root)
+		if err := os.Remove(filepath.Join(root, "base.txt")); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "add", "base.txt")
+
+		if err := RestoreFiles(root, []string{"base.txt"}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, "base.txt"))
+		if err != nil || string(data) != "base\n" {
+			t.Fatalf("content = %q err = %v, want restored HEAD content", data, err)
+		}
+		assertStatusClean(t, root)
+	})
+
+	t.Run("已暂存改名恢复", func(t *testing.T) {
+		root := filepath.ToSlash(t.TempDir())
+		initRepo(t, root)
+		write(t, root+"/old.txt", "old\n")
+		gitIn(t, root, "add", "old.txt")
+		gitIn(t, root, "commit", "-m", "add old")
+		gitIn(t, root, "mv", "old.txt", "new.txt")
+
+		if err := RestoreFiles(root, []string{"new.txt", "old.txt"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "new.txt")); !os.IsNotExist(err) {
+			t.Fatalf("renamed file still exists: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, "old.txt"))
+		if err != nil || string(data) != "old\n" {
+			t.Fatalf("old content = %q err = %v, want restored", data, err)
+		}
+		assertStatusClean(t, root)
+	})
+
+	t.Run("unborn 仓库已暂存新增删除", func(t *testing.T) {
+		root := filepath.ToSlash(t.TempDir())
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "init", "-b", "main")
+		gitIn(t, root, "config", "user.name", "t")
+		gitIn(t, root, "config", "user.email", "t@t")
+		write(t, root+"/first.txt", "first\n")
+		gitIn(t, root, "add", "first.txt")
+
+		if err := RemoveAddedFile(root, "first.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "first.txt")); !os.IsNotExist(err) {
+			t.Fatalf("unborn added file still exists: %v", err)
+		}
+		assertStatusClean(t, root)
+	})
+}
+
+func assertStatusClean(t *testing.T, root string) {
+	t.Helper()
+	st, err := ReadStatus(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Staged)+len(st.Unstaged)+len(st.Untracked) != 0 {
+		t.Errorf("status = %+v, want clean", st)
+	}
+}
+
 func TestShowObject(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	initRepo(t, root)

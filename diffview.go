@@ -579,6 +579,34 @@ func (ws *workspace) toggleStageFile(v git.Change) {
 	})
 }
 
+// revertFile 把文件整体回滚到 HEAD（index 与工作区一起）。未跟踪文件
+// 没有可恢复的来源，回滚即删除；已暂存的新增文件在 index 里，且 unborn
+// 仓库没有 HEAD 对象可供 restore，统一走 git rm。
+func (ws *workspace) revertFile(v git.Change) {
+	abs := changeAbs(v)
+	ws.runWrite(func() error {
+		switch {
+		case v.Section == "untracked":
+			return git.RemoveWorktreeFile(v.RepoPath, v.Path)
+		case v.Section == "staged" && v.Code == "A":
+			return git.RemoveAddedFile(v.RepoPath, v.Path)
+		default:
+			paths := []string{v.Path}
+			if v.OrigPath != "" {
+				paths = append(paths, v.OrigPath)
+			}
+			return git.RestoreFiles(v.RepoPath, paths)
+		}
+	}, "还原失败", func() {
+		// 回滚删除后只读查看没有可重读的目标；watch 重读会落成读取失败
+		// 弹窗，这里直接收掉会话
+		if ws.dirs.file != nil && ws.dirs.file.abs == abs && !fileExists(abs) {
+			ws.dirs.file = nil
+		}
+		ws.rescan(ws.root)
+	})
+}
+
 // stageDir 暂存一个目录下的全部改动。目录必须归属单一仓库（含仓库根）：
 // 跨仓库的目录（仓库 rel 的虚拟父层、包含多个仓库的文件系统目录）没有
 // 可表达的 git 路径，菜单不提供该动作。收集按 ws.changes 的仓库内前缀，
@@ -711,7 +739,7 @@ func (ws *workspace) binaryDiffView(c *ui.Context, tk tokens) {
 	if !oldOk && !newOk {
 		ui.Column(c).Fill().Center().Gap(4).Children(func() {
 			ui.Text(c, "二进制文件").FontSize(tk.FontLG).FontWeight(600)
-			ui.Text(c, "无法以文本方式比较，可在侧栏列表右键暂存或取消暂存").TextColor(tk.Muted).FontSize(tk.FontSM)
+			ui.Text(c, "无法以文本方式比较，可在侧栏列表右键暂存、取消暂存或还原文件").TextColor(tk.Muted).FontSize(tk.FontSM)
 		})
 		return
 	}

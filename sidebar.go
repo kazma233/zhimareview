@@ -530,9 +530,10 @@ func baseName(abs string) string {
 }
 
 // rowMenu 是侧栏行的右键菜单：行携带的语义决定菜单项，三个列表共用。
-// 文件行（带 change）可暂存/取消暂存；目录/仓库行只在归属单一仓库且有
-// 改动时提供目录暂存——跨仓库的目录（仓库 rel 的虚拟父层、包含多个仓库
-// 的文件系统目录）没有可表达的 git 路径。abs 为空的行（搜索结果）没有菜单。
+// 文件行（带 change）可暂存/取消暂存与整文件还原；目录/仓库行只在归属
+// 单一仓库且有改动时提供目录暂存——跨仓库的目录（仓库 rel 的虚拟父层、
+// 包含多个仓库的文件系统目录）没有可表达的 git 路径。abs 为空的行
+// （搜索结果）没有菜单。
 func (ws *workspace) rowMenu(c *ui.Context, row sideRow) func(m *ui.Menu) {
 	if row.abs == "" {
 		return nil
@@ -545,6 +546,11 @@ func (ws *workspace) rowMenu(c *ui.Context, row sideRow) func(m *ui.Menu) {
 			}
 			if m.Item(label).Chosen() {
 				ws.toggleStageFile(*row.change)
+			}
+			restore := m.Item("还原文件")
+			restore.Tooltip("把整个文件还原到 HEAD；未跟踪或新增文件将删除")
+			if restore.Chosen() {
+				ws.revertFile(*row.change)
 			}
 		} else if row.branch && row.count > 0 {
 			if repo := ws.repoForAbs(row.abs); repo != "" {

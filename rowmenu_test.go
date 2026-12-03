@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +43,7 @@ func TestChangeListRowMenus(t *testing.T) {
 	changes := []git.Change{
 		{RepoPath: root + "/group/a", RepoRel: "group/a", Path: "src/app.go", Section: "unstaged", Code: "M"},
 		{RepoPath: root + "/group/a", RepoRel: "group/a", Path: "staged.txt", Section: "staged", Code: "A"},
+		{RepoPath: root + "/group/a", RepoRel: "group/a", Path: "loose.txt", Section: "untracked", Code: "?"},
 	}
 	ws := newWorkspace(nil)
 	ws.mode = "work"
@@ -54,8 +56,9 @@ func TestChangeListRowMenus(t *testing.T) {
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 
-	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "复制路径", "复制名称")
-	wantMenu(t, menuLabels(t, tt, "staged.txt"), "取消暂存", "复制路径", "复制名称")
+	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "复制路径", "复制名称")
+	wantMenu(t, menuLabels(t, tt, "staged.txt"), "取消暂存", "还原文件", "复制路径", "复制名称")
+	wantMenu(t, menuLabels(t, tt, "loose.txt"), "暂存", "还原文件", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "src"), "暂存目录", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "a"), "暂存仓库", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "group"), "复制路径", "复制名称")
@@ -139,13 +142,107 @@ func TestDirListRowMenus(t *testing.T) {
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 
-	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "复制路径", "复制名称")
+	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "clean.txt"), "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "loose.txt"), "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "src"), "暂存目录", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "a"), "暂存仓库", "复制路径", "复制名称")
 	// group 目录包含两个仓库：跨仓库，不提供目录暂存
 	wantMenu(t, menuLabels(t, tt, "group"), "复制路径", "复制名称")
+}
+
+// 整文件还原：未跟踪即删除，已跟踪回 HEAD，已暂存新增从 index 与工作区
+// 一起删除。
+func TestRevertFileFromRowMenu(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	write(t, root+"/base.txt", "base\nchanged\n")
+	write(t, root+"/loose.txt", "loose\n")
+
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+
+	tt := ui.NewTester(ws.view, 1180, 800)
+	tt.Frame()
+
+	if err := tt.RightClick("loose.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("还原文件"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(root, "loose.txt")); !os.IsNotExist(err) {
+		t.Fatalf("untracked file still exists after revert: %v", err)
+	}
+
+	if err := tt.RightClick("base.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("还原文件"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	data, err := os.ReadFile(filepath.Join(root, "base.txt"))
+	if err != nil || string(data) != "base\n" {
+		t.Fatalf("base content = %q err = %v, want HEAD content", data, err)
+	}
+
+	write(t, root+"/added.txt", "added\n")
+	gitRun(t, root, "add", "added.txt")
+	ws.rescan(root)
+	tt.Frame()
+	if err := tt.RightClick("added.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("还原文件"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(root, "added.txt")); !os.IsNotExist(err) {
+		t.Fatalf("staged-added file still exists after revert: %v", err)
+	}
+	st, err := git.ReadStatus(root)
+	if err != nil || len(st.Staged)+len(st.Unstaged)+len(st.Untracked) != 0 {
+		t.Fatalf("status = %+v err = %v, want clean", st, err)
+	}
+}
+
+// 回滚删除正在查看的对象：diff 会话随重扫关闭；只读文件查看直接收掉，
+// 不走 watch 重读失败的弹窗。
+func TestRevertFileClosesOpenViews(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	write(t, root+"/loose.txt", "loose\n")
+
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	loose := *ws.changeForAbs(root + "/loose.txt")
+
+	ws.openDiff(loose)
+	waitDiffLoaded(t, ws)
+	ws.revertFile(loose)
+	waitFor(t, func() bool { return ws.diffv.open == nil }, 5*time.Second, "open diff not closed after revert")
+	if ws.err != nil {
+		t.Fatalf("err = %+v, want none", ws.err)
+	}
+
+	write(t, root+"/loose2.txt", "loose2\n")
+	ws.rescan(root)
+	loose2 := *ws.changeForAbs(root + "/loose2.txt")
+	ws.openFile(root + "/loose2.txt")
+	waitFileLoaded(t, ws)
+	ws.revertFile(loose2)
+	waitFor(t, func() bool { return ws.dirs.file == nil }, 5*time.Second, "open file view not closed after revert")
+	if ws.err != nil {
+		t.Fatalf("err = %+v, want no read failure dialog", ws.err)
+	}
 }
 
 // 右键暂存目录：只暂存该目录内、该仓库的改动；打开中的 diff 若不在范围
