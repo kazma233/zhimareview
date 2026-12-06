@@ -41,23 +41,6 @@ func grepNoMatch(err error) bool {
 	return err != nil && strings.HasSuffix(err.Error(), "exit status 1")
 }
 
-// SearchContentsPaths 在限定的文件列表里搜内容（diff 列表模式：只在改动
-// 文件里搜）。行为与 SearchContents 一致；paths 为空返回空。
-func SearchContentsPaths(repoPath, word string, paths []string) []ContentHit {
-	if len(paths) == 0 {
-		return nil
-	}
-	args := append([]string{"grep", "-I", "-z", "-n", "-i", "-F", "--untracked", "-e", word, "--"}, paths...)
-	out, err := Run(repoPath, args...)
-	if err != nil {
-		if grepNoMatch(err) {
-			return nil
-		}
-		return nil
-	}
-	return parseGrep(out)
-}
-
 // SearchContents 在仓库内（含未跟踪的文本文件）搜索词，不分大小写、
 // 固定子串匹配；二进制文件跳过（-I）。每仓库最多返回 maxContentHits 行。
 func SearchContents(repoPath, word string) []ContentHit {
@@ -123,15 +106,6 @@ func SearchNamesAll(repos []Repo, word string) map[string][]string {
 // SearchContentsAll 并发在所有仓库里搜内容；repoPath → 命中行。
 func SearchContentsAll(repos []Repo, word string) map[string][]ContentHit {
 	results := mapLimit(repos, 8, func(r Repo) []ContentHit { return SearchContents(r.Path, word) })
-	return collectContentHits(repos, results)
-}
-
-// SearchContentsPathsAll 同 SearchContentsAll，但每仓库限定文件列表
-// （diff 列表模式：只在改动文件里搜）。
-func SearchContentsPathsAll(repos []Repo, word string, byRepo map[string][]string) map[string][]ContentHit {
-	results := mapLimit(repos, 8, func(r Repo) []ContentHit {
-		return SearchContentsPaths(r.Path, word, byRepo[r.Path])
-	})
 	return collectContentHits(repos, results)
 }
 

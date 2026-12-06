@@ -237,23 +237,21 @@ func (ws *workspace) handleFsEvents(root string, paths []string) {
 	if ws.dirs.file != nil && hintHitAny(root, paths, ws.dirs.file.abs, true) {
 		ws.reloadOpenFile()
 	}
-	// 目录模式：受影响的已加载目录重读
-	if ws.sidebarTab == "dir" {
-		targets := []string{root}
-		for abs := range ws.dirs.expanded {
-			if _, cached := ws.dirs.cache[abs]; cached {
-				targets = append(targets, abs)
-			}
+	// 右栏目录树常驻：受影响的已加载目录重读（缓存检查在 reloadDirs 内）
+	targets := []string{root}
+	for abs := range ws.dirs.expanded {
+		if _, cached := ws.dirs.cache[abs]; cached {
+			targets = append(targets, abs)
 		}
-		var affected []string
-		for _, target := range targets {
-			if hintHitAny(root, paths, target, true) {
-				affected = append(affected, target)
-			}
+	}
+	var affected []string
+	for _, target := range targets {
+		if hintHitAny(root, paths, target, true) {
+			affected = append(affected, target)
 		}
-		if len(affected) > 0 {
-			ws.reloadDirs(affected)
-		}
+	}
+	if len(affected) > 0 {
+		ws.reloadDirs(affected)
 	}
 	// 受影响仓库 → 后台重新采集（主线程不做 git 调用）。采集口径不含 "."
 	// 全量提示：它无法归属到具体仓库，而根仓库 .git 的目录项变化（status

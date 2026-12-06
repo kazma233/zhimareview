@@ -8,7 +8,7 @@
 main.go              进程入口：单实例锁（二次启动仅聚焦已有窗口）与开窗流程
 app.go               application 壳（单窗多 tab、tab 管理/会话恢复/落盘、窗口生命周期）
 appmenu.go           应用菜单：Cmd/Ctrl+W 关标签页与非 mac 退出项的归属源
-workspace.go         workspace 状态机（pick/work 两态）与顶栏/侧栏/主区路由、入场视图
+workspace.go         workspace 状态机（pick/work 两态）与顶栏/左右栏/主区路由、面板头行、入场视图
 pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，headless 下整条同步
 scan.go              扫描编排、派生重建、仓库/改动模型查询与按需刷新
 picker.go            选择态：最近目录 + 系统目录对话框 + 进入工作区
@@ -18,8 +18,8 @@ tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级
 tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，即时落盘）
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭
 dialog.go            通用模态骨架：标题/副标题、分隔线、正文与底部动作、默认宽度与间距
-widgets.go           复用组件：tapRow/badge/emptyState、侧栏树三件套 sideRow/sideRowView/treeList、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Handle.Bind 供打开请求聚焦）
-search.go            侧栏全局搜索（文件名/目录名/内容）
+widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Handle.Bind 供打开请求聚焦）
+search.go            全局搜索浮层（Ctrl+Shift+F 唤出；工作区全范围文件名/目录名/内容，点中结果收起浮层保留结果）
 sidebar.go           改动树构建（分区组、跨仓库折叠、状态色继承）与列表排序
 diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还原）、图片两侧并排对比与写操作编排
 history.go           提交历史数据与管线（加载、分页、世代、筛选、详情、revert）
@@ -47,6 +47,8 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **模型变更收尾**：扫描与 watch 合并落到 `applyChangedModel`——先重建派生（`changeByAbs` 决定「查看 diff」分流），再让打开中的 diff 跟随模型（`reconcileOpenDiff`：同分区不动、分区改变 `adopt` 后重读、目录入口改动消失回落只读、否则关闭），最后重建侧栏行。`git.CollectChangesChecked` 返回读取失败的仓库，失败仓库沿用上一版条目，避免瞬态 git 错误被当成「改动消失」。
 - **全部 fetch 进度**：`git.FetchReposProgress` 在后台按仓库回调 start/done，回调经 `ws.post` 回主线程更新 `fetchAllPane`；`applyResults` 再用最终结果校准（防漏/防重）。模态关闭不取消后台 fetch；失败在模态内展示，模态已关时回落错误弹窗。
 - **通用模态**：`dialog.go` 的 `showDialog` 统一标题/副标题、分隔线、正文与底部动作；`dialogCard` 统一正文滚动卡片（Surface + 内边距，右侧留 14px 给覆盖式滚动条），错误弹窗与 fetch 进度模态共用。
+- **工作区页三栏**：diff 列表（左）｜主区（中）｜目录树（右）——外层 Split 的 size 是左栏，内层经 `SplitSecond` 把 size 绑到右栏；两栏各有一条面板头行（归属标识 + 范围统计 + 布局图标按钮），统计因此不进顶栏。顶栏导航（工作区/提交历史）与搜索/fetch/刷新动作靠左，完整路径用分组线隔开后随其后，避开窗口右侧控制按钮。目录树根层随扫描就位（`applyScanState` 触发 `loadDir`），watch 的目录重读不再有模式门控；根层读取失败不覆盖缓存，右栏报错并在下一次扫描重试。
+- **全局搜索浮层**：`searchOverlay` 声明窗口级快捷键 Ctrl+Shift+F（焦点在任何位置都能唤出）；`ui.Modal` 自带 Esc/点遮罩关闭并在 `Dismissed` 帧回调，宿主在该帧走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
 
 ## 参考文档
 

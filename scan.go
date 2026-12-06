@@ -87,9 +87,13 @@ func (ws *workspace) applyScanState(dir string, found []git.Repo, changes []git.
 	if ws.root != ws.dirs.rootLoaded {
 		ws.dirs.cache = map[string][]fsEntry{}
 		ws.dirs.loading = map[string]bool{}
+		ws.dirs.fail = map[string]string{}
 		ws.dirs.expanded = map[string]bool{}
 		ws.dirs.rootLoaded = ws.root
 	}
+	// 右栏目录树常驻（不再等用户切到目录模式才加载）：根层随扫描就位，
+	// loadDir 对缓存命中是 no-op
+	ws.loadDir(ws.root)
 	// 默认仓库落在第一个有改动的仓库，其次第一个仓库
 	if ws.activeRepo == "" || repoAt(ws.repos, ws.activeRepo) == nil {
 		ws.activeRepo = firstRepoWithChanges(found, changes)

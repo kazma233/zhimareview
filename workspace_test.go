@@ -1,13 +1,33 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
 
-// 工作区视图：顶栏统计、层级树收起只显示仓库行、列表布局显示完整路径。
+// assertPanelStat 断言统计文本落在归属标识所在的面板头行：单独 HasText 一个
+// 数字会被任意行文本满足，这里钉住两者垂直重叠。
+func assertPanelStat(t *testing.T, tt *ui.Tester, panel, stats string) {
+	t.Helper()
+	pr, ok := tt.Find(panel)
+	if !ok {
+		t.Fatalf("panel %q not found, texts=%q", panel, tt.Texts())
+	}
+	sr, ok := tt.Find(stats)
+	if !ok {
+		t.Fatalf("stat %q not found, texts=%q", stats, tt.Texts())
+	}
+	if sr.Y > pr.Y+pr.H || pr.Y > sr.Y+sr.H {
+		t.Fatalf("stat %q at y=%v h=%v, panel %q at y=%v h=%v: not on the same header row",
+			stats, sr.Y, sr.H, panel, pr.Y, pr.H)
+	}
+}
+
+// 工作区视图：面板头行统计（改动数归 diff 栏、仓库数归目录栏）、层级树
+// 默认全展开、列表布局显示完整路径。
 func TestWorkView(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.mode = "work"
@@ -20,9 +40,9 @@ func TestWorkView(t *testing.T) {
 	ws.applyScanState("D:/repos", repos, changes)
 
 	tt := ui.NewTester(ws.view, 1180, 800)
-	if !tt.HasText("1 仓库 · 2 文件") {
-		t.Errorf("texts = %q, want stats", tt.Texts())
-	}
+	// 面板头行：diff 栏带改动数，目录栏带仓库数（根目录不存在，目录树报读取错误）
+	assertPanelStat(t, tt, "diff", "2")
+	assertPanelStat(t, tt, "目录", "1 仓库")
 	// 层级树默认全展开：仓库行与文件行都可见
 	if !tt.HasText("demo") {
 		t.Errorf("texts = %q, want repo row", tt.Texts())
@@ -36,5 +56,83 @@ func TestWorkView(t *testing.T) {
 	tt = ui.NewTester(ws.view, 1180, 800)
 	if !tt.HasText("demo/src/app.go") {
 		t.Errorf("texts = %q, want flat rows", tt.Texts())
+	}
+}
+
+// 顶栏刷新图标接线：点击后重扫工作区并清掉旧错误。
+func TestTopBarRefreshClick(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+	ws.recordErr("sentinel", "old")
+
+	tt := ui.NewTester(ws.view, 1180, 800)
+	tt.Frame()
+	if err := tt.Click("刷新"); err != nil {
+		t.Fatalf("click refresh: %v", err)
+	}
+	if ws.err != nil {
+		t.Fatalf("err = %+v after refresh, want cleared", ws.err)
+	}
+}
+
+// 顶栏顺序：导航与动作在最左，打开路径随其后（远离窗口右侧控制按钮）。
+func TestTopBarOrder(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+
+	tt := ui.NewTester(ws.view, 1180, 800)
+	tab, ok := tt.Find("工作区")
+	if !ok {
+		t.Fatalf("workspace tab missing, texts=%v", tt.Texts())
+	}
+	search, ok := tt.Access("搜索文件与内容")
+	if !ok {
+		t.Fatalf("search button missing")
+	}
+	refresh, ok := tt.Access("刷新")
+	if !ok {
+		t.Fatalf("refresh button missing")
+	}
+	path, ok := tt.Find(root)
+	if !ok {
+		t.Fatalf("path missing, texts=%v", tt.Texts())
+	}
+	if !(tab.X < search.Bounds.X && search.Bounds.X < refresh.Bounds.X &&
+		refresh.Bounds.X+refresh.Bounds.W <= path.X) {
+		t.Fatalf("top bar order: tab x=%v, search x=%v w=%v, refresh x=%v w=%v, path x=%v",
+			tab.X, search.Bounds.X, search.Bounds.W, refresh.Bounds.X, refresh.Bounds.W, path.X)
+	}
+}
+
+// 面板头行的扫描态：首次扫描显示占位；已有模型的重扫保留计数并标「刷新中…」。
+func TestPanelStatsScanning(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = "D:/repos"
+	repos := []git.Repo{{Path: "D:/repos/demo", Name: "demo", Rel: "demo"}}
+	changes := []git.Change{
+		{RepoPath: "D:/repos/demo", RepoRel: "demo", Path: "a.go", Section: "unstaged", Code: "M"},
+		{RepoPath: "D:/repos/demo", RepoRel: "demo", Path: "b.go", Section: "unstaged", Code: "M"},
+	}
+	ws.applyScanState("D:/repos", repos, changes)
+	ws.scanning = true
+
+	tt := ui.NewTester(ws.view, 1180, 800)
+	assertPanelStat(t, tt, "diff", "2 · 刷新中…")
+	assertPanelStat(t, tt, "目录", "1 仓库 · 刷新中…")
+
+	// 首次扫描（尚无仓库）：两个面板都显示扫描占位
+	first := newWorkspace(nil)
+	first.mode = "work"
+	first.root = "D:/missing"
+	first.scanning = true
+	if got := first.panelStats("0"); got != "扫描中…" {
+		t.Fatalf("first scan stats = %q, want 扫描中…", got)
 	}
 }

@@ -90,9 +90,9 @@
 - **workspace 按视图分区拆解（2026-11-17 七次决策）**：61 字段的共享状态球
   拆为根层 + 四个视图分区（值字段，永远在场）：根层留窗口/会话（win/post/
   mode/root/recent）、扫描模型（repos/changes/activeRepo——两条生产者写入，
-  全工作区共享）、横切（errText/mainTab/sidebarTab/sidebarSize/mdPreview/
-  mdOpts/watch 两件）；`ws.tree`（改动树+列表布局）/`ws.diffv`（diff）/
-  `ws.hist`（提交历史+仓库下拉——下拉唯一消费者是历史页，从 rebuildDerived
+  全工作区共享）、横切（errText/mainTab/mdPreview/mdOpts/watch 两件；
+  sidebarTab/sidebarSize 于二十六次决策删除）；`ws.tree`（改动树+列表布局）/
+  `ws.diffv`（diff）/`ws.hist`（提交历史+仓库下拉——下拉唯一消费者是历史页，从 rebuildDerived
   移入）/`ws.dirs`（目录树+文件查看）。分区类型就近声明在各自视图文件，
   注释写明唯一写点；管线/交互方法仍归 workspace（带父指针的分区方法被否，
   但**纯输入的派生**上分区方法：tree.rebuild / hist.rebuildOptions /
@@ -340,6 +340,23 @@
   二进制空态文案同步改为「暂存、取消暂存或还原文件」。测试：git 层覆盖
   已暂存/未暂存、新增、删除、改名与 unborn；行菜单覆盖入口与真实落盘。
 
+- **工作区固定三栏与全局搜索浮层（2026-12-06 二十六次决策）**：工作区页从
+  「顶栏统计 + 侧栏二选一（diff 列表/目录列表）」改为固定三栏：diff 列表（左）｜
+  主区（中）｜目录树（右）。目录树常驻，`sidebarTab` 侧栏模式与 `sidebarSize`
+  删除，左右宽度改由 `leftSize`/`rightSize` 持有（外层 Split 绑左栏，内层
+  `SplitSecond` 绑右栏）。顶栏顺序：页面切换 + 分组线 + 搜索/全部 fetch/刷新
+  靠左，完整路径随其后（与动作组用分组线隔开，远离窗口右侧控制按钮，tooltip
+  不被遮挡）；三个图标
+  统一 24px 点击区、15px 墨迹（12px 正文的 1.25 倍，描边 1.5px），hover 时
+  图标由 muted 提亮到正文色，fetch 用方形 download 图标与搜索/刷新同高。
+  仓库数/改动数拆到两栏的面板头行（diff 栏同时承载布局切换图标）；首次扫描显示
+  「扫描中…」，已有模型的重扫保留上一版计数并标「刷新中…」。目录树根层随扫描
+  就位，watch 的目录重读不再按侧栏模式门控；读取失败不覆盖缓存，根层失败时
+  右栏显示「无法读取目录」及原因，下一次扫描/watch 自动重试。全局搜索从侧栏
+  内嵌改为居中 `ui.Modal` 浮层（Ctrl+Shift+F 或顶栏放大镜唤出）：点结果只收起浮层、保留词与
+  结果，清空钮保留浮层并回焦输入框；内容命中打开文件时切回工作区页。七次决策
+  横切字段中的 `sidebarTab`/`sidebarSize` 两项随之失效，`mainTab` 保留。
+
 ## 踩过的坑（后来者必读）
 
 1. **帧内同步调用窗口 API 死锁**：MyGo 窗口调用 hop 主线程队列，view 帧与
@@ -498,6 +515,9 @@
 
 - `tapRow(c, label, build)`：整行可点击按钮（label 供无障碍），内容走 Children。
 - `badge(c, text)`：小号灰底圆角徽标（分区、分支、引用标签）。
+- `iconButton(c, tk, key, label, tooltip, disabled, inkInset, draw)`：24px
+  图标按钮（悬停底色并提亮图标、禁用降透明度、inkInset 收窄墨迹），返回
+  Element 供调用点接 `Clicked()`。
 - `emptyState(c, title, hint)`：居中空态（主文案 + 可选副文案）。
 - `sideRow`/`sideRowView`/`treeList`：侧栏树三件套——拍平行类型、统一行渲染
   （行首 spacer 缩进+文件夹开/合图标+字母列+名称+固定右缘计数，选中画在行上；

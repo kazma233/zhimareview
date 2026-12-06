@@ -188,7 +188,6 @@ func TestHandleFsEventsReloadDirs(t *testing.T) {
 	ws.mode = "work"
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
-	ws.sidebarTab = "dir"
 	ws.loadDir(root)
 	ws.toggleDir(sub) // 展开 → 缓存 sub 子项
 

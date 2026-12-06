@@ -19,11 +19,11 @@ type fsEntry struct {
 }
 
 // readDirEntries 读一层目录：跳过符号链接与 .git，目录在前文件在后，各自按名称排序。
-// 读不了（权限、消失中的目录）按空目录处理，不中断整个树。
-func readDirEntries(dir string) []fsEntry {
+// 读不了（权限、消失中的目录）返回错误，由调用方决定展示与重试。
+func readDirEntries(dir string) ([]fsEntry, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return []fsEntry{}
+		return nil, err
 	}
 	var folders, files []fsEntry
 	for _, e := range entries {
@@ -43,23 +43,42 @@ func readDirEntries(dir string) []fsEntry {
 	}
 	sort.Slice(folders, func(i, j int) bool { return folders[i].name < folders[j].name })
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
-	return append(folders, files...)
+	return append(folders, files...), nil
 }
 
-// loadDir 懒加载一个目录的直接子项；已有缓存或正在加载时不重复。
+// dirLoadResult 打包一次目录读取的条目与错误：失败不写缓存，下一次扫描
+// 仍会重试（右栏据 fail 显示错误空态，而不是停在「加载中…」）。
+type dirLoadResult struct {
+	entries []fsEntry
+	err     error
+}
+
+// loadDir 懒加载一个目录的直接子项；已有缓存或正在加载时不重复。上次读取
+// 失败的目录即使有旧缓存也重试：失败不覆盖缓存，但要让下一次扫描有机会恢复。
 func (ws *workspace) loadDir(abs string) {
-	if _, cached := ws.dirs.cache[abs]; cached || ws.dirs.loading[abs] {
+	if _, cached := ws.dirs.cache[abs]; (cached && ws.dirs.fail[abs] == "") || ws.dirs.loading[abs] {
 		return
 	}
 	ws.dirs.loading[abs] = true
-	loadAsync(ws, func() []fsEntry { return readDirEntries(abs) },
-		func(entries []fsEntry) { ws.applyDir(abs, entries) })
+	loadAsync(ws, func() dirLoadResult {
+		entries, err := readDirEntries(abs)
+		return dirLoadResult{entries: entries, err: err}
+	}, func(res dirLoadResult) { ws.applyDir(abs, res) })
 }
 
-// applyDir 应用目录读取结果并重建目录行。
-func (ws *workspace) applyDir(abs string, entries []fsEntry) {
+// applyDir 应用目录读取结果并重建目录行；失败只记错误不写缓存。
+func (ws *workspace) applyDir(abs string, res dirLoadResult) {
 	ws.dirs.loading[abs] = false
-	ws.dirs.cache[abs] = entries
+	if res.err != nil {
+		if ws.dirs.fail == nil {
+			ws.dirs.fail = map[string]string{}
+		}
+		ws.dirs.fail[abs] = res.err.Error()
+		ws.dirs.rebuildRows(ws.root, ws.changes)
+		return
+	}
+	delete(ws.dirs.fail, abs)
+	ws.dirs.cache[abs] = res.entries
 	ws.dirs.rebuildRows(ws.root, ws.changes)
 }
 
@@ -82,6 +101,7 @@ type dirPane struct {
 	rootLoaded string
 	cache      map[string][]fsEntry
 	loading    map[string]bool
+	fail       map[string]string // abs → 最近一次读取错误；成功读取即删除
 	expanded   map[string]bool
 	rows       []sideRow
 	list       selList
@@ -175,7 +195,16 @@ func (ws *workspace) reloadDirs(targets []string) {
 		if _, cached := ws.dirs.cache[target]; !cached {
 			continue
 		}
-		entries := readDirEntries(target)
+		entries, err := readDirEntries(target)
+		if err != nil {
+			// 失败不覆盖缓存：保留上一版内容，同时记错误让根层报出来并重试
+			if ws.dirs.fail == nil {
+				ws.dirs.fail = map[string]string{}
+			}
+			ws.dirs.fail[target] = err.Error()
+			continue
+		}
+		delete(ws.dirs.fail, target)
 		if !slices.Equal(ws.dirs.cache[target], entries) {
 			ws.dirs.cache[target] = entries
 			changed = true

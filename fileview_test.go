@@ -48,8 +48,7 @@ func TestCopyFilePath(t *testing.T) {
 		t.Error("file header should not show a copy-path button")
 	}
 
-	ws.sidebarTab = "dir"
-	ws.dirs.cache = map[string][]fsEntry{root: readDirEntries(root)}
+	ws.dirs.cache = map[string][]fsEntry{root: mustReadDir(t, root)}
 	ws.dirs.rebuildRows(root, ws.changes)
 	tt.Frame()
 	if err := tt.RightClick("base.txt"); err != nil {
@@ -64,7 +63,7 @@ func TestCopyFilePath(t *testing.T) {
 	}
 }
 
-// 目录列表打开文件的分流契约：「查看 diff」勾选且带改动的文件直接进 diff
+// 右栏目录树打开文件的分流契约：「查看 diff」勾选且带改动的文件直接进 diff
 // （展开态取全局偏好，ws.file 让位）；不勾选（默认）时带改动的文件也只读
 // 查看原内容；无改动的文件任何状态下都走只读查看（editor 状态加载完成）。
 func TestOpenFileRoutesToDiff(t *testing.T) {
@@ -178,7 +177,7 @@ func TestDirShowDiffCheckbox(t *testing.T) {
 	}
 }
 
-// 翻转「查看 diff」时已打开的主区内容跟着切换：勾选把目录列表打开的只读
+// 翻转「查看 diff」时已打开的主区内容跟着切换：勾选把目录树打开的只读
 // 文件切到 diff；取消把目录入口打开的 diff 切回只读查看；diff 列表入口的
 // diff 不受开关管辖，保持不动。
 func TestDirShowDiffRetarget(t *testing.T) {
@@ -341,6 +340,14 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 	gitInit(t, root)
 	writePNG(t, root, "a.png", pngBytes(t, 255, 0, 0))
 	writePNG(t, root, "b.png", pngBytes(t, 0, 255, 0))
+	// 提交成干净工作区：图片行只存在于右栏目录树（若留在改动集里，左栏
+	// 改动树有同名行，Click 按首个精确匹配会点到左栏的 diff 而不是文件）
+	if _, err := git.Run(root, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(root, "commit", "-m", "img"); err != nil {
+		t.Fatal(err)
+	}
 
 	// 真实窗口时序：load 在后台、apply 经主线程队列落地
 	q := &testQueue{}
@@ -353,10 +360,6 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
-	tt.Frame()
-	if err := tt.Click("目录列表"); err != nil {
-		t.Fatalf("click dir tab: %v", err)
-	}
 	tt.Frame()
 	for i := 0; i < 5; i++ { // 目录树懒加载
 		q.drain()

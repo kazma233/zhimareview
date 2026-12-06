@@ -13,9 +13,18 @@ import (
 // 层级树的行点击契约：改动树默认全展开，点 branch 行收起该层子树
 // （已选中的行也不例外），再点重新展开；点叶子行打开 diff。
 func TestChangesTreeToggle(t *testing.T) {
+	// 仓库放在工作区根的 demo 子目录：仓库行标签（demo）与顶栏项目名
+	//（根目录随机名）不同字——顶栏现在也显示根名，根即仓库时 Click 会
+	// 按构建序先点到顶栏。改动再放一层 sub：右栏目录树默认全收起（根层
+	// 只有 demo 行），base.txt 只出现在改动树里——HasText 是全窗子串
+	// 匹配，跨栏同名行会误判
 	root := filepath.ToSlash(t.TempDir())
-	gitInit(t, root)
-	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\nv2\n"), 0o644); err != nil {
+	repo := root + "/demo"
+	gitInit(t, repo)
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "sub", "base.txt"), []byte("base\nv2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

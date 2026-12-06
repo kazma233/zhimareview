@@ -210,9 +210,8 @@ func TestBuildChangesTreeCompressesDirChains(t *testing.T) {
 	}
 }
 
-// 「diff列表」段内嵌的布局拨杆（layoutToggle）：点击翻转层级树/平铺列表，
-// 不切换侧栏段（独立可点元素吃掉点击）；段切换仍由段自身的点击承担，
-// 布局状态跨段切换保持。
+// diff 面板头行的布局图标按钮（layoutToggle）：点击翻转层级树/平铺列表，
+// 再点回层级树；图标跟随当前结构；头行同时标识归属（diff）与改动计数。
 func TestSidebarLayoutToggle(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -226,18 +225,17 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 300, 600)
+	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
 	if ws.tree.layout {
 		t.Fatalf("layout = %v, want tree by default", ws.tree.layout)
 	}
-	if ws.sidebarTab != "changes" {
-		t.Fatalf("sidebarTab = %q, want changes", ws.sidebarTab)
-	}
+	// 面板头行：归属标识 + 改动数（1 处改动）
+	assertPanelStat(t, tt, "diff", "1")
 
-	// 点拨杆 → 平铺列表；段仍是 diff列表
+	// 点图标按钮 → 平铺列表
 	if err := tt.Click("切换列表布局"); err != nil {
 		t.Fatalf("click layout toggle: %v", err)
 	}
@@ -246,11 +244,8 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	if !ws.tree.layout {
 		t.Fatal("toggle did not switch to flat list")
 	}
-	if ws.sidebarTab != "changes" {
-		t.Fatalf("toggle leaked into segment: sidebarTab = %q", ws.sidebarTab)
-	}
 
-	// 再点拨杆 → 回层级树
+	// 再点图标按钮 → 回层级树
 	if err := tt.Click("切换列表布局"); err != nil {
 		t.Fatal(err)
 	}
@@ -258,39 +253,5 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	tt.Frame()
 	if ws.tree.layout {
 		t.Fatal("toggle did not switch back to tree")
-	}
-
-	// 点拨杆到列表布局后切「目录列表」段，再切回：布局状态保持
-	if err := tt.Click("切换列表布局"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("目录列表"); err != nil {
-		t.Fatalf("click dir segment: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if ws.sidebarTab != "dir" {
-		t.Fatalf("sidebarTab = %q, want dir", ws.sidebarTab)
-	}
-	// 目录列表段激活时拨杆禁用：点击不动布局
-	if err := tt.Click("切换列表布局"); err != nil {
-		t.Fatalf("click disabled toggle: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if !ws.tree.layout {
-		t.Fatal("disabled toggle changed layout")
-	}
-	if err := tt.Click("diff列表"); err != nil {
-		t.Fatalf("click changes segment: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if ws.sidebarTab != "changes" {
-		t.Fatalf("sidebarTab = %q, want changes", ws.sidebarTab)
-	}
-	if !ws.tree.layout {
-		t.Fatal("layout state lost after segment round-trip")
 	}
 }

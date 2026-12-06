@@ -22,7 +22,10 @@ func TestReadDirEntries(t *testing.T) {
 		t.Cleanup(func() { os.Remove(root + "/broken-link") })
 	}
 
-	entries := readDirEntries(root)
+	entries, err := readDirEntries(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(entries) == 0 {
 		t.Fatal("entries empty")
 	}
@@ -42,10 +45,91 @@ func TestReadDirEntries(t *testing.T) {
 		}
 	}
 	// 嵌套层的 .git 同样过滤
-	for _, e := range readDirEntries(root + "/nested") {
+	nested, err := readDirEntries(root + "/nested")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range nested {
 		if e.name == ".git" {
 			t.Error("nested .git should be skipped")
 		}
+	}
+	// 读不了返回错误：由调用方展示并重试，不再伪装成空目录
+	if _, err := readDirEntries(root + "/missing"); err == nil {
+		t.Error("missing dir should return an error")
+	}
+}
+
+// mustReadDir 是测试侧的读目录夹具：真实读取失败直接终止用例。
+func mustReadDir(t *testing.T, dir string) []fsEntry {
+	t.Helper()
+	entries, err := readDirEntries(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	return entries
+}
+
+// 根目录读取失败：右栏显示错误空态，失败不写缓存，下一次扫描重试成功。
+func TestDirPaneLoadErrorRetries(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir()) + "/missing"
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+
+	tt := ui.NewTester(ws.view, 1180, 800)
+	tt.Frame()
+	if !tt.HasText("无法读取目录") {
+		t.Fatalf("error state missing, texts=%v", tt.Texts())
+	}
+	if _, cached := ws.dirs.cache[root]; cached {
+		t.Fatal("failed read must not be cached")
+	}
+	if ws.dirs.loading[root] {
+		t.Fatal("loading must be cleared after failure")
+	}
+
+	// 目录恢复：下一次扫描再读，错误消失、文件行出现
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/a.txt", []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws.applyScanState(root, nil, nil)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("无法读取目录") {
+		t.Fatalf("stale error after successful retry, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("a.txt") {
+		t.Fatalf("retried directory contents missing, texts=%v", tt.Texts())
+	}
+
+	// 已缓存根层随后读取失败：同样报错，不把旧内容当成当前状态；恢复后重试
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	ws.reloadDirs([]string{root})
+	tt.Frame()
+	if !tt.HasText("无法读取目录") {
+		t.Fatalf("cached root failure not surfaced, texts=%v", tt.Texts())
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/a.txt", []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws.applyScanState(root, nil, nil)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("无法读取目录") {
+		t.Fatalf("stale error after cached retry, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("a.txt") {
+		t.Fatalf("cached retry contents missing, texts=%v", tt.Texts())
 	}
 }
 
@@ -58,7 +142,7 @@ func TestRebuildDirRows(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.mode = "work"
 	ws.root = root
-	ws.dirs.cache = map[string][]fsEntry{root: readDirEntries(root)}
+	ws.dirs.cache = map[string][]fsEntry{root: mustReadDir(t, root)}
 	ws.changes = []git.Change{
 		{RepoPath: root + "/demo", RepoRel: "demo", Path: "src/app.go", Section: "unstaged", Code: "M"},
 	}
@@ -72,8 +156,8 @@ func TestRebuildDirRows(t *testing.T) {
 		t.Errorf("demo row = %+v, want rank 4 count 1", ws.dirs.rows[0])
 	}
 	// 展开目录后子层出现
-	ws.dirs.cache[root+"/demo"] = readDirEntries(root + "/demo")
-	ws.dirs.cache[root+"/demo/src"] = readDirEntries(root + "/demo/src")
+	ws.dirs.cache[root+"/demo"] = mustReadDir(t, root+"/demo")
+	ws.dirs.cache[root+"/demo/src"] = mustReadDir(t, root+"/demo/src")
 	ws.dirs.expanded = map[string]bool{root + "/demo": true, root + "/demo/src": true}
 	ws.dirs.rebuildRows(ws.root, ws.changes)
 	if len(ws.dirs.rows) != 4 {
@@ -97,6 +181,8 @@ func TestRebuildDirRows(t *testing.T) {
 // 目录树行点击契约：点目录行开合，已选中的行也不例外——再点一次必须收起。
 // List 的 Changed 只在「选择变化」时给信号，已选中行的重复点击是 no-op；
 // 目录行是瞬时开合动作，点完让选区归 -1 才能让下一次点击仍是新选择。
+// 断言走 dirs.rows（渲染数据源）而非 HasText：左栏改动树有压缩链行
+// demo/src，子串匹配会跨栏误判。
 func TestDirTreeRowToggle(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -109,16 +195,19 @@ func TestDirTreeRowToggle(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 300, 600)
+	// 窗口要容下三栏：右栏目录树在窗口末端
+	tt := ui.NewTester(ws.view, 1000, 600)
 	tt.Frame()
 	tt.Frame()
 
-	// 切到目录模式
-	if err := tt.Click("目录列表"); err != nil {
-		t.Fatalf("click dir tab: %v", err)
+	dirRowsHas := func(name string) bool {
+		for _, r := range ws.dirs.rows {
+			if r.label == name {
+				return true
+			}
+		}
+		return false
 	}
-	tt.Frame()
-	tt.Frame()
 
 	// 点目录行展开，子层出现
 	if err := tt.Click("demo"); err != nil {
@@ -126,8 +215,8 @@ func TestDirTreeRowToggle(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("src") {
-		t.Fatalf("first click did not expand: %v", tt.Texts())
+	if !dirRowsHas("src") {
+		t.Fatalf("first click did not expand: %+v", ws.dirs.rows)
 	}
 
 	// 再点同一行 → 收起
@@ -136,8 +225,8 @@ func TestDirTreeRowToggle(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("src") {
-		t.Fatal("second click did not collapse")
+	if dirRowsHas("src") {
+		t.Fatalf("second click did not collapse: %+v", ws.dirs.rows)
 	}
 }
 

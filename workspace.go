@@ -75,11 +75,13 @@ type workspace struct {
 	activeRepo  string // 当前仓库：扫描默认值/历史页数据源/目录点击联动三方共享
 
 	// 横切路由与开关
-	mainTab     int    // 0=工作区 1=提交历史（全页切换）
-	sidebarTab  string // changes / dir（侧栏切换）
-	sidebarSize float32
-	mdPreview   bool             // Markdown 预览（文件查看与 diff 共用开关）
-	mdOpts      markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
+	mainTab  int // 0=工作区 1=提交历史（全页切换）
+	leftSize float32
+	// rightSize 是右栏（目录树）宽度：SplitSecond 把 Split 的 size 绑到
+	// 第二格（右栏在窗口末尾，第一格主区占剩余）
+	rightSize float32
+	mdPreview bool             // Markdown 预览（文件查看与 diff 共用开关）
+	mdOpts    markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
 	// localDiff 是 headless（无 application）时的全局 diff 偏好落点；
 	// 生产环境读写 application.cfg.Diff（见 diffPrefs）
 	localDiff   store.DiffPrefs
@@ -105,13 +107,14 @@ type workspace struct {
 // 是自成一套的 ui.List（非 sideRow 渲染），初值在此一并集中。
 func newWorkspace(app *application) *workspace {
 	return &workspace{
-		app:         app,
-		mode:        "pick",
-		sidebarSize: 300,
-		tree:        changeTreePane{list: newSelList(), flatList: newSelList()},
-		hist:        historyPane{split: 500, sel: -1},
-		dirs:        dirPane{list: newSelList()},
-		search:      searchPane{selList: newSelList()},
+		app:       app,
+		mode:      "pick",
+		leftSize:  300,
+		rightSize: 280,
+		tree:      changeTreePane{list: newSelList(), flatList: newSelList()},
+		hist:      historyPane{split: 500, sel: -1},
+		dirs:      dirPane{list: newSelList()},
+		search:    searchPane{selList: newSelList()},
 	}
 }
 
@@ -156,159 +159,118 @@ func (ws *workspace) tabTooltip() string {
 }
 
 // workView 是工作区态：顶栏（页面切换也在这里）+ 下方整页。
-// 提交历史是全宽独立页，侧栏只属于工作区页。
+// 工作区页是三栏：diff 列表靠左、主区居中、目录树靠右（各自面板头行标识
+// 归属）；提交历史是全宽独立页。搜索浮层盖在整页之上（searchOverlay）。
 func (ws *workspace) workView(c *ui.Context) {
 	tk := appTokens(c)
 	ui.Column(c).Fill().Children(func() {
-		// 顶栏精简（tab 条已标识项目）：无 logo、36px，路径/统计/页面切换/按钮保留
-		ui.Row(c).FillWidth().Height(36).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(tk.Surface).Children(func() {
-			// 路径与统计紧挨着放：路径不用 Grow 占中间（会把统计推到右侧
-			// 空隙另一头），改用 ClipX 放弃 min-content 地板，过长时收缩截断；
-			// 剩余空间垫给右侧，页面切换与按钮仍靠右
-			ui.Text(c, ws.root).Font(monoFont()).FontSize(tk.FontSM).TextColor(tk.Muted).SingleLine().TruncateMiddle().ClipX()
-			stats := fmt.Sprintf("%d 仓库 · %d 文件", len(ws.repos), len(ws.changes))
-			if ws.scanning {
-				stats = "扫描中…"
-			}
-			ui.Text(c, stats).FontSize(tk.FontSM).TextColor(tk.Muted)
-			ui.Spacer(c)
-			ui.Tabs(c.Key("main-tab"), &ws.mainTab, "工作区", "提交历史")
-			// 文案不随状态改；运行中点击重新打开进度模态，不重复发起 fetch
-			if ui.Button(c, "全部 fetch").
-				Disabled(ws.hist.remoteBusy != "" || len(ws.repos) == 0).
-				Clicked() {
-				ws.fetchAllRepos()
-			}
-			if ui.Button(c, "刷新").Clicked() {
-				ws.refresh()
-			}
-		})
+		ws.topBarView(c, tk)
 		if ws.mainTab == 0 {
 			// 占「剩余高度」必须用 Grow 而非 Fill：Fill 是父容器高度的 100%，
 			// 加上顶栏后会基数超限，Split 的 min-content 又不许收缩，整页溢出
 			// 窗口底部（Absolute 锚定的元素跟着出窗，List 视口高度失真）
-			ui.Split(c.Key("sidebar-split"), &ws.sidebarSize, func() { ws.sidebarView(c) }, func() { ws.mainView(c) }).FillWidth().Grow(1)
+			// 外层 Split 的 size 是左栏；内层经 SplitSecond 把 size 绑到右栏
+			//（右栏在窗口末尾，主区占第一格的剩余）
+			ui.Split(c.Key("sidebar-split-left"), &ws.leftSize, func() { ws.diffSidebarView(c) },
+				func() {
+					ui.Split(c.Key("sidebar-split-right"), &ws.rightSize, func() { ws.mainView(c) },
+						func() { ws.dirSidebarView(c) }).SplitSecond().Fill()
+				}).FillWidth().Grow(1)
 		} else {
 			ws.historyView(c)
+		}
+		// 搜索浮层与窗口快捷键：焦点在任何位置都能唤出（见 searchOverlay）
+		ws.searchOverlay(c)
+	})
+}
+
+// searchEntryView 是顶栏的搜索入口：放大镜 icon，点击唤出搜索浮层。
+// 快捷键提示进 tooltip（键盘路径有窗口级快捷键承担，不占顶栏文字）。
+func (ws *workspace) searchEntryView(c *ui.Context) {
+	tk := appTokens(c)
+	tip := "搜索工作区 (" + ui.ShortcutText(ui.Ctrl|ui.Shift, ui.KeyF) + ")"
+	if iconButton(c, tk, "open-search", "搜索文件与内容", tip, false, toolbarIconInset, drawSearchIcon).Clicked() {
+		ws.openSearch()
+	}
+}
+
+// topBarView 是顶栏：导航与动作靠左（远离窗口右侧控制按钮，tooltip 不被
+// 遮挡），项目名加重 + 完整路径弱化随其后（两级定位，长路径中截）。
+func (ws *workspace) topBarView(c *ui.Context, tk tokens) {
+	ui.Row(c).FillWidth().Height(36).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(tk.Surface).Children(func() {
+		ui.Tabs(c.Key("main-tab"), &ws.mainTab, "工作区", "提交历史")
+		// 导航与动作的分组线：页面切换是导航，之后是动作区，混排时语义不清
+		ui.Box(c).Width(1).Height(16).Background(tk.Border).Shrink(0)
+		ws.searchEntryView(c)
+		// 文案不随状态改；运行中点击重新打开进度模态，不重复发起 fetch。
+		busy := ws.hist.remoteBusy != "" || len(ws.repos) == 0
+		if iconButton(c, tk, "fetch-all", "全部 fetch", "全部 fetch", busy, toolbarIconInset, drawFetchIcon).Clicked() {
+			ws.fetchAllRepos()
+		}
+		if iconButton(c, tk, "refresh", "刷新", "刷新", false, toolbarIconInset, drawRefreshIcon).Clicked() {
+			ws.refresh()
+		}
+		// 路径与动作之间再分一组：左边是操作，右边是当前项目位置
+		ui.Box(c).Width(1).Height(16).Background(tk.Border).Shrink(0)
+		// 路径末段已是项目名（tab 标题也同源），不再重复显示 basename；
+		// 不用 Grow 占中间，ClipX 放弃 min-content 地板，过长时中截
+		ui.Text(c, ws.root).Font(monoFont()).FontSize(tk.FontSM).TextColor(tk.Muted).SingleLine().TruncateMiddle().ClipX()
+	})
+}
+
+// panelHeader 是两个侧栏共用的面板头行：归属标识 + 范围统计。统计从顶栏
+// 拆到这里——改动数归 diff 栏、仓库数归目录栏，各归其位；扫描态见 panelStats。
+func panelHeader(c *ui.Context, tk tokens, label, stats string, tail func()) {
+	ui.Row(c).FillWidth().Height(30).
+		Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(2.5)).Gap(tk.Space(1.5)).
+		AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(tk.FontSM).FontWeight(600).TextColor(tk.Muted)
+		if stats != "" {
+			ui.Text(c, stats).FontSize(tk.FontXS).TextColor(tk.Muted)
+		}
+		ui.Spacer(c)
+		if tail != nil {
+			tail()
 		}
 	})
 }
 
-// sidebarView 是侧栏：diff 列表（层级树/列表布局）或目录列表（真实文件树）。
-// 顶部分段占满行宽；「diff列表」段内嵌布局拨杆（层级树/平铺列表，见
-// layoutToggle）。
-func (ws *workspace) sidebarView(c *ui.Context) {
+// panelStats 是面板头行的计数文案：首次扫描（尚无仓库）显示占位；已有模型
+// 的重扫保留上一版计数并标「刷新中…」；非扫描直接返回计数。
+func (ws *workspace) panelStats(count string) string {
+	switch {
+	case ws.scanning && len(ws.repos) == 0:
+		return "扫描中…"
+	case ws.scanning:
+		return count + " · 刷新中…"
+	default:
+		return count
+	}
+}
+
+// diffSidebarView 是左栏：diff 列表（层级树/平铺列表，布局图标按钮在头行）。
+func (ws *workspace) diffSidebarView(c *ui.Context) {
 	tk := appTokens(c)
 	ui.Column(c).Fill().Background(tk.Background).Children(func() {
-		// 顶行二选一：常态是分段组 + 右侧搜索 icon；搜索态是输入框 +
-		// 恒在的退出 ×——搜索期间分段让位，范围锁定为进入时的 tab，
-		// 切换不会打断结果。FillEqually（父宽 100%）必须套在 Grow 的中间
-		// 容器里，否则兄弟元素被挤出行外（实抓两次）
-		if ws.search.open {
-			// 一体的搜索输入框：完全复刻框架 SearchField 的观感（主题同款
-			// 内边距/圆角/边框/放大镜/清空钮），但清空钮无条件渲染——框架
-			// 版只在有词时出现，空着就退不出搜索态（实抓）
-			// 外层行边距与 Segmented 行一致（左右 8、顶 6）；行高与常态行一致
-			// （38，内容 32 + 顶部 6），切换搜索态时行高不变，下方组件不跳动。
-			// 框 Stretch 填满行高，水平内边距为框架 SearchField 同款
-			ui.Row(c).FillWidth().Height(38).Padding(6, 8, 0, 8).AlignItems(ui.Stretch).Children(func() {
-				t := c.Theme()
-				ui.Row(c).FillWidth().FillHeight().
-					AlignItems(ui.Center).Gap(t.Space(1.5)).Padding(0, t.Space(2.5)).
-					Radius(t.Radius).Background(t.Surface).Border(1, t.Border).
-					Label("全局搜索 搜索文件 / 目录，回车搜内容").
-					Children(func() {
-						ui.Box(c).Size(t.Space(3.75), t.Space(3.75)).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
-							drawSearchIcon(p, r, t.TextMuted)
-						})
-						inp := ui.TextInputBase(c.Key("global-search"), &ws.search.query).
-							Grow(1).MinWidth(t.Space(15))
-						if ws.search.focus {
-							ws.search.focus = false
-							inp.Focus()
-						}
-						if inp.Changed() {
-							ws.onSearchQueryChanged()
-						}
-						if inp.Submitted() {
-							ws.runContentSearch()
-						}
-						// Esc 退出搜索是窗口级快捷键：焦点落在结果列表/内容区后
-						// （输入框早失焦了）Esc 仍要能退出；焦点在输入框内时
-						// 输入框自身吃掉的键不受影响
-						c.OnWindowShortcut(0, ui.KeyEscape, func() { ws.closeSearch() })
-						clear := ui.ButtonBase(c).Label("清空搜索词").Size(t.Space(4), t.Space(4)).
-							Radius(t.Space(2)).Shrink(0).Background(t.TextMuted.Alpha(0.5))
-						clear.Draw(func(p *ui.Painter, r ui.Rect) {
-							k := r.W * 0.3
-							var x ui.Path
-							x.MoveTo(r.X+k, r.Y+k).LineTo(r.X+r.W-k, r.Y+r.H-k).
-								MoveTo(r.X+r.W-k, r.Y+k).LineTo(r.X+k, r.Y+r.H-k)
-							p.StrokePath(&x, 1.5, t.Background)
-						})
-						if clear.Clicked() {
-							ws.search.query = ""
-							ws.closeSearch()
-						}
-					})
-			})
-		} else {
-			// 顶部 6px 呼吸空隙：分段组贴着 tab 条太挤（实抓）
-			ui.Row(c).FillWidth().Height(38).Padding(6, 8, 0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-				// 中间容器 Grow 占剩余宽度，分段组 FillEqually 均分。用
-				// ToggleGroup 自绘两段而非框架 Segmented：框架版的段是内部
-				// 构建的，「diff列表」段内放不了布局拨杆。两段 bool 每帧从
-				// sidebarTab 派生（初值天然互斥），选中观感由 ToggleGroup
-				// 的按下态给出，与原 Segmented 一致
-				ui.Row(c).Grow(1).Children(func() {
-					changes := ws.sidebarTab != "dir"
-					dir := !changes
-					ui.ToggleGroup(c.Key("sidebar-mode"), func() {
-						ui.Toggle(c.Key("mode-changes"), &changes, "").FillEqually().Children(func() {
-							ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "diff列表")
-								// 目录列表段激活时布局拨杆无意义：置灰禁用
-								layoutToggle(c, &ws.tree.layout, changes)
-							})
-						})
-						ui.Toggle(c.Key("mode-dir"), &dir, "目录列表").FillEqually()
-					}).FillEqually()
-					if changes && ws.sidebarTab != "changes" {
-						ws.sidebarTab = "changes"
-					} else if dir && ws.sidebarTab != "dir" {
-						ws.sidebarTab = "dir"
-						if ws.dirs.cache[ws.root] == nil {
-							ws.loadDir(ws.root)
-						}
-					}
-				})
-				// 搜索入口：放大镜 icon，点击进入搜索态
-				icon := ui.ButtonBase(c).Key("open-search").Size(24, 24).Radius(tk.RowRadius).
-					Label("搜索文件与内容").Shrink(0)
-				if icon.Hovered() {
-					icon.Background(tk.SurfaceHover)
-				}
-				icon.Draw(func(p *ui.Painter, r ui.Rect) {
-					drawSearchIcon(p, r, tk.Muted)
-				})
-				if icon.Clicked() {
-					ws.openSearch()
-				}
-			})
+		stats := ws.panelStats(fmt.Sprintf("%d", len(ws.changes)))
+		panelHeader(c, tk, "diff", stats, func() { layoutToggle(c, &ws.tree.layout) })
+		ui.Column(c).FillWidth().Grow(1).Children(func() {
+			ws.renderDiffPane(c)
+		})
+	})
+}
+
+// dirSidebarView 是右栏：目录列表（真实文件树）。
+func (ws *workspace) dirSidebarView(c *ui.Context) {
+	tk := appTokens(c)
+	ui.Column(c).Fill().Background(tk.Background).Children(func() {
+		stats := ""
+		if ws.scanning || len(ws.repos) > 0 {
+			stats = ws.panelStats(fmt.Sprintf("%d 仓库", len(ws.repos)))
 		}
-		// 内容容器是浮动按钮的定位父级：Absolute 相对它的 padding box 贴右下角。
-		// 占「剩余高度」用 Grow 而非 Fill（Fill=父容器 100%，叠加分段行后基数
-		// 超限、min-content 不许收缩，列底越出窗口——List 视口高度失真到无
-		// 滚动余量）
-		// 顶部留 6px 与分段行分开：组标题有底色，贴住按钮行会把分段组
-		// 的下边框视觉上盖掉（实抓）
-		ui.Column(c).FillWidth().Grow(1).Padding(tk.Space(1.5), 0, 0, 0).Children(func() {
-			// 搜索接管内容区：结果列表替代 diff 列表 / 目录列表
-			if ws.searching() {
-				ws.renderSearchResults(c)
-			} else {
-				ws.renderSidebarContent(c)
-			}
+		panelHeader(c, tk, "目录", stats, nil)
+		ui.Column(c).FillWidth().Grow(1).Children(func() {
+			ws.renderDirPane(c)
 		})
 	})
 }
@@ -334,31 +296,34 @@ func (ws *workspace) openFileID() string {
 	return ""
 }
 
-// renderSidebarContent 按侧栏模式渲染主体。两个 tab、三种布局（目录树 /
-// 改动层级树 / 改动列表）都是同一模式：拍平行 + 原生 List（treeList +
-// sideRowView），差别只在数据适配与选中动作。
-func (ws *workspace) renderSidebarContent(c *ui.Context) {
-	if ws.sidebarTab == "dir" {
-		switch {
-		case len(ws.dirs.rows) == 0 && !ws.scanning:
-			emptyState(c, "加载中…", "")
-		default:
-			rows := ws.dirs.rows
-			openID := ws.openFileID()
-			if row, ok := treeList(c, &ws.dirs.list, "dir-tree", rows, func(r ui.ListRow) {
-				sideRowView(r, rows[r.Index], rows[r.Index].id == openID, func() { ws.toggleDir(rows[r.Index].id) },
-					ws.rowMenu(r.Context, rows[r.Index]))
-			}); ok {
-				if row.branch {
-					ws.toggleDir(row.id)
-				} else {
-					ws.openFile(row.id)
-				}
-			}
-		}
+// renderDirPane 是右栏主体：真实文件树（拍平行 + 原生 List，treeList +
+// sideRowView）。搜索不再接管这里：浮层有自己的结果区。
+func (ws *workspace) renderDirPane(c *ui.Context) {
+	if msg := ws.dirs.fail[ws.root]; msg != "" && !ws.scanning {
+		emptyState(c, "无法读取目录", msg)
 		return
 	}
+	if len(ws.dirs.rows) == 0 && !ws.scanning {
+		emptyState(c, "加载中…", "")
+		return
+	}
+	rows := ws.dirs.rows
+	openID := ws.openFileID()
+	if row, ok := treeList(c, &ws.dirs.list, "dir-tree", rows, func(r ui.ListRow) {
+		sideRowView(r, rows[r.Index], rows[r.Index].id == openID, func() { ws.toggleDir(rows[r.Index].id) },
+			ws.rowMenu(r.Context, rows[r.Index]))
+	}); ok {
+		if row.branch {
+			ws.toggleDir(row.id)
+		} else {
+			ws.openFile(row.id)
+		}
+	}
+}
 
+// renderDiffPane 是左栏主体：改动层级树 / 平铺列表（同一模式：拍平行 +
+// 原生 List，差别在数据适配与选中动作）。
+func (ws *workspace) renderDiffPane(c *ui.Context) {
 	switch {
 	case ws.scanning && len(ws.repos) == 0:
 		emptyState(c, "扫描中…", "")

@@ -10,13 +10,14 @@ import (
 	"zhimareview/internal/git"
 )
 
-// searchPane 是侧栏顶部的全局搜索：搜当前工作区所有仓库的文件名
-// （输入即搜）与文件内容（回车搜）。结果按目录层级树展示（命中文件的
-// 父目录链是 branch 行，文件嵌在各自目录下），清空输入框恢复原列表。
+// searchPane 是顶部搜索浮层的全局搜索：搜当前工作区所有仓库（含未跟踪）
+// 的文件名（输入即搜）与文件内容（回车搜）。结果按目录层级树展示（命中
+// 文件的父目录链是 branch 行，文件嵌在各自目录下）；改动文件命中带 git
+// 状态（经 changeByAbs 查表附加）。
 type searchPane struct {
-	open    bool    // 搜索态：搜索框占满侧栏顶行（Segmented 被替换，范围锁定）
+	open    bool    // 浮层开关：Ctrl+Shift+F / 顶栏放大镜唤出，Esc / 点遮罩关闭
 	query   string  // 输入框文本（含未提交的）
-	active  string  // 已生效的搜索词（空 = 没在搜索，侧栏显示原列表）
+	active  string  // 已生效的搜索词（空 = 没在搜索，浮层显示引导提示）
 	selList selList // 结果列表的选区状态（sel 一律 -1 起步，坑 11）
 	seq     int     // 世代：输入连续变化时旧结果作废
 	hits    []searchHit
@@ -27,11 +28,11 @@ type searchPane struct {
 	// contentRunning 是内容搜索在途（回车后、结果回来前）：这段时间不能
 	// 显示「没有匹配」——结果还没回来
 	contentRunning bool
-	// nameDone 是名字搜索已完成（changes 模式同步过滤天然完成；目录列表
-	// 模式异步，应用结果时置位）：完成后零命中才显示「没有文件名命中」，
-	// 之前显示「搜索中…」——不然零命中词会永远卡在「搜索中…」（实抓）
+	// nameDone 是名字搜索已完成（应用结果时置位）：完成后零命中才显示
+	// 「没有文件名命中」，之前显示「搜索中…」——不然零命中词会永远卡在
+	// 「搜索中…」（实抓）
 	nameDone bool
-	// focus 是进入搜索态时对输入框的一次性聚焦请求
+	// focus 是唤出浮层时对输入框的一次性聚焦请求
 	focus bool
 	// openDirs 记录结果树里 branch 行的折叠状态（缺省=展开）；新搜索时清空
 	openDirs map[string]bool
@@ -51,67 +52,36 @@ type searchHit struct {
 }
 
 // onSearchQueryChanged 是输入框 Changed 回调：即时跑名字搜索，内容搜索
-// 等回车（贵，逐键触发会拖垮大仓库）。
+// 等回车（贵，逐键触发会拖垮大仓库）。词被删空时浮层留在原地（输入框
+// 还聚焦着），结果区回到引导提示——退出浮层是 Esc / 点遮罩的事。
 func (ws *workspace) onSearchQueryChanged() {
 	ws.search.seq++
-	q := strings.TrimSpace(ws.search.query)
-	if q == "" {
-		// 词被清空（自带 ⊗ / 删光）：搜索态没有可展示的内容，直接退出
-		// 恢复 Segmented（closeSearch 里的状态清理是它的超集）
-		ws.closeSearch()
-		return
-	}
-	ws.search.active = q
+	ws.search.selList.sel = -1
+	ws.search.openDirs = nil
+	ws.search.active = strings.TrimSpace(ws.search.query)
 	ws.search.hits = nil
 	ws.search.contentHits = nil
 	ws.search.contentDone = false
 	ws.search.contentRunning = false
 	ws.search.nameDone = false
-	ws.search.openDirs = nil
-	ws.runNameSearch(q)
-}
-
-// runNameSearch 异步搜名字（文件 + 目录）。范围跟随侧栏：diff列表 tab
-// 只搜改动文件与它们的目录（集合在内存里，同步过滤）；目录列表 tab 搜
-// 全仓库（含未跟踪）。
-func (ws *workspace) runNameSearch(word string) {
-	seq := ws.search.seq
-	wordLower := strings.ToLower(word)
-	if ws.sidebarTab == "changes" {
-		// diff 列表：改动文件的路径集在内存，直接过滤（含目录段命中）
-		seenFile, seenDir := map[string]bool{}, map[string]bool{}
-		var hits []searchHit
-		for i := range ws.changes {
-			c := &ws.changes[i]
-			if !seenFile[c.RepoPath+"/"+c.Path] && strings.Contains(strings.ToLower(c.Path), wordLower) {
-				seenFile[c.RepoPath+"/"+c.Path] = true
-				hits = append(hits, searchHit{repoPath: c.RepoPath, path: c.Path, abs: c.RepoPath + "/" + c.Path, code: c.Code, section: c.Section})
-			}
-			seg := c.Path
-			for {
-				idx := strings.LastIndexByte(seg, '/')
-				if idx < 0 {
-					break
-				}
-				seg = seg[:idx]
-				if !seenDir[c.RepoPath+"/"+seg] && strings.Contains(strings.ToLower(seg), wordLower) {
-					seenDir[c.RepoPath+"/"+seg] = true
-					hits = append(hits, searchHit{repoPath: c.RepoPath, path: seg, abs: c.RepoPath + "/" + seg, dir: true})
-				}
-			}
-		}
-		sortHits(hits)
-		ws.search.hits = hits
-		ws.search.nameDone = true
+	if ws.search.active == "" {
 		return
 	}
-	repos := ws.repos
-	loadAsync(ws, func() map[string][]string { return git.SearchNamesAll(repos, word) },
-		func(byRepo map[string][]string) { ws.applyNameSearch(seq, byRepo, wordLower) })
+	ws.runNameSearch(ws.search.active)
 }
 
-// applyNameSearch 应用目录列表模式的名字命中（世代过期则丢弃）：文件命中
-// 之外，目录段命中也单独成行（空目录名命中也有结果，不依赖目录下有命中文件）。
+// runNameSearch 异步搜名字（文件 + 目录），范围整个工作区（全部仓库，
+// 含未跟踪）。改动文件命中的 git 状态在应用结果时统一附加。
+func (ws *workspace) runNameSearch(word string) {
+	seq := ws.search.seq
+	repos := ws.repos
+	loadAsync(ws, func() map[string][]string { return git.SearchNamesAll(repos, word) },
+		func(byRepo map[string][]string) { ws.applyNameSearch(seq, byRepo, strings.ToLower(word)) })
+}
+
+// applyNameSearch 应用名字命中（世代过期则丢弃）：文件命中之外，目录段
+// 命中也单独成行（空目录名命中也有结果，不依赖目录下有命中文件）；命中
+// 文件恰有改动时带上 git 状态（与内容命中同口径）。
 func (ws *workspace) applyNameSearch(seq int, byRepo map[string][]string, wordLower string) {
 	if seq != ws.search.seq {
 		return
@@ -120,8 +90,11 @@ func (ws *workspace) applyNameSearch(seq int, byRepo map[string][]string, wordLo
 	seenDir := map[string]bool{}
 	for _, r := range ws.repos {
 		for _, p := range byRepo[r.Path] {
-			// 目录列表模式不带 git 状态：它搜的是全部文件，不是改动集
-			hits = append(hits, searchHit{repoPath: r.Path, path: p, abs: r.Path + "/" + p})
+			hit := searchHit{repoPath: r.Path, path: p, abs: r.Path + "/" + p}
+			if c := ws.changeByAbs[hit.abs]; c != nil {
+				hit.code, hit.section = c.Code, c.Section
+			}
+			hits = append(hits, hit)
 			seg := p
 			for {
 				idx := strings.LastIndexByte(seg, '/')
@@ -141,8 +114,7 @@ func (ws *workspace) applyNameSearch(seq int, byRepo map[string][]string, wordLo
 	ws.search.nameDone = true
 }
 
-// runContentSearch 是回车回调：搜文件内容。范围跟随侧栏（diff列表 =
-// 改动文件；目录列表 = 全仓库）。
+// runContentSearch 是回车回调：搜文件内容，范围整个工作区（全部仓库）。
 func (ws *workspace) runContentSearch() {
 	word := strings.TrimSpace(ws.search.active)
 	if word == "" {
@@ -154,22 +126,12 @@ func (ws *workspace) runContentSearch() {
 	ws.search.contentRunning = true
 	ws.search.contentHits = nil
 	ws.app.invalidate()
-	var fn func() map[string][]git.ContentHit
-	if ws.sidebarTab == "changes" {
-		// diff 列表：限定改动文件
-		paths := map[string][]string{}
-		for i := range ws.changes {
-			c := &ws.changes[i]
-			paths[c.RepoPath] = append(paths[c.RepoPath], c.Path)
-		}
-		fn = func() map[string][]git.ContentHit { return git.SearchContentsPathsAll(repos, word, paths) }
-	} else {
-		fn = func() map[string][]git.ContentHit { return git.SearchContentsAll(repos, word) }
-	}
-	loadAsync(ws, fn, func(byRepo map[string][]git.ContentHit) { ws.applyContentSearch(seq, byRepo) })
+	loadAsync(ws, func() map[string][]git.ContentHit { return git.SearchContentsAll(repos, word) },
+		func(byRepo map[string][]git.ContentHit) { ws.applyContentSearch(seq, byRepo) })
 }
 
-// applyContentSearch 应用内容命中（世代过期则丢弃）。
+// applyContentSearch 应用内容命中（世代过期则丢弃）；命中文件恰有改动时
+// 带上 git 状态。
 func (ws *workspace) applyContentSearch(seq int, byRepo map[string][]git.ContentHit) {
 	if seq != ws.search.seq {
 		return
@@ -181,12 +143,8 @@ func (ws *workspace) applyContentSearch(seq int, byRepo map[string][]git.Content
 				repoPath: r.Path, path: h.Path, abs: r.Path + "/" + h.Path,
 				line: h.Line, text: strings.TrimSpace(h.Text),
 			}
-			// git 状态只在 diff列表模式（改动集范围）有：目录列表搜全部
-			// 文件，多数不是改动，行上带零星状态反而像漏标
-			if ws.sidebarTab == "changes" {
-				if c := ws.changeByAbs[hit.abs]; c != nil {
-					hit.code, hit.section = c.Code, c.Section
-				}
+			if c := ws.changeByAbs[hit.abs]; c != nil {
+				hit.code, hit.section = c.Code, c.Section
 			}
 			hits = append(hits, hit)
 		}
@@ -213,14 +171,15 @@ func (ws *workspace) searching() bool {
 	return ws.search.active != ""
 }
 
-// openSearch 点搜索 icon 进入搜索态：Segmented 让位给输入框并聚焦。
+// openSearch 唤出搜索浮层（顶栏放大镜 / Ctrl+Shift+F）；已开着时只是把
+// 焦点请回输入框。
 func (ws *workspace) openSearch() {
 	ws.search.open = true
 	ws.search.focus = true
 }
 
-// closeSearch 点 × 退出搜索态：清空全部搜索状态（词、结果、折叠、选区），
-// 恢复 Segmented——下次进入是干净的搜索。
+// closeSearch 关闭浮层并清空全部搜索状态（词、结果、折叠、选区）——
+// Esc / 点遮罩的出口，下次打开是干净的搜索。
 func (ws *workspace) closeSearch() {
 	ws.search.open = false
 	ws.search.focus = false
@@ -234,6 +193,82 @@ func (ws *workspace) closeSearch() {
 	ws.search.openDirs = nil
 	ws.search.selList.sel = -1
 	ws.search.seq++
+}
+
+// closeSearchOverlay 只收起浮层、保留词与结果：点中结果后主区要展示打开
+// 的内容，浮层让位；再按 Ctrl+Shift+F 回来时上次的结果还在（多命中连看），
+// 输入新词即整体重置。选区归 -1：List 状态跨开合保持，不归位会复现陈旧选中。
+func (ws *workspace) closeSearchOverlay() {
+	ws.search.open = false
+	ws.search.focus = false
+	ws.search.selList.sel = -1
+}
+
+// searchOverlay 是顶部搜索浮层：输入框 + 下方定高结果区。窗口级快捷键
+// Ctrl+Shift+F 在这里声明（焦点在列表/内容区/编辑器都能唤出；编辑器自带
+// 的 Ctrl+F 不带 Shift，不冲突）。Esc / 点遮罩由 Modal 自关，Dismissed
+// 帧走 closeSearch 补齐清理——输入框内被吃掉的键不受影响。
+func (ws *workspace) searchOverlay(c *ui.Context) {
+	c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyF, func() { ws.openSearch() })
+	if !ws.search.open {
+		return
+	}
+	tk := appTokens(c)
+	m := ui.Modal(c, &ws.search.open, func() {
+		ui.Column(c).Width(560).Gap(tk.Space(2)).Children(func() {
+			// 输入行：完全复刻框架 SearchField 的观感（主题同款内边距/圆角/
+			// 边框/放大镜/清空钮），但清空钮无条件渲染——框架版只在有词时
+			// 出现，鼠标清空路径就不完整
+			ui.Row(c).FillWidth().Height(32).AlignItems(ui.Center).Gap(tk.Space(1.5)).
+				Padding(0, tk.Space(2.5)).Radius(tk.RowRadius).Background(tk.Surface).
+				Border(1, tk.Border).Label("全局搜索 搜索文件 / 目录，回车搜内容").
+				Children(func() {
+					ui.Box(c).Size(tk.Space(3.75), tk.Space(3.75)).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
+						drawSearchIcon(p, r, tk.Muted)
+					})
+					inp := ui.TextInputBase(c.Key("global-search"), &ws.search.query).
+						Grow(1).MinWidth(tk.Space(15))
+					if ws.search.focus {
+						ws.search.focus = false
+						inp.Focus()
+					}
+					if inp.Changed() {
+						ws.onSearchQueryChanged()
+					}
+					if inp.Submitted() {
+						ws.runContentSearch()
+					}
+					clear := ui.ButtonBase(c).Label("清空搜索词").Size(tk.Space(4), tk.Space(4)).
+						Radius(tk.Space(2)).Shrink(0).Background(tk.Muted.Alpha(0.5))
+					clear.Draw(func(p *ui.Painter, r ui.Rect) {
+						k := r.W * 0.3
+						var x ui.Path
+						x.MoveTo(r.X+k, r.Y+k).LineTo(r.X+r.W-k, r.Y+r.H-k).
+							MoveTo(r.X+r.W-k, r.Y+k).LineTo(r.X+k, r.Y+r.H-k)
+						p.StrokePath(&x, 1.5, tk.Background)
+					})
+					if clear.Clicked() {
+						ws.search.query = ""
+						// 清空不退出浮层：结果区回引导提示，焦点请回输入框
+						// 继续输入（退出是 Esc / 点遮罩的事）
+						ws.onSearchQueryChanged()
+						ws.search.focus = true
+					}
+				})
+			// 结果区定高：Modal 面板只由内容撑，不定高会被空态收扁、多结果
+			// 无限撑高；treeList 的 List 自己滚动
+			ui.Column(c).FillWidth().Height(400).Children(func() {
+				if ws.searching() {
+					ws.renderSearchResults(c)
+				} else {
+					emptyState(c, "输入搜索文件与目录", "回车搜索文件内容")
+				}
+			})
+		})
+	})
+	if m.Dismissed() {
+		ws.closeSearch()
+	}
 }
 
 // searchTreeNode 是结果树的节点：目录段、文件（叶子或带内容行的 branch）、
@@ -433,9 +468,9 @@ func appendBranch(id, label string, depth int, nameHit bool, open map[string]boo
 	}
 }
 
-// renderSearchResults 渲染搜索结果树（侧栏主体被搜索接管时）。branch 行
-// 点击折叠/展开本树；叶子点击打开文件。空态文案跟状态机走：名字搜索在途
-// 是「搜索中…」；名字完成零命中、内容未搜是「没有文件名命中」（引导回车）；
+// renderSearchResults 渲染搜索结果树（浮层的结果区）。branch 行点击折叠/
+// 展开本树；叶子点击打开文件。空态文案跟状态机走：名字搜索在途是
+// 「搜索中…」；名字完成零命中、内容未搜是「没有文件名命中」（引导回车）；
 // 回车后内容搜索在途仍是「搜索中…」（结果没回来不能说「没有匹配」）；
 // 都完成才判「没有匹配」。
 func (ws *workspace) renderSearchResults(c *ui.Context) {
@@ -475,8 +510,12 @@ func (ws *workspace) renderSearchResults(c *ui.Context) {
 				prev, seen := ws.search.openDirs[row.id]
 				ws.search.openDirs[row.id] = seen && !prev
 			} else if h, hit := hitByID[row.id]; hit {
-				// 内容命中带行号：打开文件并跳到该行；名字命中从头显示
+				// 内容命中带行号：打开文件并跳到该行；名字命中从头显示。
+				// 打开后浮层让位给主区（词与结果保留，Ctrl+Shift+F 可回来看）；
+				// 浮层在哪个页都能唤出，打开的内容渲染在工作区页，先切回去
+				ws.mainTab = 0
 				ws.openFileAt(h.abs, h.line)
+				ws.closeSearchOverlay()
 			}
 		}
 	}

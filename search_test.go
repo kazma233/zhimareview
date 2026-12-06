@@ -12,9 +12,9 @@ import (
 	"zhimareview/internal/git"
 )
 
-// 侧栏全局搜索的范围跟随侧栏 tab：diff列表 只搜改动文件（名字/目录/内容），
-// 目录列表 搜全部文件（含未跟踪）。输入即时搜名字，回车搜内容；结果按
-// 目录层级树展示，目录名命中独立成行；点击命中打开；清空恢复原列表。
+// 顶部搜索浮层的范围固定为整个工作区（全部仓库，含未跟踪）。输入即时搜
+// 名字，回车搜内容；结果按目录层级树展示，目录名命中独立成行；改动文件
+// 命中带 git 状态；点击命中打开并收起浮层（词与结果保留），Esc 关闭并全清。
 
 func searchWorkspace(t *testing.T) (*workspace, *ui.Tester, string) {
 	t.Helper()
@@ -54,7 +54,7 @@ func searchWorkspace(t *testing.T) (*workspace, *ui.Tester, string) {
 	run(repo, "add", ".")
 	run(repo, "commit", "-m", "init")
 
-	// 两处未暂存改动：changes 模式的搜索范围测试用
+	// 两处未暂存改动：命中文件的 git 状态断言用
 	appendLine := func(p, line string) {
 		f, err := os.OpenFile(filepath.Join(repo, p), os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -79,44 +79,68 @@ func searchWorkspace(t *testing.T) (*workspace, *ui.Tester, string) {
 	return ws, tt, repo
 }
 
-// 目录列表模式：搜全部文件（含未跟踪）与目录名；结果按目录层级树展示，
-// 目录名命中独立成行（哪怕目录下没有命中文件）。
+// 工作区全范围：搜全部文件（含未跟踪）与目录名；结果按目录层级树展示，
+// 目录名命中独立成行（哪怕目录下没有命中文件）；改动文件命中带 git 状态。
 func TestSearchNamesAndDirs(t *testing.T) {
 	ws, tt, repo := searchWorkspace(t)
-	ws.sidebarTab = "dir"
 
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
 	tt.Frame()
 	tt.Frame()
 
-	// 文件名命中：needle_dir/a.txt；目录名命中：needle_dir、needle_docs
-	// 目录列表模式不带 git 状态（哪怕文件恰好有改动）
-	foundFile, foundDir, withStatus := false, false, false
+	// 文件名命中：needle_dir/a.txt（有改动）与 needledeep.txt（无改动）；
+	// 目录名命中：needle_dir、needle_docs
+	foundChanged, foundClean, foundDir := false, false, false
 	for _, h := range ws.search.hits {
 		if h.path == "needle_dir/a.txt" {
-			foundFile = true
+			foundChanged = true
+			// 改动文件命中带 git 状态（渲染成状态字母与状态色）
+			if h.code != "M" || h.section != "unstaged" {
+				t.Fatalf("changed hit status = %s/%s, want M/unstaged", h.code, h.section)
+			}
+		}
+		if h.path == "chainX/chainY/needledeep.txt" {
+			foundClean = true
 			if h.code != "" {
-				withStatus = true
+				t.Fatalf("clean hit carries status %s/%s, want none", h.code, h.section)
 			}
 		}
 		if h.dir && h.path == "needle_docs" {
 			foundDir = true
 		}
 	}
-	if withStatus {
-		t.Fatalf("dir mode hit carries git status, want none")
-	}
-	if !foundFile {
+	if !foundChanged {
 		t.Fatalf("hits = %+v, want needle_dir/a.txt", ws.search.hits)
+	}
+	if !foundClean {
+		t.Fatalf("hits = %+v, want chainX/chainY/needledeep.txt", ws.search.hits)
 	}
 	if !foundDir {
 		t.Fatalf("hits = %+v, want needle_docs dir-name hit", ws.search.hits)
 	}
 
+	// 拍平行带状态字母与等级：改动文件 M → rankMod；无改动文件不带字母
+	rows := buildSearchRows(ws.search.hits, ws.search.openDirs)
+	statusRow, cleanRow := false, false
+	for i := range rows {
+		if rows[i].label == "a.txt" && rows[i].letter == "M" && rows[i].rank == rankMod {
+			statusRow = true
+		}
+		if rows[i].label == "needledeep.txt" && rows[i].letter == "" {
+			cleanRow = true
+		}
+	}
+	if !statusRow {
+		t.Fatalf("rows = %+v, want a.txt row with M letter and rankMod", rows)
+	}
+	if !cleanRow {
+		t.Fatalf("rows = %+v, want needledeep.txt row without status letter", rows)
+	}
+
 	// 结果树：needle_docs 是 branch 行（目录名命中独立成行），文件 a.txt
 	// 嵌在 needle_dir 目录链下（不是平铺的完整路径行）
-	rows := buildSearchRows(ws.search.hits, ws.search.openDirs)
+	rows = buildSearchRows(ws.search.hits, ws.search.openDirs)
 	var needleDocsRow, fileRow, repoRow *sideRow
 	for i := range rows {
 		if rows[i].branch && rows[i].label == "needle_docs" {
@@ -190,84 +214,9 @@ func TestSearchNamesAndDirs(t *testing.T) {
 	_ = repo
 }
 
-// diff列表模式：名字与内容都限定在改动文件里（外部仓库其余文件不参与）。
-func TestSearchDiffScope(t *testing.T) {
-	ws, tt, _ := searchWorkspace(t)
-	// sidebarTab 默认 "changes"
-
-	ws.search.query = "needle"
-	ws.onSearchQueryChanged()
-	tt.Frame()
-	tt.Frame()
-
-	// 名字：改动文件 needle_dir/a.txt 命中；目录段 needle_dir 命中；
-	// needle_docs（目录名含词但无改动文件）不命中
-	hasDirHit := false
-	for _, h := range ws.search.hits {
-		if h.dir && h.path == "needle_docs" {
-			hasDirHit = true
-		}
-	}
-	if hasDirHit {
-		t.Fatalf("needle_docs dir hit in changes scope, want changes-only")
-	}
-	foundFile, withStatus := false, false
-	for _, h := range ws.search.hits {
-		if h.path == "needle_dir/a.txt" {
-			foundFile = true
-			// 改动文件命中带 git 状态（渲染成状态字母与状态色）
-			if h.code == "M" && h.section == "unstaged" {
-				withStatus = true
-			}
-		}
-	}
-	if !foundFile || !withStatus {
-		t.Fatalf("hits = %+v, want changed file hit with M/unstaged status", ws.search.hits)
-	}
-	// 拍平行带状态字母与等级：M → rankMod
-	rows := buildSearchRows(ws.search.hits, ws.search.openDirs)
-	statusRow := false
-	for i := range rows {
-		if rows[i].label == "a.txt" && rows[i].letter == "M" && rows[i].rank == rankMod {
-			statusRow = true
-		}
-	}
-	if !statusRow {
-		t.Fatalf("rows = %+v, want a.txt row with M letter and rankMod", rows)
-	}
-
-	// 内容（回车）：改动文件命中，无改动的 hit.txt 不出现
-	ws.runContentSearch()
-	tt.Frame()
-	tt.Frame()
-	for _, h := range ws.search.contentHits {
-		if h.path == "hit.txt" {
-			t.Fatalf("hit.txt content hit in changes scope, want changed files only")
-		}
-	}
-	foundPlain := false
-	for _, h := range ws.search.contentHits {
-		if h.path == "plain.txt" && h.line == 2 {
-			foundPlain = true
-		}
-	}
-	if !foundPlain {
-		t.Fatalf("content hits = %+v, want plain.txt:2", ws.search.contentHits)
-	}
-
-	// 清空恢复：侧栏回到原列表
-	ws.search.query = ""
-	ws.onSearchQueryChanged()
-	tt.Frame()
-	if ws.searching() {
-		t.Fatalf("searching() = true after clearing query")
-	}
-}
-
-// 目录列表模式的内容搜索（回车）：全仓库命中，含未跟踪文件。
+// 内容搜索（回车）：全仓库命中，含未跟踪文件与无改动文件。
 func TestSearchContentOnSubmit(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
-	ws.sidebarTab = "dir"
 
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
@@ -302,7 +251,6 @@ func TestSearchContentOnSubmit(t *testing.T) {
 // 结果点击文件叶子打开文件（复用 openFile 管线，加载完成后生效）。
 func TestSearchOpenFileHit(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
-	ws.sidebarTab = "dir"
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
 	tt.Frame()
@@ -316,17 +264,49 @@ func TestSearchOpenFileHit(t *testing.T) {
 	}
 }
 
-// 搜索入口交互：常态渲染 Segmented + 放大镜；点放大镜进入搜索态（输入框
-// 占满整行、Segmented 让位、范围锁定）；点 × 清空全部搜索状态并恢复。
+// 搜索浮层交互：常态没有浮层；点顶栏放大镜或 Ctrl+Shift+F 唤出（输入框
+// 聚焦）；Esc 由 Modal 自关，Dismissed 帧清空全部搜索状态。
 func TestSearchOpenClose(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
 
-	// 常态：有 Segmented，没有搜索框
+	// 常态：没有浮层
 	if tt.HasText("搜索文件 / 目录，回车搜内容") {
-		t.Fatalf("search field visible in normal state")
+		t.Fatalf("search overlay visible in normal state")
 	}
 
-	// 点放大镜 → 搜索态
+	// Ctrl+Shift+F 唤出浮层
+	tt.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+	tt.Frame()
+	tt.Frame()
+	if !ws.search.open {
+		t.Fatalf("open = false after Ctrl+Shift+F")
+	}
+	if !tt.HasText("输入搜索文件与目录") {
+		t.Fatalf("empty hint not shown, texts=%v", tt.Texts())
+	}
+
+	// 点顶栏放大镜同样唤出（已开时只是聚焦输入框，不破坏状态）
+	ws.search.query = "needle"
+	ws.onSearchQueryChanged()
+	tt.Frame()
+	tt.Frame()
+	if !ws.searching() {
+		t.Fatalf("results not shown after typing")
+	}
+
+	// Esc 关闭浮层：清空全部状态
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Frame()
+	if ws.search.open || ws.search.active != "" || ws.search.query != "" ||
+		len(ws.search.hits) != 0 || len(ws.search.contentHits) != 0 || ws.search.contentDone {
+		t.Fatalf("search state not cleared: %+v", ws.search)
+	}
+	if tt.HasText("搜索文件 / 目录，回车搜内容") {
+		t.Fatalf("overlay still visible after close")
+	}
+
+	// 点顶栏放大镜再次唤出
 	if err := tt.Click("搜索文件与内容"); err != nil {
 		t.Fatalf("click search icon: %v", err)
 	}
@@ -335,30 +315,44 @@ func TestSearchOpenClose(t *testing.T) {
 	if !ws.search.open {
 		t.Fatalf("open = false after clicking search icon")
 	}
-	if tt.HasText("目录列表") {
-		t.Fatalf("segmented still visible in search state; want replaced by search field")
-	}
+}
 
-	// 搜索态下输入并搜出结果
+// 清空钮：只清词与结果，浮层留在原地并把焦点送回输入框（退出浮层是 Esc/
+// 点遮罩的事）；回焦后用键盘输入能继续搜。
+func TestSearchClearKeepsOverlayAndRefocuses(t *testing.T) {
+	ws, tt, _ := searchWorkspace(t)
+	tt.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+	tt.Frame()
+	tt.Frame()
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
-	ws.runContentSearch()
 	tt.Frame()
 	tt.Frame()
 	if !ws.searching() {
-		t.Fatalf("results not shown in search state")
+		t.Fatalf("results not shown before clear")
 	}
 
-	// Esc 退出搜索态：清空全部状态并恢复 Segmented
-	tt.Key(0, ui.KeyEscape)
+	if err := tt.Click("清空搜索词"); err != nil {
+		t.Fatalf("click clear: %v", err)
+	}
 	tt.Frame()
 	tt.Frame()
-	if ws.search.open || ws.search.active != "" || ws.search.query != "" ||
-		len(ws.search.hits) != 0 || len(ws.search.contentHits) != 0 || ws.search.contentDone {
+	if !ws.search.open {
+		t.Fatalf("overlay closed after clear")
+	}
+	if ws.search.query != "" || ws.search.active != "" || len(ws.search.hits) != 0 || len(ws.search.contentHits) != 0 {
 		t.Fatalf("search state not cleared: %+v", ws.search)
 	}
-	if !tt.HasText("目录列表") {
-		t.Fatalf("segmented not restored after close")
+	if !tt.HasText("输入搜索文件与目录") {
+		t.Fatalf("guide hint not restored, texts=%v", tt.Texts())
+	}
+
+	// 回焦：清空后直接键入，文本进入搜索框
+	tt.Type("hit")
+	tt.Frame()
+	tt.Frame()
+	if ws.search.query != "hit" {
+		t.Fatalf("query = %q after typing, want input refocused", ws.search.query)
 	}
 }
 
@@ -390,12 +384,13 @@ func TestSearchContentHitJumpsToLine(t *testing.T) {
 	ws.mode = "work"
 	ws.root = root
 	ws.applyScanState(root, git.FindRepos(root), git.CollectChanges(git.FindRepos(root)))
-	ws.sidebarTab = "dir"
+
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
 	ws.runContentSearch()
+	ws.openSearch() // 结果行在浮层里：不开浮层没有可点的行
 	tt.Frame()
 	tt.Frame()
 	if len(ws.search.contentHits) != 1 || ws.search.contentHits[0].line != 250 {
@@ -448,7 +443,7 @@ func TestSearchContentHitJumpsInDiff(t *testing.T) {
 	ws.mode = "work"
 	ws.root = root
 	ws.applyScanState(root, git.FindRepos(root), git.CollectChanges(git.FindRepos(root)))
-	ws.sidebarTab = "dir"
+
 	ws.diffPrefs().ShowDiff = true
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
@@ -463,8 +458,11 @@ func TestSearchContentHitJumpsInDiff(t *testing.T) {
 
 	for _, seg := range []int{0, 1} {
 		// 统一/分栏都定位到新侧的行：布局是全局偏好，打开即按它渲染。
-		// 同一行直接再点：点击是瞬时动作（选区归位），重复点击重新打开
+		// 同一行直接再点：点击是瞬时动作（选区归位），重复点击重新打开。
+		// 结果行在浮层里：上一轮点中后浮层让位，每轮先唤出
 		ws.diffPrefs().Layout = seg
+		ws.openSearch()
+		tt.Frame()
 		if err := tt.Click("250 needle here"); err != nil {
 			t.Fatalf("layout %d: click content hit: %v", seg, err)
 		}
@@ -488,9 +486,9 @@ func TestSearchContentHitJumpsInDiff(t *testing.T) {
 // 是「没有匹配」。
 func TestSearchEmptyStateProgression(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
-	ws.sidebarTab = "changes"
+	ws.openSearch() // 空态文案在浮层里
 
-	// 输入无命中的词：名字搜索（changes 同步过滤）立即完成
+	// 输入无命中的词：名字搜索异步跑（headless 下 loadAsync 同步落地），立即完成
 	ws.search.query = "zzz-none"
 	ws.onSearchQueryChanged()
 	tt.Frame()
@@ -512,5 +510,75 @@ func TestSearchEmptyStateProgression(t *testing.T) {
 	}
 	if !tt.HasText("没有匹配") || tt.HasText("搜索中…") {
 		t.Fatalf("want 'no match' state, texts=%v", tt.Texts())
+	}
+}
+
+// 点中结果后浮层让位给主区（打开的文件要看得见），词与结果保留：再唤出
+// 还是同一份结果，多命中连看不用重搜；Esc 才是全清（TestSearchOpenClose）。
+func TestSearchOverlayDismissKeepsResults(t *testing.T) {
+	ws, tt, _ := searchWorkspace(t)
+	ws.openSearch()
+	ws.search.query = "needle"
+	ws.onSearchQueryChanged()
+	ws.runContentSearch()
+	tt.Frame()
+	tt.Frame()
+	if !ws.search.open || !ws.searching() {
+		t.Fatalf("overlay not showing results: open=%v searching=%v", ws.search.open, ws.searching())
+	}
+
+	// 点内容命中行（行文本唯一，不与两栏列表撞行）：打开文件 + 浮层收起
+	if err := tt.Click("2 needle in plain"); err != nil {
+		t.Fatalf("click content hit: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if ws.dirs.file == nil {
+		t.Fatal("file did not open after clicking the hit")
+	}
+	if ws.search.open {
+		t.Fatal("overlay did not yield after opening the hit")
+	}
+	if ws.search.query != "needle" || len(ws.search.hits) == 0 || len(ws.search.contentHits) == 0 {
+		t.Fatalf("search state lost on dismiss: query=%q hits=%d content=%d",
+			ws.search.query, len(ws.search.hits), len(ws.search.contentHits))
+	}
+
+	// 再唤出：结果还在（输入新词才整体重置）
+	ws.openSearch()
+	tt.Frame()
+	tt.Frame()
+	if !ws.search.open || !tt.HasText("2 needle in plain") {
+		t.Fatalf("results not restored on reopen, texts=%v", tt.Texts())
+	}
+}
+
+// 历史页唤出浮层点中结果：打开的内容渲染在工作区页的主区，先切回工作区页
+// 再打开——否则浮层收起后用户停在历史页，看不到任何反馈。
+func TestSearchHitFromHistoryPageSwitchesBack(t *testing.T) {
+	ws, tt, _ := searchWorkspace(t)
+	ws.mainTab = 1
+	tt.Frame()
+
+	ws.openSearch()
+	ws.search.query = "needle"
+	ws.onSearchQueryChanged()
+	ws.runContentSearch()
+	tt.Frame()
+	tt.Frame()
+	if !ws.search.open || !ws.searching() {
+		t.Fatalf("overlay not showing results on history page")
+	}
+
+	if err := tt.Click("2 needle in plain"); err != nil {
+		t.Fatalf("click content hit: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if ws.mainTab != 0 {
+		t.Fatalf("mainTab = %d, want back on workspace page", ws.mainTab)
+	}
+	if ws.dirs.file == nil {
+		t.Fatal("file did not open")
 	}
 }

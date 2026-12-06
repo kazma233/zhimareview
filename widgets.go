@@ -200,17 +200,58 @@ func tapRow(c *ui.Context, label string, build func()) ui.Element {
 	return row
 }
 
-// drawSearchIcon 画放大镜（全局搜索入口）：圆环 + 柄，描边随主题色。
+// 顶栏/搜索浮层共用的矢量图标，几何取自 lucide（ISC 许可，24×24 / 圆头
+// 描边），包级解析一次，经 Painter.Icon 由引擎适配到目标 rect——不用
+// painter Transform 自己摆放：Modal 层里 path 与 rect 的坐标基准不一致，
+// 手动变换会画偏（实抓）。
+var (
+	icSearch  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`))
+	icRefresh = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>`))
+	icFetch   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>`))
+)
+
+// drawSearchIcon 画放大镜（全局搜索入口）：lucide search。
 func drawSearchIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
-	pad := float32(3)
-	lens := r.W - pad*2
-	cx, cy := r.X+pad+lens*0.42, r.Y+pad+lens*0.42
-	var ring ui.Path
-	ring.Circle(cx, cy, lens*0.36)
-	p.StrokePath(&ring, 1.5, color)
-	var handle ui.Path
-	handle.MoveTo(cx+lens*0.26, cy+lens*0.26).LineTo(r.X+r.W-pad, r.Y+r.H-pad)
-	p.StrokePath(&handle, 1.5, color)
+	p.Icon(icSearch, r, color)
+}
+
+// drawRefreshIcon 画刷新图标：lucide refresh-cw 双弧双向（经典刷新认知）。
+func drawRefreshIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+	p.Icon(icRefresh, r, color)
+}
+
+// drawFetchIcon 画 fetch 图标：lucide download，托盘+下箭头，与刷新的循环
+// 箭头区分开；方形墨迹与搜索/刷新同高。
+func drawFetchIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+	p.Icon(icFetch, r, color)
+}
+
+// toolbarIconInset 把 24px 按钮的图标收进 15px：12px 正文的 1.25 倍，
+// 与 lucide 2.4 描边缩放后 1.5px 的实际线宽配套。
+const toolbarIconInset float32 = 4.5
+
+// iconButton 是顶栏/面板头的 24px 图标按钮：悬停底色并提亮图标、tooltip、
+// 自绘图标；禁用时图标降透明度（自绘不吃框架的禁用观感）。inkInset 收窄
+// 实际绘制的墨迹范围，按钮点击区仍保持 24px。
+func iconButton(c *ui.Context, tk tokens, key, label, tooltip string, disabled bool, inkInset float32, draw func(*ui.Painter, ui.Rect, ui.Color)) ui.Element {
+	btn := ui.ButtonBase(c).Key(key).Size(24, 24).Radius(tk.RowRadius).Shrink(0).
+		Label(label).Disabled(disabled)
+	if btn.Hovered() && !disabled {
+		btn.Background(tk.SurfaceHover)
+	}
+	btn.Tooltip(tooltip)
+	col := tk.Muted
+	if disabled {
+		col = tk.Muted.Alpha(0.4)
+	} else if btn.Hovered() {
+		col = tk.Text
+	}
+	return btn.Draw(func(p *ui.Painter, r ui.Rect) {
+		if inkInset > 0 {
+			r = ui.Rect{X: r.X + inkInset, Y: r.Y + inkInset, W: r.W - 2*inkInset, H: r.H - 2*inkInset}
+		}
+		draw(p, r, col)
+	})
 }
 
 // drawCaretDown 画实心下指小三角（split button 的下拉 caret）。
@@ -299,44 +340,64 @@ func emptyState(c *ui.Context, title, hint string) ui.Element {
 	})
 }
 
-// layoutToggle 是 diff 列表布局的垂直拨杆（on/off，轨道竖放），嵌在侧栏
-// 「diff列表」段内：off=层级树（默认），on=平铺列表。enabled=false（当前
-// 在「目录列表」段，布局拨杆无意义）时置灰禁用。拨杆是行内独立可点元素，
-// 吃掉自己的点击，不触发所在段的段选择（同侧栏行披露三角的拦截语义）；
-// 框架 Segmented 的段是内部构建的，段内放不了自定义内容，所在分段组由
-// ToggleGroup 自绘（见 sidebarView）。
-func layoutToggle(c *ui.Context, layout *bool, enabled bool) {
+// layoutToggle 是 diff 列表布局的图标按钮，嵌在 diff 面板头行：点击在
+// 层级树（默认）与平铺列表间切换，图标跟随当前展示的结构。按钮是行内
+// 独立可点元素，吃掉自己的点击，不触发所在行的其他交互（同侧栏行披露
+// 三角的拦截语义）。
+func layoutToggle(c *ui.Context, layout *bool) {
 	tk := appTokens(c)
-	track, dot := tk.Text.Alpha(0.16), tk.Background
+	// tooltip 说动作不说状态：图标表达当前结构，tooltip 告诉点击后会得到什么
+	hint := "切换为平铺列表"
 	if *layout {
-		track = tk.Accent
+		hint = "切换为层级树"
 	}
-	if !enabled {
-		track, dot = tk.Text.Alpha(0.07), tk.Text.Alpha(0.3)
-	}
-	sw := ui.ButtonBase(c.Key("layout-toggle")).
-		Label("切换列表布局").
-		Size(13, 20).Radius(6.5).Shrink(0).Disabled(!enabled)
-	if sw.Hovered() && enabled && !*layout {
-		track = tk.Text.Alpha(0.26)
-	}
-	sw.Background(track)
-	// 内容必须在 Children 闭包内创建（挂载契约，见 docs 坑记录）
-	sw.Children(func() {
-		// 轨道 13 宽、滑块 8 宽：左右各 2.5px 居中；on 滑块在上、off 在下。
-		// 滑块带轻阴影浮起——拨杆的层次全靠它，纯平白点在浅轨上看不出是
-		// 滑块（实抓）
-		knob := ui.Box(c).Size(8, 8).Radius(4).Shrink(0).Background(dot).
-			Shadow(0, 1, 1, 0, tk.Text.Alpha(0.18))
-		if *layout {
-			knob.Absolute().Left(2.5).Top(3)
-		} else {
-			knob.Absolute().Left(2.5).Bottom(3)
-		}
-	})
-	if sw.Clicked() {
+	if iconButton(c, tk, "layout-toggle", "切换列表布局", hint, false, 0,
+		func(p *ui.Painter, r ui.Rect, col ui.Color) {
+			if *layout {
+				drawListIcon(p, r, col)
+			} else {
+				drawTreeIcon(p, r, col)
+			}
+		}).Clicked() {
 		*layout = !*layout
 	}
+}
+
+// drawTreeIcon 画层级树图标：根节点圆点沿干线向下，两道枝线接到缩进的
+// 子节点（与 sideRowView 的树形缩进结构对应）。节点用圆点——方点与描边
+// 线同框显得又硬又挤；干线与枝线同色同宽，接缝处叠描即成干净拐角。
+func drawTreeIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+	x0, y0 := r.X+4, r.Y+4
+	// 根节点略大于子节点：层级差一眼可读；干线沿它的竖直中心往下走
+	root := ui.Path{}
+	root.Circle(x0+2, y0+2.5, 2)
+	p.FillPath(&root, color)
+	spineX := x0 + 2
+	var path ui.Path
+	path.MoveTo(spineX, y0+5).LineTo(spineX, y0+14).
+		MoveTo(spineX, y0+9.5).LineTo(x0+7, y0+9.5).
+		MoveTo(spineX, y0+14).LineTo(x0+7, y0+14)
+	p.StrokePath(&path, 1.5, color)
+	// 子节点圆心在枝线的延长线上：枝线画到圆的左缘，不穿进圆里
+	for _, dy := range []float32{9.5, 14} {
+		c := ui.Path{}
+		c.Circle(x0+8.75, y0+dy, 1.75)
+		p.FillPath(&c, color)
+	}
+}
+
+// drawListIcon 画平铺列表图标：三行「圆点 + 横线」（列表布局的整宽行）。
+// 圆点与树形图标的节点同形，一对图标是同一族。
+func drawListIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+	x0, y0 := r.X+4, r.Y+4
+	var path ui.Path
+	for _, dy := range []float32{2.5, 8, 13.5} {
+		d := ui.Path{}
+		d.Circle(x0+1.5, y0+dy, 1.5)
+		p.FillPath(&d, color)
+		path.MoveTo(x0+5.5, y0+dy).LineTo(x0+16, y0+dy)
+	}
+	p.StrokePath(&path, 1.5, color)
 }
 
 // imageZoom 是 zoomImageView 的缩放/平移状态：scale=1 即「适配元素框」（与

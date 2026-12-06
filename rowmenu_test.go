@@ -124,14 +124,13 @@ func TestDirListRowMenus(t *testing.T) {
 	ws.repos = repos
 	ws.changes = changes
 	ws.activeRepo = repos[0].Path
-	ws.sidebarTab = "dir"
 	ws.rebuildDerived()
 	ws.dirs.cache = map[string][]fsEntry{
-		root:                  readDirEntries(root),
-		root + "/group":       readDirEntries(root + "/group"),
-		root + "/group/a":     readDirEntries(root + "/group/a"),
-		root + "/group/a/src": readDirEntries(root + "/group/a/src"),
-		root + "/group/b":     readDirEntries(root + "/group/b"),
+		root:                  mustReadDir(t, root),
+		root + "/group":       mustReadDir(t, root+"/group"),
+		root + "/group/a":     mustReadDir(t, root+"/group/a"),
+		root + "/group/a/src": mustReadDir(t, root+"/group/a/src"),
+		root + "/group/b":     mustReadDir(t, root+"/group/b"),
 	}
 	ws.dirs.expanded = map[string]bool{
 		root: true, root + "/group": true, root + "/group/a": true,

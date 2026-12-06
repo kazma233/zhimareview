@@ -192,7 +192,6 @@ func TestDirTreeDefaultCollapsed(t *testing.T) {
 	ws.mode = "work"
 	ws.root = dir
 	ws.applyScanState(dir, nil, nil)
-	ws.sidebarTab = "dir"
 	ws.loadDir(dir)
 
 	// 根层两行（sub + loose.txt），sub 未展开时 inner 不入行
