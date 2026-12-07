@@ -30,7 +30,7 @@ func TestSidebarFolderIconPainted(t *testing.T) {
 	// 默认全展开；显式收起第一行，得到开/合两态
 	ws.toggleChange(repoID("unstaged", "D:/repos/a"))
 
-	tt := ui.NewTester(ws.view, 300, 800)
+	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 	img := tt.Image()
 

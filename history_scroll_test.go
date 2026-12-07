@@ -52,7 +52,7 @@ func TestHistoryPageStaysInWindow(t *testing.T) {
 }
 
 // 提交历史页布局契约：
-// 1. 仓库切换下拉只在左列宽度内，不占整页顶部；右列 diff 从页面顶端占满高度；
+// 1. 仓库切换在右栏项目卡，历史左列不再有下拉；右列 diff 从页面顶端占满高度；
 // 2. 引用徽标（分支）在 commit message 右侧；
 // 3. 固定表头悬在列表上方、列与行内容对齐。
 func TestHistoryPageLayout(t *testing.T) {
@@ -61,10 +61,12 @@ func TestHistoryPageLayout(t *testing.T) {
 	ws.root = "D:/repos"
 	ws.mainTab = 1
 	ws.hist.sel = 0
+	ws.repos = []git.Repo{
+		{Path: "D:/repos/group/ra", Name: "ra", Rel: "group/ra"},
+		{Path: "D:/repos/group/rb", Name: "rb", Rel: "group/rb"},
+	}
 	ws.activeRepo = "D:/repos/group/ra"
-	ws.hist.repoCombo = "group/ra"
-	ws.hist.repoOptions = []string{"group/ra", "group/rb"}
-	ws.hist.repoByLabel = map[string]string{"group/ra": "D:/repos/group/ra", "group/rb": "D:/repos/group/rb"}
+	ws.rebuildDerived()
 	ws.hist.all = []git.CommitRow{{
 		Hash:      "abc123def456",
 		ShortHash: "abc123d",
@@ -75,22 +77,16 @@ func TestHistoryPageLayout(t *testing.T) {
 	}}
 	ws.hist.commits = ws.hist.all
 	ws.hist.done = true
+	ws.hist.loading = true
 
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 
-	// 下拉在左列宽度内（historySplit=420）：Combobox 的值在 a11y 里是
-	// Value 不是 Name，按角色扫
-	var cb ui.Rect
-	cbOK := false
+	// 历史页不再有仓库下拉：切换只在右栏项目卡
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleComboBox {
-			cb, cbOK = info.Bounds, true
-			break
+			t.Fatalf("history page must not have a repo combo: %+v", info)
 		}
-	}
-	if !cbOK || cb.X+cb.W > 440 {
-		t.Fatalf("repo switcher rect=%+v ok=%v, want inside left pane (≤~420)", cb, cbOK)
 	}
 	// 右列详情头部贴近页面顶端（顶栏 44 之下），diff 占满高度：
 	// 元信息行（短哈希 · 作者 · 日期）只在右列出现
@@ -98,13 +94,11 @@ func TestHistoryPageLayout(t *testing.T) {
 	if !ok || meta.Y > 44+32 {
 		t.Fatalf("detail header y=%.1f, want right pane starting at page top (≤76)", meta.Y)
 	}
-	// 固定表头：在远程操作行之下、列表首行之上
+	// 固定表头：在列表首行上方
 	hd, ok := tt.Find("提交信息")
-	fb, okFetch := tt.Find("fetch")
 	hr, okRow := tt.Find("abc123d")
-	if !ok || !okFetch || !okRow || hd.Y < fb.Y+fb.H || hd.Y > hr.Y+2 {
-		t.Fatalf("header y=%.1f (fetch bottom %.1f, first row y=%.1f), want between actions and list",
-			hd.Y, fb.Y+fb.H, hr.Y)
+	if !ok || !okRow || hd.Y > hr.Y+2 {
+		t.Fatalf("header y=%.1f, first row y=%.1f, want header above list", hd.Y, hr.Y)
 	}
 	// 表头列与行内容对齐：表头「提交」与行短哈希同列
 	hh, _ := tt.Find("提交")
@@ -132,10 +126,9 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 	ws.root = "D:/repos"
 	ws.mainTab = 1
 	ws.hist.sel = 0
+	ws.repos = []git.Repo{{Path: "D:/repos/group/ra", Name: "ra", Rel: "group/ra"}}
 	ws.activeRepo = "D:/repos/group/ra"
-	ws.hist.repoCombo = "group/ra"
-	ws.hist.repoOptions = []string{"group/ra"}
-	ws.hist.repoByLabel = map[string]string{"group/ra": "D:/repos/group/ra"}
+	ws.rebuildDerived()
 	ws.hist.all = []git.CommitRow{{
 		Hash:      "abc123def456",
 		ShortHash: "abc123d",
@@ -146,6 +139,7 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 	}}
 	ws.hist.commits = ws.hist.all
 	ws.hist.done = true
+	ws.hist.loading = true
 
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
@@ -217,54 +211,56 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 		}
 	}
 	pinned("split=420")
-	ws.hist.split = 900
+	ws.hist.split = 600
 	tt.Frame()
-	pinned("split=900")
+	pinned("split=600")
 }
 
-// 勾选「隐藏 merge」：列表过滤掉合并提交，勾选重置选中；再勾选恢复全量。
-func TestHistoryHideMergesToggle(t *testing.T) {
+// merge 开关默认勾选（显示合并提交）；取消勾选隐藏 merge，再勾选恢复全量。
+func TestHistoryMergeToggle(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.mode = "work"
 	ws.root = "D:/repos"
 	ws.mainTab = 1
 	ws.activeRepo = "D:/repos/group/ra"
-	ws.hist.repoOptions = []string{"group/ra"}
 	ws.hist.all = []git.CommitRow{
 		{Hash: "h1", ShortHash: "h1", Author: "a", Date: "2026-11-16", Subject: "normal one"},
 		{Hash: "h2", ShortHash: "h2", Author: "a", Date: "2026-11-16", Subject: "Merge branch 'x'", Merge: true},
 		{Hash: "h3", ShortHash: "h3", Author: "b", Date: "2026-11-15", Subject: "normal two"},
+	}
+	if !ws.hist.showMerges {
+		t.Fatal("merge must be shown by default")
 	}
 	ws.refilterCommits()
 
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 3 {
-		t.Fatalf("commits = %d, want 3 before toggle", len(ws.hist.commits))
+		t.Fatalf("commits = %d, want 3 with merge shown", len(ws.hist.commits))
 	}
 
-	// 勾选「隐藏 merge」：合并提交从列表消失，选中重置
-	if err := tt.Click("隐藏 merge"); err != nil {
+	// 取消勾选「merge」：合并提交从列表消失，选中重置
+	if err := tt.Click("merge"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(ws.hist.commits) != 2 || ws.hist.hideMerges != true {
-		t.Fatalf("after toggle: commits=%d hideMerges=%v, want 2 / true", len(ws.hist.commits), ws.hist.hideMerges)
+	if len(ws.hist.commits) != 2 || ws.hist.showMerges != false {
+		t.Fatalf("after toggle: commits=%d showMerges=%v, want 2 / false", len(ws.hist.commits), ws.hist.showMerges)
 	}
 	if tt.HasText("Merge branch 'x'") {
-		t.Error("merge commit still listed after toggle")
+		t.Error("merge commit still listed after hiding")
 	}
 	if ws.hist.sel != -1 {
 		t.Errorf("commitSel = %d, want reset to -1", ws.hist.sel)
 	}
 
 	// 再点：恢复全量
-	if err := tt.Click("隐藏 merge"); err != nil {
+	if err := tt.Click("merge"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(ws.hist.commits) != 3 || tt.HasText("Merge branch 'x'") == false {
-		t.Fatalf("untoggle did not restore merges: commits=%d", len(ws.hist.commits))
+	if len(ws.hist.commits) != 3 || !tt.HasText("Merge branch 'x'") {
+		t.Fatalf("recheck did not restore merges: commits=%d", len(ws.hist.commits))
 	}
 }
 
@@ -475,7 +471,6 @@ func TestFocusRefreshKeepsUnchangedHistory(t *testing.T) {
 	waitFor(t, func() bool { return !ws.hist.detailLoading && ws.hist.detailText != "" }, 5*time.Second, "detail not loaded")
 	detail := ws.hist.detailText
 	ws.hist.allTried = true
-	ws.setBranchStatus(root, git.BranchStatus{Ahead: 3})
 
 	ws.refresh()
 
@@ -485,9 +480,6 @@ func TestFocusRefreshKeepsUnchangedHistory(t *testing.T) {
 	}
 	if !ws.hist.allTried {
 		t.Error("allTried cleared by unchanged refresh")
-	}
-	if ws.hist.statusByRepo[root].Ahead != 3 {
-		t.Errorf("branch status reset by unchanged refresh: %+v", ws.hist.statusByRepo)
 	}
 
 	// 真有新提交：重置落地，新提交出现在列表

@@ -40,9 +40,12 @@ func TestWorkView(t *testing.T) {
 	ws.applyScanState("D:/repos", repos, changes)
 
 	tt := ui.NewTester(ws.view, 1180, 800)
-	// 面板头行：diff 栏带改动数，目录栏带仓库数（根目录不存在，目录树报读取错误）
+	// 面板头行：diff 栏带改动数，项目栏带仓库数与改动数（根目录不存在，目录树报读取错误）
 	assertPanelStat(t, tt, "diff", "2")
-	assertPanelStat(t, tt, "目录", "1 仓库")
+	assertPanelStat(t, tt, "项目", "1 个 · 2 处改动")
+	if !tt.HasText("文件") {
+		t.Errorf("texts = %q, want file tree header", tt.Texts())
+	}
 	// 层级树默认全展开：仓库行与文件行都可见
 	if !tt.HasText("demo") {
 		t.Errorf("texts = %q, want repo row", tt.Texts())
@@ -125,14 +128,14 @@ func TestPanelStatsScanning(t *testing.T) {
 
 	tt := ui.NewTester(ws.view, 1180, 800)
 	assertPanelStat(t, tt, "diff", "2 · 刷新中…")
-	assertPanelStat(t, tt, "目录", "1 仓库 · 刷新中…")
+	assertPanelStat(t, tt, "项目", "1 个 · 2 处改动 · 刷新中…")
 
-	// 首次扫描（尚无仓库）：两个面板都显示扫描占位
+	// 首次扫描（尚无仓库）：项目区显示扫描占位
 	first := newWorkspace(nil)
 	first.mode = "work"
 	first.root = "D:/missing"
 	first.scanning = true
-	if got := first.panelStats("0"); got != "扫描中…" {
+	if got := first.panelStats("0 个 · 0 处改动"); got != "扫描中…" {
 		t.Fatalf("first scan stats = %q, want 扫描中…", got)
 	}
 }

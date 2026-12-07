@@ -263,6 +263,8 @@ func TestFileImageZoom(t *testing.T) {
 	if ws.dirs.file.imgZoom.scale <= 1 {
 		t.Fatalf("wheel should zoom the image, scale = %v", ws.dirs.file.imgZoom.scale)
 	}
+	// 右栏 320 后主区更窄：按实际视口放大到纵向有平移余量
+	zoomUntilVerticalPan(t, tt, ws, 600, 400)
 	tt.Key(0, ui.KeyDown) // 焦点已在图片：方向键直接平移
 	if v := ws.dirs.file.imgZoom.y; v >= 0 {
 		t.Fatalf("arrow key should pan the focused image, y = %v", v)
@@ -373,7 +375,7 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 		}
 		tt.Frame() // 点击落地：openFileAt 在本次 build 触发
 		waitFor(t, func() bool { return q.pending() > 0 }, 5*time.Second, name+" apply not queued")
-		q.drain() // applyFile（对应真实窗口的 win.Update）
+		q.drain()  // applyFile（对应真实窗口的 win.Update）
 		tt.Frame() // 图片出现的那一帧，之后立刻交互
 		waitFor(t, func() bool {
 			return ws.dirs.file != nil && !ws.dirs.file.loading && ws.dirs.file.kind == "image"
@@ -394,6 +396,8 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 	if ws.dirs.file.imgZoom.scale <= 1 {
 		t.Fatalf("first gesture after opening b.png was swallowed: scale=%v", ws.dirs.file.imgZoom.scale)
 	}
+	// 右栏 320 后主区更窄：按实际视口放大到纵向有平移余量（见 TestFileImageZoom）
+	zoomUntilVerticalPan(t, tt, ws, 600, 300)
 	y := ws.dirs.file.imgZoom.y
 	tt.Key(0, ui.KeyDown)
 	if ws.dirs.file.imgZoom.y >= y {
@@ -430,5 +434,24 @@ func TestFileUnsupportedDoesNotStealFocusLater(t *testing.T) {
 	tt.Frame()
 	if tt.Focused("图片预览") {
 		t.Fatal("a long-consumed open request must not steal focus on a later reload")
+	}
+}
+
+// zoomUntilVerticalPan 放大到纵向可平移：按图片实际适配高度与视口高判断
+// 还差几格，不写死滚轮次数（主区宽度变化会让固定格数失效）。
+func zoomUntilVerticalPan(t *testing.T, tt *ui.Tester, ws *workspace, x, y float32) {
+	t.Helper()
+	z := &ws.dirs.file.imgZoom
+	f := ws.dirs.file
+	if f == nil || f.bitmap == nil || z.w <= 0 || z.h <= 0 {
+		t.Fatalf("image viewport not ready: file=%v view=%vx%v", f, z.w, z.h)
+	}
+	w0, h0 := f.bitmap.Size()
+	_, fh := fitSize(float32(w0), float32(h0), z.w, z.h)
+	for i := 0; i < 4 && fh*z.scale <= z.h; i++ {
+		tt.Wheel(x, y, 0, -40)
+	}
+	if fh*z.scale <= z.h {
+		t.Fatalf("scaled height %v still fits viewport %v", fh*z.scale, z.h)
 	}
 }

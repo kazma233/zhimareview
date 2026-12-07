@@ -65,8 +65,8 @@ func TestCommitPatchParse(t *testing.T) {
 	}
 }
 
-// 历史页 fetch：远程新提交进入当前仓库的提交列表。
-func TestFetchActiveRepoReloadsCommits(t *testing.T) {
+// 项目卡 fetch：远程新提交进入当前仓库的提交列表。
+func TestFetchRepoReloadsCommits(t *testing.T) {
 	origin, work := cloneWithRemote(t)
 	pushCommit(t, origin, "remote.txt", "remote\n", "remote work")
 
@@ -84,9 +84,9 @@ func TestFetchActiveRepoReloadsCommits(t *testing.T) {
 		t.Fatalf("commits = %+v, want only init before fetch", ws.hist.commits)
 	}
 
-	ws.fetchActiveRepo()
-	if ws.hist.remoteBusy != "" {
-		t.Errorf("remoteBusy = %q, want cleared", ws.hist.remoteBusy)
+	ws.fetchRepo(ws.activeRepo)
+	if len(ws.projects.busy) != 0 {
+		t.Errorf("busy = %v, want cleared", ws.projects.busy)
 	}
 	if ws.errText() != "" {
 		t.Errorf("errText = %q, want empty", ws.errText())
@@ -96,8 +96,8 @@ func TestFetchActiveRepoReloadsCommits(t *testing.T) {
 	}
 }
 
-// 历史页 pull：默认快进，工作区文件与提交列表同步更新。
-func TestPullActiveRepoFastForwards(t *testing.T) {
+// 项目卡 pull：默认快进，工作区文件与提交列表同步更新。
+func TestPullRepoFastForwards(t *testing.T) {
 	origin, work := cloneWithRemote(t)
 	pushCommit(t, origin, "remote.txt", "remote\n", "remote work")
 
@@ -109,9 +109,9 @@ func TestPullActiveRepoFastForwards(t *testing.T) {
 	ws.mainTab = 1
 	ws.loadCommits()
 
-	ws.pullActiveRepo(false)
-	if ws.hist.remoteBusy != "" {
-		t.Errorf("remoteBusy = %q, want cleared", ws.hist.remoteBusy)
+	ws.pullRepo(ws.activeRepo, false)
+	if len(ws.projects.busy) != 0 {
+		t.Errorf("busy = %v, want cleared", ws.projects.busy)
 	}
 	data, err := os.ReadFile(filepath.Join(work, "remote.txt"))
 	if err != nil || string(data) != "remote\n" {
@@ -126,8 +126,8 @@ func TestPullActiveRepoFastForwards(t *testing.T) {
 	}
 }
 
-// 历史页 pull 失败：重扫工作区之后错误信息仍然保留（不被扫描成功清空）。
-func TestPullActiveRepoFailureKeepsError(t *testing.T) {
+// 项目卡 pull 失败：重扫工作区之后错误信息仍然保留（不被扫描成功清空）。
+func TestPullRepoFailureKeepsError(t *testing.T) {
 	origin, work := cloneWithRemote(t)
 	if err := os.WriteFile(filepath.Join(work, "local.txt"), []byte("local\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -144,9 +144,9 @@ func TestPullActiveRepoFailureKeepsError(t *testing.T) {
 	ws.mainTab = 1
 	ws.loadCommits()
 
-	ws.pullActiveRepo(false)
-	if ws.hist.remoteBusy != "" {
-		t.Errorf("remoteBusy = %q, want cleared", ws.hist.remoteBusy)
+	ws.pullRepo(ws.activeRepo, false)
+	if len(ws.projects.busy) != 0 {
+		t.Errorf("busy = %v, want cleared", ws.projects.busy)
 	}
 	if !strings.Contains(ws.errText(), "pull 失败") {
 		t.Errorf("errText = %q, want pull failure to survive the rescan", ws.errText())
@@ -157,8 +157,8 @@ func TestPullActiveRepoFailureKeepsError(t *testing.T) {
 	}
 }
 
-// 历史页 rebase 开关：勾选后 pull 走 --rebase，本地提交重放到远程之上。
-func TestPullActiveRepoRebase(t *testing.T) {
+// 项目卡 pull 的 --rebase 变体：本地提交重放到远程之上。
+func TestPullRepoRebase(t *testing.T) {
 	origin, work := cloneWithRemote(t)
 	if err := os.WriteFile(filepath.Join(work, "local.txt"), []byte("local\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -175,7 +175,7 @@ func TestPullActiveRepoRebase(t *testing.T) {
 	ws.mainTab = 1
 	ws.loadCommits()
 
-	ws.pullActiveRepo(true)
+	ws.pullRepo(ws.activeRepo, true)
 	if ws.errText() != "" {
 		t.Fatalf("pull err = %q, want success", ws.errText())
 	}
@@ -222,7 +222,7 @@ func TestCommitLoadGeneration(t *testing.T) {
 	}
 }
 
-// 历史页远程操作控件与顶栏「全部 fetch」入口在场。
+// 历史页远程操作在右栏项目卡；历史左列不再有仓库下拉与 fetch/pull。
 func TestHistoryRemoteControls(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.mode = "work"
@@ -230,35 +230,32 @@ func TestHistoryRemoteControls(t *testing.T) {
 	ws.mainTab = 1
 	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
 	ws.activeRepo = "D:/repos/a"
-	ws.hist.statusByRepo = map[string]git.BranchStatus{
-		"D:/repos/a": {Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3},
+	ws.projects.status = map[string]repoBranch{
+		"D:/repos/a": {st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3}, ok: true},
 	}
 	ws.rebuildDerived()
 	ws.hist.loading = true // 阻止渲染帧触发真实 git 读取
 
 	tt := ui.NewTester(ws.view, 1180, 800)
-	for _, label := range []string{"fetch", "pull", "pull 变体", "隐藏 merge", "全部 fetch", "刷新", "main", "↑2 ↓3"} {
+	for _, label := range []string{"项目", "a", "fetch", "pull", "全部 fetch", "merge", "刷新", "main", "↑2 ↓3"} {
 		if !tt.HasText(label) {
 			t.Errorf("texts = %q, want %q", tt.Texts(), label)
 		}
 	}
-	// 输入框只放仓库名；分支是独立的灰色文本
-	comboValue := ""
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleComboBox {
-			comboValue = info.Value
-			break
+			t.Errorf("history page must not have a repo combo: %+v", info)
 		}
 	}
-	if comboValue != "a" {
-		t.Errorf("combo value = %q, want repo name only", comboValue)
+	if _, ok := tt.Access("pull 变体 a"); !ok {
+		t.Errorf("pull rebase caret missing: %v", tt.AccessAll())
 	}
 	if _, ok := tt.Access("搜索提交"); !ok {
 		t.Errorf("search field missing: %v", tt.AccessAll())
 	}
 }
 
-// 提交过滤：message / 作者 / 完整与短 hash，忽略大小写；与隐藏 merge 叠加。
+// 提交过滤：message / 作者 / 完整与短 hash，忽略大小写；与 merge 开关叠加。
 func TestCommitFilter(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.hist.all = []git.CommitRow{
@@ -268,24 +265,24 @@ func TestCommitFilter(t *testing.T) {
 	}
 	cases := []struct {
 		query      string
-		hideMerges bool
+		showMerges bool
 		want       int
 	}{
-		{"fix", false, 2},
-		{"ALICE", false, 2},
-		{"abcdef1", false, 1},
-		{"abcdef123456", false, 1},
-		{"nope", false, 0},
-		{"fix", true, 1},
-		{"", false, 3},
+		{"fix", true, 2},
+		{"ALICE", true, 2},
+		{"abcdef1", true, 1},
+		{"abcdef123456", true, 1},
+		{"nope", true, 0},
+		{"fix", false, 1},
+		{"", true, 3},
 	}
 	for _, tc := range cases {
 		ws.hist.query = tc.query
-		ws.hist.hideMerges = tc.hideMerges
+		ws.hist.showMerges = tc.showMerges
 		ws.refilterCommits()
 		if len(ws.hist.commits) != tc.want {
-			t.Errorf("query=%q hideMerges=%v: commits=%d, want %d",
-				tc.query, tc.hideMerges, len(ws.hist.commits), tc.want)
+			t.Errorf("query=%q showMerges=%v: commits=%d, want %d",
+				tc.query, tc.showMerges, len(ws.hist.commits), tc.want)
 		}
 		if ws.hist.sel != -1 {
 			t.Errorf("query=%q: sel=%d, want reset to -1", tc.query, ws.hist.sel)
@@ -320,9 +317,6 @@ func TestLoadAllCommitsForSearch(t *testing.T) {
 	}
 	if len(ws.hist.commits) != 1 || ws.hist.commits[0].Subject != "third commit" {
 		t.Errorf("commits = %+v, want only third commit", ws.hist.commits)
-	}
-	if st := ws.hist.statusByRepo[root]; st.Branch != "main" {
-		t.Errorf("branch status = %+v, want main loaded with the full history", st)
 	}
 }
 
@@ -411,138 +405,44 @@ func TestBranchStatusParts(t *testing.T) {
 	}
 }
 
-// 下拉项第二行：分支名 + ahead/behind 合并为一行。
-func TestRepoBranchLine(t *testing.T) {
-	cases := []struct {
-		st   git.BranchStatus
-		want string
-	}{
-		{git.BranchStatus{}, ""},
-		{git.BranchStatus{Branch: "main"}, "main"},
-		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 1, Behind: 2}, "main ↑1 ↓2"},
-		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Gone: true}, "main 上游已删除"},
-	}
-	for _, tc := range cases {
-		if got := repoBranchLine(tc.st); got != tc.want {
-			t.Errorf("repoBranchLine(%+v) = %q, want %q", tc.st, got, tc.want)
-		}
-	}
-}
-
-// 仓库下拉过滤：忽略大小写，前缀匹配排前，空查询返回全部。
-func TestMatchRepoLabels(t *testing.T) {
-	opts := []string{"alpha", "beta", "alphabet"}
-	cases := []struct {
-		query string
-		want  []string
-	}{
-		{"", opts},
-		{"alp", []string{"alpha", "alphabet"}},
-		{"BET", []string{"beta", "alphabet"}},
-		{"pha", []string{"alpha", "alphabet"}},
-		{"none", nil},
-	}
-	for _, tc := range cases {
-		got := matchRepoLabels(opts, tc.query)
-		if len(got) != len(tc.want) {
-			t.Errorf("matchRepoLabels(%q) = %v, want %v", tc.query, got, tc.want)
-			continue
-		}
-		for i := range got {
-			if got[i] != tc.want[i] {
-				t.Errorf("matchRepoLabels(%q) = %v, want %v", tc.query, got, tc.want)
-				break
-			}
-		}
-	}
-}
-
-// 长展示串在输入框内裁剪：文本区域止于箭头左侧，不会画到箭头下面。
-func TestRepoComboTextStopsAtArrow(t *testing.T) {
+// 项目卡：显示仓库名、分支/ahead-behind、改动数；点击切换当前仓库。
+func TestProjectCardsShowBranchAndSelect(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.mode = "work"
 	ws.root = "D:/repos"
-	ws.mainTab = 1
-	ws.repos = []git.Repo{{
-		Path: "D:/repos/a-very-long-repository-name-for-testing",
-		Name: "a-very-long-repository-name-for-testing",
-		Rel:  "a-very-long-repository-name-for-testing",
-	}}
-	ws.activeRepo = ws.repos[0].Path
-	ws.rebuildDerived()
-	ws.hist.statusByRepo = map[string]git.BranchStatus{
-		ws.activeRepo: {
-			Branch:   "visit_checkin_approval_for_some_really_long_feature_branch",
-			Upstream: "origin/visit_checkin_approval_for_some_really_long_feature_branch",
-			Ahead:    9,
-		},
-	}
-	ws.hist.loading = true
-
-	tt := ui.NewTester(ws.view, 1180, 800)
-	tt.Frame()
-	var combo, arrow ui.Rect
-	comboOK, arrowOK := false, false
-	for _, info := range tt.AccessAll() {
-		switch {
-		case info.Role == ui.RoleComboBox:
-			combo, comboOK = info.Bounds, true
-		case info.Name == "打开仓库列表":
-			arrow, arrowOK = info.Bounds, true
-		}
-	}
-	if !comboOK || !arrowOK {
-		t.Fatalf("combo=%v arrow=%v, want both", comboOK, arrowOK)
-	}
-	if combo.X+combo.W > arrow.X {
-		t.Errorf("combo text box %+v overlaps arrow %+v, want text to stop before the arrow", combo, arrow)
-	}
-}
-
-// 仓库下拉：打开时每项显示仓库名 + 分支/ahead-behind 与当前标记；
-// 键入过滤后可选仓库，选中值回填输入框。
-func TestRepoDropdownShowsBranchAndFilters(t *testing.T) {
-	ws := newWorkspace(nil)
-	ws.mode = "work"
-	ws.root = "D:/repos"
-	ws.mainTab = 1
 	ws.repos = []git.Repo{
 		{Path: "D:/repos/demo-repo", Name: "demo-repo", Rel: "demo-repo"},
 		{Path: "D:/repos/other-repo", Name: "other-repo", Rel: "other-repo"},
 		{Path: "D:/repos/third-repo", Name: "third-repo", Rel: "third-repo"},
 	}
+	ws.changes = []git.Change{
+		{RepoPath: "D:/repos/demo-repo", RepoRel: "demo-repo", Path: "a.go", Section: "unstaged", Code: "M"},
+	}
 	ws.activeRepo = "D:/repos/demo-repo"
 	ws.rebuildDerived()
-	ws.hist.statusByRepo = map[string]git.BranchStatus{
-		"D:/repos/demo-repo":  {Branch: "transfer_data_app_refresh", Upstream: "origin/transfer_data_app_refresh", Ahead: 1, Behind: 2},
-		"D:/repos/other-repo": {Branch: "main"},
-		"D:/repos/third-repo": {Branch: "feature/login", Upstream: "origin/feature/login", Ahead: 3},
+	ws.projects.status = map[string]repoBranch{
+		"D:/repos/demo-repo":  {st: git.BranchStatus{Branch: "transfer_data_app_refresh", Upstream: "origin/transfer_data_app_refresh", Ahead: 1, Behind: 2}, ok: true},
+		"D:/repos/other-repo": {st: git.BranchStatus{Branch: "main"}, ok: true},
+		"D:/repos/third-repo": {st: git.BranchStatus{Branch: "feature/login", Upstream: "origin/feature/login", Ahead: 3}, ok: true},
 	}
-	ws.hist.loading = true // 阻止历史加载
 
 	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
-	if err := tt.Click("打开仓库列表"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	for _, want := range []string{"transfer_data_app_refresh ↑1 ↓2", "main", "feature/login ↑3", "当前"} {
+	for _, want := range []string{"项目", "demo-repo", "other-repo", "third-repo",
+		"transfer_data_app_refresh", "↑1 ↓2", "main", "feature/login", "↑3", "1 处改动"} {
 		if !tt.HasText(want) {
 			t.Errorf("texts = %q, want %q", tt.Texts(), want)
 		}
 	}
 
-	// 键入过滤：只剩 third-repo
-	tt.Type("third")
-	tt.Frame()
-	if !tt.HasText("third-repo") {
-		t.Errorf("texts = %q, want filtered option", tt.Texts())
-	}
-	if tt.HasText("other-repo") || tt.HasText("demo-repo") {
-		t.Errorf("texts = %q, want other options filtered out", tt.Texts())
+	// 稳定顺序：卡片按仓库相对路径排列
+	demo, okDemo := tt.Find("demo-repo")
+	other, okOther := tt.Find("other-repo")
+	third, okThird := tt.Find("third-repo")
+	if !okDemo || !okOther || !okThird || !(demo.Y < other.Y && other.Y < third.Y) {
+		t.Errorf("card order demo=%+v other=%+v third=%+v, want stable repo order", demo, other, third)
 	}
 
-	// 选择 third-repo：选中值回填输入框
 	if err := tt.Click("third-repo"); err != nil {
 		t.Fatal(err)
 	}
@@ -550,11 +450,59 @@ func TestRepoDropdownShowsBranchAndFilters(t *testing.T) {
 	if ws.activeRepo != "D:/repos/third-repo" {
 		t.Errorf("activeRepo = %q, want third-repo", ws.activeRepo)
 	}
-	if ws.hist.repoCombo != "third-repo" || ws.hist.repoText != "third-repo" {
-		t.Errorf("repoCombo/repoText = %q/%q, want third-repo", ws.hist.repoCombo, ws.hist.repoText)
+}
+
+// 项目卡 pull 可用性：无上游/上游已删除/无分支禁用；读取失败不禁用。
+func TestProjectCardPullAvailability(t *testing.T) {
+	mk := func(statuses map[string]repoBranch) *ui.Tester {
+		ws := newWorkspace(nil)
+		ws.mode = "work"
+		ws.root = "D:/repos"
+		ws.repos = []git.Repo{
+			{Path: "D:/repos/ok", Name: "ok", Rel: "ok"},
+			{Path: "D:/repos/noup", Name: "noup", Rel: "noup"},
+			{Path: "D:/repos/gone", Name: "gone", Rel: "gone"},
+			{Path: "D:/repos/nobranch", Name: "nobranch", Rel: "nobranch"},
+			{Path: "D:/repos/failed", Name: "failed", Rel: "failed"},
+		}
+		ws.activeRepo = "D:/repos/ok"
+		ws.rebuildDerived()
+		ws.projects.status = statuses
+		return ui.NewTester(ws.view, 1180, 800)
 	}
-	if ws.hist.repoOpen {
-		t.Error("repoOpen must be false after choosing")
+	tt := mk(map[string]repoBranch{
+		"D:/repos/ok":       {st: git.BranchStatus{Branch: "main", Upstream: "origin/main"}, ok: true},
+		"D:/repos/noup":     {st: git.BranchStatus{Branch: "local"}, ok: true},
+		"D:/repos/gone":     {st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Gone: true}, ok: true},
+		"D:/repos/nobranch": {st: git.BranchStatus{}, ok: true},
+		"D:/repos/failed":   {ok: false},
+	})
+	pull := func(name string) ui.AccessInfo {
+		t.Helper()
+		info, ok := tt.Access("pull " + name)
+		if !ok {
+			t.Fatalf("pull button for %s missing: %v", name, tt.AccessAll())
+		}
+		return info
+	}
+	if pull("ok").Disabled {
+		t.Error("pull with upstream must be enabled")
+	}
+	for name, reason := range map[string]string{
+		"noup":     "没有上游",
+		"gone":     "上游已删除",
+		"nobranch": "不在任何分支",
+	} {
+		info := pull(name)
+		if !info.Disabled {
+			t.Errorf("pull for %s must be disabled", name)
+		}
+		if !strings.Contains(info.Description, reason) {
+			t.Errorf("pull %s tooltip = %q, want %q", name, info.Description, reason)
+		}
+	}
+	if pull("failed").Disabled {
+		t.Error("pull with unreadable status must stay enabled")
 	}
 }
 

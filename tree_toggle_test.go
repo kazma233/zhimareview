@@ -10,6 +10,19 @@ import (
 	"zhimareview/internal/git"
 )
 
+// clickLeftPane 点击左栏里精确文本所在的行。右栏项目卡/文件树可能出现同名
+// 文本，tt.Click 只按文本找首个匹配会点错；用左栏实际宽度限定命中范围。
+func clickLeftPane(t *testing.T, ws *workspace, tt *ui.Tester, label string) {
+	t.Helper()
+	for _, info := range tt.AccessAll() {
+		if info.Name == label && info.Bounds.W > 0 && info.Bounds.X+info.Bounds.W <= ws.leftSize+1 {
+			tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+			return
+		}
+	}
+	t.Fatalf("left pane text %q not found: %v", label, tt.Texts())
+}
+
 // 层级树的行点击契约：改动树默认全展开，点 branch 行收起该层子树
 // （已选中的行也不例外），再点重新展开；点叶子行打开 diff。
 func TestChangesTreeToggle(t *testing.T) {
@@ -38,7 +51,7 @@ func TestChangesTreeToggle(t *testing.T) {
 	}
 	rootLabel := ws.tree.groups[1].roots[0].label
 
-	tt := ui.NewTester(ws.view, 300, 600)
+	tt := ui.NewTester(ws.view, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 
@@ -48,9 +61,7 @@ func TestChangesTreeToggle(t *testing.T) {
 	}
 
 	// 点根仓库行（branch）→ 收起，子文件消失
-	if err := tt.Click(rootLabel); err != nil {
-		t.Fatalf("click root: %v", err)
-	}
+	clickLeftPane(t, ws, tt, rootLabel)
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("base.txt") {
@@ -59,9 +70,7 @@ func TestChangesTreeToggle(t *testing.T) {
 
 	// 再点同一行 → 重新展开（List 的 Changed 只在选区变化时给信号，
 	// branch 行点击后选区归 -1，重复点击仍是新选择）
-	if err := tt.Click(rootLabel); err != nil {
-		t.Fatalf("click root again: %v", err)
-	}
+	clickLeftPane(t, ws, tt, rootLabel)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("base.txt") {
@@ -69,9 +78,7 @@ func TestChangesTreeToggle(t *testing.T) {
 	}
 
 	// 第三次点击 → 再收起（重复点击契约）
-	if err := tt.Click(rootLabel); err != nil {
-		t.Fatalf("click root third: %v", err)
-	}
+	clickLeftPane(t, ws, tt, rootLabel)
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("base.txt") {
@@ -79,9 +86,7 @@ func TestChangesTreeToggle(t *testing.T) {
 	}
 
 	// 展开后点叶子行 → 打开 diff
-	if err := tt.Click(rootLabel); err != nil {
-		t.Fatal(err)
-	}
+	clickLeftPane(t, ws, tt, rootLabel)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("base.txt"); err != nil {
@@ -106,7 +111,7 @@ func TestChangesTreeReclickReopensDiff(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 300, 600)
+	tt := ui.NewTester(ws.view, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 
@@ -172,7 +177,7 @@ func TestFlatListClickOpensDiff(t *testing.T) {
 		t.Fatal("no flat file row")
 	}
 
-	tt := ui.NewTester(ws.view, 300, 600)
+	tt := ui.NewTester(ws.view, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click(leaf); err != nil {

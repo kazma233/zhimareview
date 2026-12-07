@@ -122,7 +122,7 @@ func openAppWindow() {
 		Title:     "zhimareview",
 		Width:     1180,
 		Height:    800,
-		MinWidth:  900,
+		MinWidth:  1000,
 		MinHeight: 600,
 		// 隐藏系统标题栏但保留红绿灯：tab 条自绘在标题栏区（tabbar.go）。
 		// 不用 HiddenInset：macOS 26 上它会让 mygo 挂空 NSToolbar
@@ -239,8 +239,12 @@ func (a *application) tabChanged() {
 		}
 		a.lastActive = a.active
 		// 切到新 tab：刷新它。外部 git 操作（commit/add/stash）只改 .git
-		// 内部状态，watch 收不到事件，切过来时补一次重扫
+		// 内部状态，watch 收不到事件，切过来时补一次重扫；分支状态也标记
+		// 过期，右栏渲染帧补读（后台 tab 不提前起 git 进程）
 		if ws := a.activeTab(); ws != nil {
+			if ws.mode == "work" {
+				ws.projects.statusStale = true
+			}
 			ws.refreshOnDemand()
 		}
 	}

@@ -111,21 +111,23 @@ func fetchFailureLine(repo *git.Repo, errText string) string {
 	return repoDisplayName(repo) + " — " + errText
 }
 
-// fetchAllRepos 是顶栏「全部 fetch」：并发拉取工作区所有仓库的远程引用，
-// 进度落进 fetchAll 模态。失败按仓库聚合，模态打开时不再另开错误弹窗。
+// fetchAllRepos 是项目区头行「全部 fetch」：并发拉取工作区所有仓库的远程
+// 引用，进度落进 fetchAll 模态，卡片同步显示逐仓库结果。失败按仓库聚合，
+// 模态打开时不再另开错误弹窗。
 func (ws *workspace) fetchAllRepos() {
 	if ws.fetchAll.running {
 		// 运行中再次点击 = 重新打开进度模态，不重复发起 fetch
 		ws.fetchAll.open = true
 		return
 	}
-	if ws.hist.remoteBusy != "" || len(ws.repos) == 0 {
+	if ws.projects.anyBusy() || len(ws.repos) == 0 {
 		return
 	}
 	root := ws.root
 	repos := append([]git.Repo(nil), ws.repos...)
 	// 新动作接管错误展示：旧错误弹窗让位，结果回来后再按成败覆盖
 	ws.closeErr()
+	ws.projects.beginFetchAll()
 	ws.fetchAll.start(repos)
 	// 在进入后台段之前捕获队列：load 闭包不得读取 workspace 状态
 	post := ws.post
@@ -155,10 +157,15 @@ func (ws *workspace) applyFetchAll(root string, results []git.FetchResult) {
 	if ws.root != root || ws.mode != "work" {
 		ws.fetchAll.running = false
 		ws.fetchAll.open = false
+		ws.projects.fetchAllResults = false
 		return
 	}
 	wasOpen := ws.fetchAll.open
 	ws.fetchAll.applyResults(results)
+	// 卡片保留逐仓库结果；与单仓库操作共用一套展示
+	ws.projects.fetchAllResults = true
+	// fetch 只改远程引用：全部仓库的 ahead/behind 都可能变化
+	ws.loadRepoStatuses()
 
 	var failed []string
 	for _, r := range results {
@@ -308,42 +315,41 @@ func firstLine(s string) string {
 	return s
 }
 
-// fetchActiveRepo 拉取当前仓库的远程引用，成功后重载提交列表。
-func (ws *workspace) fetchActiveRepo() {
-	repo := ws.activeRepo
-	if repo == "" || ws.hist.remoteBusy != "" || ws.fetchAll.running {
+// fetchRepo 拉取指定仓库的远程引用，成功后刷新其分支状态并重载历史
+// （当前仓库时）。卡片上的操作目标显式跟仓库绑定，不改变 activeRepo。
+func (ws *workspace) fetchRepo(repo string) {
+	if repo == "" || ws.projects.anyBusy() || ws.fetchAll.running {
 		return
 	}
 	root := ws.root
-	ws.hist.remoteBusy = "fetch"
+	ws.projects.beginOp(repo, "fetch")
 	loadAsync(ws, func() error { return git.FetchRepo(repo) },
 		func(err error) { ws.applyRemoteOp(root, repo, "fetch", err) })
 }
 
-// pullActiveRepo 拉取当前仓库；默认只允许快进，rebase 为真时变基。
-func (ws *workspace) pullActiveRepo(rebase bool) {
-	repo := ws.activeRepo
-	if repo == "" || ws.hist.remoteBusy != "" || ws.fetchAll.running {
+// pullRepo 拉取指定仓库；默认只允许快进，rebase 为真时变基。
+func (ws *workspace) pullRepo(repo string, rebase bool) {
+	if repo == "" || ws.projects.anyBusy() || ws.fetchAll.running {
 		return
 	}
 	root := ws.root
-	ws.hist.remoteBusy = "pull"
+	ws.projects.beginOp(repo, "pull")
 	loadAsync(ws, func() error { return git.PullRepo(repo, rebase) },
 		func(err error) { ws.applyRemoteOp(root, repo, "pull", err) })
 }
 
-// applyRemoteOp 收尾远程操作：清除忙碌标记并反馈错误。pull 无论成败都
-// 重扫工作区（冲突或变基中断也要反映真实现场），错误在重扫应用之后再落，
-// 避免 applyScanState 清空错误条把 pull 失败信息冲掉；fetch 不碰工作区。
-// 期间换了根目录或当前仓库则跳过后续刷新。
+// applyRemoteOp 收尾远程操作：清除在途标记与卡片失败状态并反馈错误。
+// pull 无论成败都重扫工作区（冲突或变基中断也要反映真实现场），错误在
+// 重扫应用之后再落，避免 applyScanState 清空错误条把 pull 失败信息冲掉；
+// fetch 不碰工作区。期间换了根目录或回选择态则跳过后续刷新。
 func (ws *workspace) applyRemoteOp(root, repo, op string, err error) {
-	// 期间已换根或回选择态：结果作废，但忙碌标记必须解除
+	// 失败留痕与在途标记先落地：卡片状态不依赖重扫是否完成
+	ws.projects.finishOp(repo, err)
+	// 期间已换根或回选择态：结果作废
 	if ws.root != root || ws.mode != "work" {
-		ws.hist.remoteBusy = ""
 		return
 	}
 	finish := func() {
-		ws.hist.remoteBusy = ""
 		// 重扫期间换了根目录/回选择态则不再落地
 		if ws.root != root || ws.mode != "work" {
 			return
@@ -353,6 +359,8 @@ func (ws *workspace) applyRemoteOp(root, repo, op string, err error) {
 		} else {
 			ws.clearErr()
 		}
+		// fetch 更新远程引用、pull 更新 HEAD：都要刷新分支状态
+		ws.loadRepoStatus(repo)
 		if err == nil || op == "pull" {
 			if ws.activeRepo == repo {
 				ws.reloadCommits()

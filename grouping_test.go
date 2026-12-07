@@ -108,7 +108,7 @@ func TestChangesGroupCollapseAndDirToggle(t *testing.T) {
 	// 恢复目录展开，后续只验证组折叠
 	ws.toggleChange(dirID("staged", "demo/src"))
 
-	tt := ui.NewTester(ws.view, 300, 800)
+	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	// 点组标题：组内行隐藏、标题保留，不打开 diff
@@ -166,7 +166,7 @@ func TestChangesFlatLayoutGrouped(t *testing.T) {
 		t.Fatalf("flat rows = %v, want %v", labels, want)
 	}
 
-	tt := ui.NewTester(ws.view, 300, 800)
+	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("未暂存"); err != nil {
@@ -196,7 +196,7 @@ func TestGroupHeaderMenuAndFileClick(t *testing.T) {
 	ws.activeRepo = repo.Path
 	ws.rebuildDerived()
 
-	tt := ui.NewTester(ws.view, 300, 800)
+	tt := ui.NewTester(ws.view, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("已暂存"); err != nil {
 		t.Fatalf("right click group header: %v", err)

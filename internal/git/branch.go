@@ -63,6 +63,27 @@ func ReadBranchStatuses(repos []Repo) map[string]BranchStatus {
 	return out
 }
 
+// BranchStatusResult 是并发读取分支状态的一行：Err 区分「读取失败」与
+// 「读取成功但没有分支」（detached HEAD / 空仓库）——卡片据此决定显示
+// 「—」还是「无分支」，以及是否禁用 pull。
+type BranchStatusResult struct {
+	Status BranchStatus
+	Err    error
+}
+
+// ReadBranchStatusesChecked 同 ReadBranchStatuses，但保留每个仓库的读取错误。
+func ReadBranchStatusesChecked(repos []Repo) map[string]BranchStatusResult {
+	results := mapLimit(repos, 8, func(repo Repo) BranchStatusResult {
+		st, err := ReadBranchStatus(repo.Path)
+		return BranchStatusResult{Status: st, Err: err}
+	})
+	out := make(map[string]BranchStatusResult, len(repos))
+	for i, repo := range repos {
+		out[repo.Path] = results[i]
+	}
+	return out
+}
+
 // parseTrack 解析 %(upstream:track)：空串（齐平）、[gone]、
 // [ahead N]、[behind M]、[ahead N, behind M]。
 func parseTrack(track string, st *BranchStatus) {

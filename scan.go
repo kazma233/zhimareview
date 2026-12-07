@@ -79,6 +79,8 @@ func (ws *workspace) applyScanState(dir string, found []git.Repo, changes []git.
 	if changed {
 		ws.repos = found
 		ws.changes = changes
+		// 仓库集合/改动变了：分支状态可能过期，交给右栏渲染帧补读
+		ws.projects.statusStale = true
 	}
 	ws.scanning = false
 	ws.clearErr()
@@ -91,12 +93,21 @@ func (ws *workspace) applyScanState(dir string, found []git.Repo, changes []git.
 		ws.dirs.expanded = map[string]bool{}
 		ws.dirs.rootLoaded = ws.root
 	}
-	// 右栏目录树常驻（不再等用户切到目录模式才加载）：根层随扫描就位，
-	// loadDir 对缓存命中是 no-op
+	// 右栏文件树常驻：根层随扫描就位，loadDir 对缓存命中是 no-op
 	ws.loadDir(ws.root)
-	// 默认仓库落在第一个有改动的仓库，其次第一个仓库
+	// 默认仓库落在第一个有改动的仓库，其次第一个仓库；当前仓库消失时
+	// 自动切到默认仓库。历史归旧仓库了，无论是否正显示历史页都先失效，
+	// 在历史页则立即重载，否则下次进入按需加载
 	if ws.activeRepo == "" || repoAt(ws.repos, ws.activeRepo) == nil {
+		old := ws.activeRepo
 		ws.activeRepo = firstRepoWithChanges(found, changes)
+		if old != "" && old != ws.activeRepo {
+			ws.invalidateCommits()
+			if ws.mainTab == 1 {
+				ws.projects.reveal = true
+				ws.loadCommits()
+			}
+		}
 	}
 	if changed {
 		ws.applyChangedModel()
@@ -113,13 +124,13 @@ func (ws *workspace) applyChangedModel() {
 }
 
 // rebuildDerived 重建派生数据：模型索引（changeByAbs）与各视图的派生
-// （改动树/列表布局 tree、历史页仓库下拉 hist）。数据（repos/changes/
-// activeRepo）归模型，派生归分区，本函数只做编排——从模型取数喂给
-// 各纯输入派生函数。
+// （改动树/列表布局 tree、右栏项目卡统计 projects）。数据（repos/changes/
+// activeRepo）归模型，派生归分区，本函数只做编排——从模型取数喂给各纯输入
+// 派生函数。
 func (ws *workspace) rebuildDerived() {
 	ws.changeByAbs = buildChangeByAbs(ws.changes)
 	ws.tree.rebuild(ws.root, ws.repos, ws.changes)
-	ws.hist.rebuildOptions(ws.repos, ws.activeRepo)
+	ws.projects.rebuild(ws)
 }
 
 // buildChangeByAbs 建文件改动索引（abs = RepoPath/Path → 改动）。同文件
@@ -164,11 +175,6 @@ func repoAt(repos []git.Repo, path string) *git.Repo {
 	return nil
 }
 
-// repoLabel 是仓库在下拉与提交框里的展示名。
-func repoLabel(repos []git.Repo, path string) string {
-	return repoDisplayName(repoAt(repos, path))
-}
-
 // repoDisplayName 的契约：根仓库（rel 为空）用名字，其余用 rel。
 func repoDisplayName(repo *git.Repo) string {
 	if repo == nil {
@@ -198,10 +204,18 @@ func firstRepoWithChanges(found []git.Repo, changes []git.Change) string {
 }
 
 // refresh 是顶栏刷新按钮：重扫当前根目录，并让提交历史失效（在历史页
-// 立即重读，不在则等进入页面再加载）。
+// 立即重读，不在则等进入页面再加载）；同时重读分支状态并清空已结束的
+// 远程操作结果（失败徽标/批量 fetch 结果）。在途远程操作不取消。
 func (ws *workspace) refresh() {
+	ws.projects.clearResults(ws.fetchAll.running)
+	ws.refreshModel()
+}
+
+// refreshModel 是扫描/历史/分支状态的统一重读（手动刷新与焦点刷新共用）。
+func (ws *workspace) refreshModel() {
 	ws.rescan(ws.root)
 	ws.reloadCommits()
+	ws.loadRepoStatuses()
 }
 
 // refreshThrottle 是「切 tab / 窗口获得焦点」重扫的节流间隔：这两个动作
@@ -212,7 +226,7 @@ const refreshThrottle = 2 * time.Second
 // （commit / add / stash / branch / tag）只改 .git 内部状态——被监听的
 // 路径（.git 被 SkipDir 排除）一个字节都没动，watch 收不到事件，界面
 // 不会自己更新。这类操作多在应用之外发生（终端 / IDE），用户切回来时
-// 刷新一次即可对上。
+// 刷新一次即可对上。焦点刷新不清空远程操作结果（只有手动刷新清）。
 func (ws *workspace) refreshOnDemand() {
 	if ws.mode != "work" || ws.root == "" {
 		return
@@ -221,7 +235,7 @@ func (ws *workspace) refreshOnDemand() {
 		return
 	}
 	ws.lastRefresh = time.Now()
-	ws.refresh()
+	ws.refreshModel()
 }
 
 // changeForAbs 找文件对应的改动（abs = RepoPath/Path）；无改动返回 nil
@@ -242,4 +256,20 @@ func (ws *workspace) repoForAbs(abs string) string {
 		}
 	}
 	return best
+}
+
+// switchActiveRepo 切换当前仓库：重置历史与选中。卡片点击与打开文件都会
+// 走到；分支状态由右栏独立维护，不随历史失效清空。
+func (ws *workspace) switchActiveRepo(path string) {
+	if path == "" || path == ws.activeRepo {
+		return
+	}
+	ws.activeRepo = path
+	// 历史页切项目：把对应卡片滚入可视区
+	ws.projects.reveal = ws.mainTab == 1
+	// 换仓库即作废旧仓库的全部在途加载与选中（世代前移）
+	ws.invalidateCommits()
+	if ws.mainTab == 1 {
+		ws.loadCommits()
+	}
 }

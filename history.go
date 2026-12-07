@@ -12,14 +12,14 @@ import (
 // commitPageSize 是提交历史分页大小：首屏加载一页，列表滚到接近末尾再追加下一页。
 const commitPageSize = 100
 
-// historyPane 是提交历史页的状态：列表（全量/过滤/分页）、选中与详情、
-// 仓库下拉。唯一写点：loadCommits/applyCommits/loadCommitDetail 等管线的
-// apply、switchActiveRepo 的重置、rebuildOptions 的下拉派生、渲染帧里的
-// 过滤开关与选区。sel 一律 -1 起步（坑 11）。
+// historyPane 是提交历史页的状态：列表（全量/过滤/分页）、选中与详情。
+// 唯一写点：loadCommits/applyCommits/loadCommitDetail 等管线的 apply、
+// switchActiveRepo/invalidateCommits 的失效、渲染帧里的过滤开关与选区。
+// sel 一律 -1 起步（坑 11）。仓库切换与分支状态归右栏项目卡（repocards.go）。
 type historyPane struct {
 	all        []git.CommitRow // 全量提交（含 merge）
-	commits    []git.CommitRow // 展示的提交：按 hideMerges + query 过滤（refilterCommits）
-	hideMerges bool            // 勾选：不展示 merge commit
+	commits    []git.CommitRow // 展示的提交：按 showMerges + query 过滤（refilterCommits）
+	showMerges bool            // 勾选：展示 merge commit（默认 true；取消勾选即隐藏）
 	query      string          // 搜索词：标题 / 作者 / hash 子串
 	loading    bool            // 首页加载中
 	fetching   bool            // 追加页在途（防重入）
@@ -30,12 +30,8 @@ type historyPane struct {
 	allLoading bool
 	allLoaded  bool
 	allTried   bool
-	// statusByRepo 是各仓库的分支跟踪状态（路径 → 分支/上游/ahead/behind）：
-	// 当前仓库随提交列表加载刷新，下拉打开时并发补齐全部仓库
-	statusByRepo  map[string]git.BranchStatus
-	statusLoading bool
-	sel           int
-	list          ui.ListState
+	sel        int
+	list       ui.ListState
 	// restore 是列表重建后要复位的提交 hash：重载（焦点刷新/fetch/pull）时
 	// 记下当前选中，列表回来后按 hash 找回——提交还在就保持选中与详情，
 	// 没了或被过滤掉才回到未选中。用户自己改选/改过滤时清空。
@@ -48,41 +44,8 @@ type historyPane struct {
 	// gen 是列表加载世代：loadCommits 递增、追加页捕获，在途结果凭世代
 	// 落地——fetch/pull 后的重载不会被旧分页结果追加污染
 	gen int
-	// remoteBusy 是远程操作在途标记（fetch/pull）；非空时按钮禁用，
-	// 也阻止全局 fetch 与单仓库操作并发
-	remoteBusy string
-	split      float32
-	// 仓库下拉（rebuildOptions 从模型派生；唯一消费者是历史页）。
-	// repoCombo 是选中值；repoText 是输入框的编辑文本（过滤时与选中值分离，
-	// 关闭下拉时回到选中值）；repoOpen 标记下拉展开，展开期间扫描重建选项
-	// 不覆盖用户正在输入的文字
-	repoOptions []string
-	repoByLabel map[string]string
-	repoCombo   string
-	repoText    string
-	repoOpen    bool
-}
-
-// rebuildOptions 按模型重建仓库下拉的选项与当前值（rebuildDerived 编排调用）。
-func (h *historyPane) rebuildOptions(repos []git.Repo, active string) {
-	h.repoOptions = make([]string, 0, len(repos))
-	h.repoByLabel = map[string]string{}
-	for _, repo := range repos {
-		label := repoDisplayName(&repo)
-		// 同名（如 group/a 与 group2/a 同名段）时退回完整 rel 保证唯一
-		if _, dup := h.repoByLabel[label]; dup {
-			label = repo.Rel
-		}
-		h.repoOptions = append(h.repoOptions, label)
-		h.repoByLabel[label] = repo.Path
-	}
-	if active != "" {
-		h.repoCombo = repoLabel(repos, active)
-		// 下拉展开时可能是用户正在输入过滤词，不用选中值覆盖它
-		if !h.repoOpen {
-			h.repoText = h.repoCombo
-		}
-	}
+	// split 是历史页内「列表 | 详情」的分隔尺寸
+	split float32
 }
 
 // loadCommits 加载当前仓库的第一页提交（只在提交历史页触发：页面渲染与
@@ -137,8 +100,6 @@ func (ws *workspace) applyAllCommits(gen int, repo string, commits []git.CommitR
 	ws.hist.allTried = true
 	if err != nil {
 		ws.setErr("搜索提交失败", err.Error())
-		// 全量加载的世代前移会作废首页的状态加载，失败时补一次
-		ws.loadBranchStatus(repo)
 		return
 	}
 	ws.hist.all = commits
@@ -147,63 +108,6 @@ func (ws *workspace) applyAllCommits(gen int, repo string, commits []git.CommitR
 	ws.hist.loading = false
 	ws.refilterCommits()
 	ws.restoreSelection()
-	ws.loadBranchStatus(repo)
-}
-
-// loadBranchStatus 读取当前仓库的分支跟踪状态；只接受同世代的结果。
-// 读取失败按无上游处理（不打扰只读浏览）。
-func (ws *workspace) loadBranchStatus(repo string) {
-	gen := ws.hist.gen
-	loadAsync(ws, func() git.BranchStatus {
-		st, _ := git.ReadBranchStatus(repo)
-		return st
-	}, func(st git.BranchStatus) {
-		if ws.hist.gen != gen {
-			return
-		}
-		ws.setBranchStatus(repo, st)
-	})
-}
-
-// setBranchStatus 写入单个仓库的状态（map 懒初始化）。
-func (ws *workspace) setBranchStatus(repo string, st git.BranchStatus) {
-	if ws.hist.statusByRepo == nil {
-		ws.hist.statusByRepo = map[string]git.BranchStatus{}
-	}
-	ws.hist.statusByRepo[repo] = st
-}
-
-// loadAllBranchStatuses 为仓库下拉并发读取所有仓库的分支状态；打开下拉时
-// 触发，已有全部条目时不重复读取。fetch/pull/刷新经 invalidateCommits
-// 清空状态并前移世代，在途结果自动作废。
-func (ws *workspace) loadAllBranchStatuses() {
-	if ws.hist.statusLoading {
-		return
-	}
-	need := false
-	for _, repo := range ws.repos {
-		if _, ok := ws.hist.statusByRepo[repo.Path]; !ok {
-			need = true
-			break
-		}
-	}
-	if !need {
-		return
-	}
-	root := ws.root
-	gen := ws.hist.gen
-	repos := append([]git.Repo(nil), ws.repos...)
-	ws.hist.statusLoading = true
-	loadAsync(ws, func() map[string]git.BranchStatus {
-		return git.ReadBranchStatuses(repos)
-	}, func(byPath map[string]git.BranchStatus) {
-		// 世代/根目录已变时结果作废；先解除在途标记，避免被作废后卡在读取中
-		ws.hist.statusLoading = false
-		if ws.hist.gen != gen || ws.root != root {
-			return
-		}
-		ws.hist.statusByRepo = byPath
-	})
 }
 
 // loadMoreCommits 追加下一页：列表行构建到接近已加载末尾时触发（虚拟化列表
@@ -247,7 +151,7 @@ func (ws *workspace) applyCommitPage(gen int, repo string, page []git.CommitRow,
 	}
 	ws.hist.all = append(ws.hist.all, page...)
 	for _, r := range page {
-		if ws.hist.hideMerges && r.Merge {
+		if !ws.hist.showMerges && r.Merge {
 			continue
 		}
 		ws.hist.commits = append(ws.hist.commits, r)
@@ -284,16 +188,15 @@ func (ws *workspace) applyCommits(gen int, repo string, commits []git.CommitRow,
 	ws.hist.done = len(commits) < commitPageSize
 	ws.hist.allLoaded = ws.hist.done
 	ws.restoreSelection()
-	ws.loadBranchStatus(repo)
 }
 
-// refilterCommits 按 hideMerges 与搜索词从全量提交重建展示列表；过滤条件
+// refilterCommits 按 showMerges 与搜索词从全量提交重建展示列表；过滤条件
 // 变化时选中失效，回到未选中（新列表的条目下标与变化前不对应）。
 func (ws *workspace) refilterCommits() {
 	ws.hist.commits = nil
 	query := strings.ToLower(strings.TrimSpace(ws.hist.query))
 	for _, r := range ws.hist.all {
-		if ws.hist.hideMerges && r.Merge {
+		if !ws.hist.showMerges && r.Merge {
 			continue
 		}
 		if query != "" && !commitMatches(r, query) {
@@ -333,8 +236,6 @@ func (ws *workspace) invalidateCommits() {
 	ws.hist.allLoading = false
 	ws.hist.allLoaded = false
 	ws.hist.allTried = false
-	ws.hist.statusByRepo = nil
-	ws.hist.statusLoading = false
 }
 
 // reloadCommits 是外部 git 操作后的历史重读（focus/切 tab/顶栏刷新/pull/
@@ -476,22 +377,7 @@ func (ws *workspace) revertCommit(row git.CommitRow) {
 	}, "revert 失败", func() {
 		ws.reloadCommits()
 		ws.rescan(ws.root)
+		// revert 生成新提交：领先/落后计数可能变化，刷新该仓库分支状态
+		ws.loadRepoStatus(ws.activeRepo)
 	})
-}
-
-// switchActiveRepo 切换当前仓库：重置历史与选中。
-// repoCombo 同步是必须的：目录模式打开文件也会切仓库，
-// 下拉要跟上，否则显示的是过期的仓库名。
-func (ws *workspace) switchActiveRepo(path string) {
-	if path == "" || path == ws.activeRepo {
-		return
-	}
-	ws.activeRepo = path
-	ws.hist.repoCombo = repoLabel(ws.repos, path)
-	ws.hist.repoText = ws.hist.repoCombo
-	// 换仓库即作废旧仓库的全部在途加载与选中（世代前移）
-	ws.invalidateCommits()
-	if ws.mainTab == 1 {
-		ws.loadCommits()
-	}
 }

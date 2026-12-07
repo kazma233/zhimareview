@@ -19,3 +19,11 @@ _Avoid_: 异步任务、后台加载、goroutine 调用
 **行身份**:
 改动树一行（目录/仓库/文件）的持久身份字符串，语法单点在 dirID/repoID/fileID：目录 `cd:<section>:<rel>`、仓库 `cd-repo:<section>:<abs>`、文件 `cf:<repo>|<path>|<section>`；收起集与选区跟随按它索引，跨扫描保持。同一目录/仓库在两个分区组里各有一行，id 带分区保证唯一、两组折叠独立。目录树行身份直接用文件绝对路径，无前缀语法。
 _Avoid_: 行 key、节点编号
+
+**项目卡（project card）**:
+右栏上半段一个 git 仓库的卡片：仓库名、分支/upstream、ahead/behind、改动总数与 fetch/pull。一个仓库一张，含干净仓库；点击切当前项目，不展开文件。文件浏览在下方文件树。操作状态徽标占用 upstream 位，改动总数常显；重名仓库回退完整路径。
+_Avoid_: 仓库下拉、项目 tab
+
+**当前项目（current repo）**:
+`activeRepo` 的界面说法：项目卡点击或打开文件时切换，决定提交历史读哪个仓库；卡片高亮跟随它，扫描后消失时自动切默认仓库。
+_Avoid_: 当前 tab、当前目录、当前仓库

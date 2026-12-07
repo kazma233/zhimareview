@@ -95,16 +95,39 @@ func TestApplyScanState(t *testing.T) {
 	}
 	// 只有有改动的仓库进入对应分组；干净仓库不再作为空节点显示
 	if len(ws.tree.groups[0].roots) != 0 || len(ws.tree.groups[1].roots) != 1 ||
-		len(ws.tree.flatRows) != 2 || len(ws.hist.repoOptions) != 2 {
-		t.Errorf("derived data not rebuilt: roots=%d/%d flatRows=%d options=%d",
+		len(ws.tree.flatRows) != 2 || len(ws.projects.stats) != 1 {
+		t.Errorf("derived data not rebuilt: roots=%d/%d flatRows=%d stats=%d",
 			len(ws.tree.groups[0].roots), len(ws.tree.groups[1].roots),
-			len(ws.tree.flatRows), len(ws.hist.repoOptions))
+			len(ws.tree.flatRows), len(ws.projects.stats))
 	}
 	// 扫描期间换目录：过期结果作废
 	ws.root = "D:/other"
 	ws.applyScanState("D:/repos", repos, nil)
 	if len(ws.repos) != 2 {
 		t.Errorf("stale scan applied after root change")
+	}
+}
+
+// 当前仓库被扫描移除：切到默认仓库并让旧历史失效（不在历史页也要失效，
+// 否则下次进入会显示已不存在仓库的提交）。
+func TestScanRemovedActiveRepoInvalidatesHistory(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.mode = "work"
+	ws.root = "D:/repos"
+	ws.repos = []git.Repo{
+		{Path: "D:/repos/a", Name: "a", Rel: "a"},
+		{Path: "D:/repos/b", Name: "b", Rel: "b"},
+	}
+	ws.activeRepo = "D:/repos/b"
+	ws.rebuildDerived()
+	ws.hist.all = []git.CommitRow{{Hash: "stale", Subject: "b history"}}
+
+	ws.applyScanState("D:/repos", []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}, nil)
+	if ws.activeRepo != "D:/repos/a" {
+		t.Fatalf("activeRepo = %q, want fallback a", ws.activeRepo)
+	}
+	if ws.hist.all != nil {
+		t.Errorf("history = %+v, want invalidated with the removed repo", ws.hist.all)
 	}
 }
 

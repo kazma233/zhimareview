@@ -24,7 +24,7 @@ const (
 
 // 状态色：M 橙 / A、U 绿 / D 红 / R、C 天蓝，其余弱化。
 func statusRank(code, section string) (letter string, rank int) {
-	if section == "untracked" {
+	if section == sectionUntracked {
 		return "U", rankUntracked
 	}
 	switch code {
@@ -71,6 +71,9 @@ func fileID(c git.Change) string {
 const (
 	groupStaged   = "staged"
 	groupUnstaged = "unstaged"
+	// sectionUntracked 是 git.Change.Section 的未跟踪分区：展示归未暂存组，
+	// 卡片明细里单独计数。
+	sectionUntracked = "untracked"
 )
 
 func groupID(section string) string { return "group:" + section }
@@ -106,7 +109,7 @@ func sectionLabel(section string) string {
 		return "工作区改动"
 	case "staged":
 		return "已暂存"
-	case "untracked":
+	case sectionUntracked:
 		return "未跟踪"
 	}
 	return section

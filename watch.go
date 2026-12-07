@@ -237,7 +237,7 @@ func (ws *workspace) handleFsEvents(root string, paths []string) {
 	if ws.dirs.file != nil && hintHitAny(root, paths, ws.dirs.file.abs, true) {
 		ws.reloadOpenFile()
 	}
-	// 右栏目录树常驻：受影响的已加载目录重读（缓存检查在 reloadDirs 内）
+	// 右栏文件树常驻：受影响的已加载目录重读（缓存检查在 reloadDirs 内）
 	targets := []string{root}
 	for abs := range ws.dirs.expanded {
 		if _, cached := ws.dirs.cache[abs]; cached {

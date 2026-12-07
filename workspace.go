@@ -35,9 +35,9 @@ type tabMeta struct {
 // workspace 是一个 tab 的完整状态。单窗多 tab 模型下每个 tab 独立持有
 // 一个 workspace，互不共享可变状态；跨 tab 共享的只有最近目录列表与会话
 // （internal/store），归 application 编排。
-// 结构按归属分区：根层是队列/两态/扫描模型与横切开关，四个视图分区
-// （tree/diffv/hist/dirs，类型声明在各视图文件）各自只被自己的渲染与
-// 派生写；跨分区写点以 ws.hist.xxx 的形式显式可见。
+// 结构按归属分区：根层是队列/两态/扫描模型与横切开关，五个视图分区
+// （tree/diffv/hist/dirs/projects，类型声明在各视图文件）各自只被自己的
+// 渲染与派生写；跨分区写点以 ws.hist.xxx / ws.projects.xxx 的形式显式可见。
 type workspace struct {
 	// app 是应用壳（窗口与主线程队列的归属方）；nil（headless 测试）=
 	// 没有窗口，窗口副作用跳过
@@ -62,8 +62,8 @@ type workspace struct {
 	// lastRefresh 是上次重扫时间：切 tab / 窗口获得焦点的重扫按它节流
 	lastRefresh time.Time
 	scanning    bool
-	// fetchAll 是顶栏「全部 fetch」的在途状态与进度模态：running 与单仓库
-	// fetch/pull 互斥，避免同一仓库的并发 git 写操作；展示细节见 remote.go
+	// fetchAll 是项目区头行「全部 fetch」的在途状态与进度模态：running 与
+	// 单仓库 fetch/pull 互斥，避免同一仓库的并发 git 写操作；展示细节见 remote.go
 	fetchAll fetchAllPane
 
 	// 扫描模型：全工作区共享的数据；两条生产者写入（rescan 全量、watch 增量合并）
@@ -77,8 +77,8 @@ type workspace struct {
 	// 横切路由与开关
 	mainTab  int // 0=工作区 1=提交历史（全页切换）
 	leftSize float32
-	// rightSize 是右栏（目录树）宽度：SplitSecond 把 Split 的 size 绑到
-	// 第二格（右栏在窗口末尾，第一格主区占剩余）
+	// rightSize 是右栏（项目卡 + 文件树）宽度：SplitSecond 把 Split 的
+	// size 绑到第二格（右栏在窗口末尾，第一格主区占剩余）
 	rightSize float32
 	mdPreview bool             // Markdown 预览（文件查看与 diff 共用开关）
 	mdOpts    markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
@@ -95,11 +95,12 @@ type workspace struct {
 	collectPending  map[string]bool
 
 	// 视图分区（值字段，永远在场；字段与其唯一写点见各分区类型）
-	tree   changeTreePane
-	diffv  diffPane
-	hist   historyPane
-	dirs   dirPane
-	search searchPane
+	tree     changeTreePane
+	diffv    diffPane
+	hist     historyPane
+	dirs     dirPane
+	search   searchPane
+	projects repoPane
 }
 
 // newWorkspace 构造初始 workspace（选择态）。侧栏选区经 newSelList
@@ -110,11 +111,12 @@ func newWorkspace(app *application) *workspace {
 		app:       app,
 		mode:      "pick",
 		leftSize:  300,
-		rightSize: 280,
+		rightSize: 320,
 		tree:      changeTreePane{list: newSelList(), flatList: newSelList()},
-		hist:      historyPane{split: 500, sel: -1},
+		hist:      historyPane{split: 420, sel: -1, showMerges: true},
 		dirs:      dirPane{list: newSelList()},
 		search:    searchPane{selList: newSelList()},
+		projects:  repoPane{split: 240},
 	}
 }
 
@@ -158,27 +160,28 @@ func (ws *workspace) tabTooltip() string {
 	return body
 }
 
-// workView 是工作区态：顶栏（页面切换也在这里）+ 下方整页。
-// 工作区页是三栏：diff 列表靠左、主区居中、目录树靠右（各自面板头行标识
-// 归属）；提交历史是全宽独立页。搜索浮层盖在整页之上（searchOverlay）。
+// workView 是工作区态：顶栏（页面切换也在这里）+ 页面内容 + 右栏。
+// 右栏（项目卡 + 文件树）跨工作区/提交历史两页常驻：外层 Split 的 size
+// 绑右栏宽度，页面内容占剩余；工作区页再内嵌 diff 列表 | 主区，历史页
+// 内嵌提交列表 | 提交详情。搜索浮层盖在整页之上（searchOverlay）。
 func (ws *workspace) workView(c *ui.Context) {
 	tk := appTokens(c)
 	ui.Column(c).Fill().Children(func() {
 		ws.topBarView(c, tk)
-		if ws.mainTab == 0 {
-			// 占「剩余高度」必须用 Grow 而非 Fill：Fill 是父容器高度的 100%，
-			// 加上顶栏后会基数超限，Split 的 min-content 又不许收缩，整页溢出
-			// 窗口底部（Absolute 锚定的元素跟着出窗，List 视口高度失真）
-			// 外层 Split 的 size 是左栏；内层经 SplitSecond 把 size 绑到右栏
-			//（右栏在窗口末尾，主区占第一格的剩余）
-			ui.Split(c.Key("sidebar-split-left"), &ws.leftSize, func() { ws.diffSidebarView(c) },
-				func() {
-					ui.Split(c.Key("sidebar-split-right"), &ws.rightSize, func() { ws.mainView(c) },
-						func() { ws.dirSidebarView(c) }).SplitSecond().Fill()
-				}).FillWidth().Grow(1)
-		} else {
-			ws.historyView(c)
-		}
+		// 占「剩余高度」必须用 Grow 而非 Fill：Fill 是父容器高度的 100%，
+		// 加上顶栏后会基数超限，Split 的 min-content 又不许收缩，整页溢出
+		// 窗口底部（Absolute 锚定的元素跟着出窗，List 视口高度失真）
+		ui.Split(c.Key("page-split"), &ws.rightSize, func() {
+			if ws.mainTab == 0 {
+				ui.Split(c.Key("sidebar-split-left"), &ws.leftSize,
+					func() { ws.diffSidebarView(c) },
+					func() { ws.mainView(c) }).Fill()
+			} else {
+				ws.historyView(c)
+			}
+		}, func() {
+			ws.projectSidebarView(c)
+		}).SplitSecond().FillWidth().Grow(1)
 		// 搜索浮层与窗口快捷键：焦点在任何位置都能唤出（见 searchOverlay）
 		ws.searchOverlay(c)
 	})
@@ -196,17 +199,18 @@ func (ws *workspace) searchEntryView(c *ui.Context) {
 
 // topBarView 是顶栏：导航与动作靠左（远离窗口右侧控制按钮，tooltip 不被
 // 遮挡），项目名加重 + 完整路径弱化随其后（两级定位，长路径中截）。
+// 全部 fetch 归右栏项目区头行，这里只留页面切换、搜索与刷新。
 func (ws *workspace) topBarView(c *ui.Context, tk tokens) {
 	ui.Row(c).FillWidth().Height(36).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(tk.Surface).Children(func() {
+		prevMain := ws.mainTab
 		ui.Tabs(c.Key("main-tab"), &ws.mainTab, "工作区", "提交历史")
+		if prevMain != 1 && ws.mainTab == 1 {
+			// 进入历史页：把当前项目卡滚入可视区（卡片渲染时一次性消费）
+			ws.projects.reveal = true
+		}
 		// 导航与动作的分组线：页面切换是导航，之后是动作区，混排时语义不清
 		ui.Box(c).Width(1).Height(16).Background(tk.Border).Shrink(0)
 		ws.searchEntryView(c)
-		// 文案不随状态改；运行中点击重新打开进度模态，不重复发起 fetch。
-		busy := ws.hist.remoteBusy != "" || len(ws.repos) == 0
-		if iconButton(c, tk, "fetch-all", "全部 fetch", "全部 fetch", busy, toolbarIconInset, drawFetchIcon).Clicked() {
-			ws.fetchAllRepos()
-		}
 		if iconButton(c, tk, "refresh", "刷新", "刷新", false, toolbarIconInset, drawRefreshIcon).Clicked() {
 			ws.refresh()
 		}
@@ -218,8 +222,8 @@ func (ws *workspace) topBarView(c *ui.Context, tk tokens) {
 	})
 }
 
-// panelHeader 是两个侧栏共用的面板头行：归属标识 + 范围统计。统计从顶栏
-// 拆到这里——改动数归 diff 栏、仓库数归目录栏，各归其位；扫描态见 panelStats。
+// panelHeader 是侧栏面板头行：归属标识 + 范围统计。扫描态见 panelStats；
+// 右栏项目区有自己的一行统计与全部 fetch 入口（repocards.go）。
 func panelHeader(c *ui.Context, tk tokens, label, stats string, tail func()) {
 	ui.Row(c).FillWidth().Height(30).
 		Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(2.5)).Gap(tk.Space(1.5)).
@@ -260,21 +264,6 @@ func (ws *workspace) diffSidebarView(c *ui.Context) {
 	})
 }
 
-// dirSidebarView 是右栏：目录列表（真实文件树）。
-func (ws *workspace) dirSidebarView(c *ui.Context) {
-	tk := appTokens(c)
-	ui.Column(c).Fill().Background(tk.Background).Children(func() {
-		stats := ""
-		if ws.scanning || len(ws.repos) > 0 {
-			stats = ws.panelStats(fmt.Sprintf("%d 仓库", len(ws.repos)))
-		}
-		panelHeader(c, tk, "目录", stats, nil)
-		ui.Column(c).FillWidth().Grow(1).Children(func() {
-			ws.renderDirPane(c)
-		})
-	})
-}
-
 // openDiffID 是 diff 列表里打开中的会话所在行的 id；openFileID 是目录树与
 // 搜索结果里的（只读文件查看，或「查看 diff」分流出的目录入口 diff）。行
 // 高亮跟随打开中的会话而不跟随点击——点击选区是瞬时的（treeList），高亮
@@ -310,12 +299,18 @@ func (ws *workspace) renderDirPane(c *ui.Context) {
 	rows := ws.dirs.rows
 	openID := ws.openFileID()
 	if row, ok := treeList(c, &ws.dirs.list, "dir-tree", rows, func(r ui.ListRow) {
-		sideRowView(r, rows[r.Index], rows[r.Index].id == openID, func() { ws.toggleDir(rows[r.Index].id) },
-			ws.rowMenu(r.Context, rows[r.Index]))
+		sr := rows[r.Index]
+		sideRowView(r, sr, sr.id == openID, func() { ws.toggleDir(sr.id) },
+			ws.rowMenu(r.Context, sr))
 	}); ok {
 		if row.branch {
 			ws.toggleDir(row.id)
 		} else {
+			// 右栏在历史页也可用：点文件是导航到工作区，不能在后台打开
+			// 文件、用户还停在提交历史页
+			if ws.mainTab != 0 {
+				ws.mainTab = 0
+			}
 			ws.openFile(row.id)
 		}
 	}
