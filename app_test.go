@@ -4,8 +4,17 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/store"
 )
+
+// newWorkspaceTester 复刻生产 content 区的一层重建：workspace 结构版本变了
+// 才重挂；测试里直接调用 ws.view 时也保持与 app.view 相同的 Dynamic 层数。
+func newWorkspaceTester(ws *workspace, w, h float32) *ui.Tester {
+	return ui.NewTester(func() {
+		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
+	}, w, h)
+}
 
 // 应用壳的 tab 生命周期与会话快照契约（headless：win/post 为 nil，
 // tabChanged 的标题同步与落盘钩子自动跳过，断言走纯状态）。
@@ -39,10 +48,52 @@ func TestCloseTabLastGoesPick(t *testing.T) {
 // 关掉激活项之前的 tab → 激活项随移除左移，仍指向原 tab。
 func TestCloseTabActiveShifts(t *testing.T) {
 	a := workApp("/a", "/b", "/c")
-	a.active = 2
+	a.setActive(2)
 	a.closeTab(0)
 	if len(a.tabs) != 2 || a.active != 1 || a.tabs[1].root != "/c" {
 		t.Fatalf("tabs = %d, active = %d, tabs[1].root = %q", len(a.tabs), a.active, a.tabs[1].root)
+	}
+}
+
+// 选择目录进入 work 后内容区必须重挂：app.bump 只重建 tab 条，两态路由
+// 归 ws.rev（只 bump 应用壳会停在入口页）。
+func TestSetModeRebuildsContent(t *testing.T) {
+	a := restoreApplication(&store.Session{})
+	ws := a.activeTab()
+	ws.root = "/tmp/projA"
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	if !tt.HasText("选择一个目录，扫描其中所有 git 仓库") {
+		t.Fatalf("picker not rendered: %v", tt.Texts())
+	}
+	ws.setMode("work")
+	tt.Frame()
+	if tt.HasText("选择一个目录，扫描其中所有 git 仓库") {
+		t.Fatal("content stayed on picker after setMode(work)")
+	}
+	if !tt.HasText("/tmp/projA") {
+		t.Fatalf("work content missing: %v", tt.Texts())
+	}
+}
+
+// 关掉激活 tab 且下标不变时，内容身份换成了另一个 workspace：等值
+// activeSig 不会唤醒内容绑定，必须显式通知。
+func TestCloseTabSameIndexRebuildsContent(t *testing.T) {
+	a := restoreApplication(testSession(1, "/tmp/projA", "/tmp/projB", "/tmp/projC"))
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("/tmp/projB") {
+		t.Fatalf("active tab content missing: %v", tt.Texts())
+	}
+	a.closeTab(1)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("/tmp/projB") {
+		t.Fatal("closed tab content still shown")
+	}
+	if !tt.HasText("/tmp/projC") {
+		t.Fatalf("next tab content missing: %v", tt.Texts())
 	}
 }
 
@@ -59,12 +110,12 @@ func TestCloseTabActiveClamps(t *testing.T) {
 func TestSessionStateFiltersPick(t *testing.T) {
 	a := workApp("/a", "/b")
 	a.tabs = append(a.tabs, a.newTabWorkspace()) // 尾部 pick tab
-	a.active = 2                                 // 激活的是 pick tab
+	a.setActive(2)                               // 激活的是 pick tab
 	sess := a.sessionState()
 	if len(sess.Tabs) != 2 || sess.Tabs[0].Root != "/a" || sess.Tabs[1].Root != "/b" || sess.Active != -1 {
 		t.Fatalf("session = %+v, want [/a /b] active -1", sess)
 	}
-	a.active = 1
+	a.setActive(1)
 	if sess := a.sessionState(); sess.Active != 1 {
 		t.Fatalf("session = %+v, want active 1", sess)
 	}
@@ -103,40 +154,6 @@ func TestNewTabReusesPick(t *testing.T) {
 	}
 }
 
-// 帧内入队的关闭按降序应用：入队索引是帧开始时的快照，先删大索引不让
-// 小索引失效；flush 后 active 收缩到合法区间。
-func TestFlushTabOpsDescending(t *testing.T) {
-	a := workApp("/a", "/b", "/c", "/d", "/e")
-	a.active = 4
-	a.queueCloseTab(1)
-	a.queueCloseTab(3)
-	a.flushTabOps()
-	if len(a.tabs) != 3 {
-		t.Fatalf("tabs = %d, want 3", len(a.tabs))
-	}
-	for i, root := range []string{"/a", "/c", "/e"} {
-		if a.tabs[i].root != root {
-			t.Fatalf("tabs[%d].root = %q, want %q", i, a.tabs[i].root, root)
-		}
-	}
-	if a.active != 2 || a.tabs[a.active].root != "/e" {
-		t.Fatalf("active = %d root = %q, want 2 /e", a.active, a.tabs[a.active].root)
-	}
-}
-
-// 帧内入队的 ＋：flush 后生效（真实触发点在 tabBar 渲染完，见 tabbar_test）。
-func TestFlushTabOpsNew(t *testing.T) {
-	a := workApp("/a")
-	a.queueNewTab()
-	if len(a.tabs) != 1 {
-		t.Fatalf("queueNewTab must not mutate before flush; tabs = %d", len(a.tabs))
-	}
-	a.flushTabOps()
-	if len(a.tabs) != 2 || a.tabs[1].mode != "pick" || a.active != 1 {
-		t.Fatalf("after flush: %d tabs, active %d, mode %q", len(a.tabs), a.active, a.tabs[1].mode)
-	}
-}
-
 // 拖拽重排的落点语义：删除源后直接在目标原下标插入——向右拖过目标落在
 // 其右侧，向左拖过目标落在其左侧。
 func TestMoveTabAcrossTarget(t *testing.T) {
@@ -171,21 +188,6 @@ func TestMoveTabKeepsDistinctSelections(t *testing.T) {
 	}
 }
 
-// 关闭与重排同帧入队：先按索引快照关闭，再按 workspace 身份重排，不串位。
-func TestFlushTabOpsCloseThenMove(t *testing.T) {
-	a := workApp("/a", "/b", "/c")
-	a.active, a.lastActive = 0, 0
-	a.queueCloseTab(2)
-	a.queueMoveTab(a.tabs[0], a.tabs[1])
-	a.flushTabOps()
-	if got := rootsOf(a); !slices.Equal(got, []string{"/b", "/a"}) {
-		t.Fatalf("tabs = %v, want [/b /a]", got)
-	}
-	if a.active != 1 || a.tabs[a.active].root != "/a" {
-		t.Fatalf("active = %d, want /a at 1", a.active)
-	}
-}
-
 // 会话按 tab 顺序保存名称/颜色；pick tab 仍不入列。
 func TestSessionStateCarriesTabMeta(t *testing.T) {
 	a := workApp("/a", "/b")
@@ -195,7 +197,7 @@ func TestSessionStateCarriesTabMeta(t *testing.T) {
 	pick := a.newTabWorkspace()
 	pick.tabMeta.name = "临时"
 	a.tabs = append(a.tabs, pick)
-	a.active = 0
+	a.setActive(0)
 	sess := a.sessionState()
 	if len(sess.Tabs) != 2 {
 		t.Fatalf("session tabs = %d, want 2", len(sess.Tabs))

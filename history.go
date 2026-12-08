@@ -17,21 +17,33 @@ const commitPageSize = 100
 // switchActiveRepo/invalidateCommits 的失效、渲染帧里的过滤开关与选区。
 // sel 一律 -1 起步（坑 11）。仓库切换与分支状态归右栏项目卡（repocards.go）。
 type historyPane struct {
-	all        []git.CommitRow // 全量提交（含 merge）
-	commits    []git.CommitRow // 展示的提交：按 showMerges + query 过滤（refilterCommits）
-	showMerges bool            // 勾选：展示 merge commit（默认 true；取消勾选即隐藏）
-	query      string          // 搜索词：标题 / 作者 / hash 子串
-	loading    bool            // 首页加载中
-	fetching   bool            // 追加页在途（防重入）
-	done       bool            // 已加载完仓库全部提交
+	rev     *ui.Signal[int]
+	all     []git.CommitRow // 全量提交（含 merge）
+	commits []git.CommitRow // 展示的提交：按 showMerges + query 过滤（refilterCommits）
+	// commitsSig 是 List 的数据源：分页/过滤只更新行集合，不重建列表，
+	// 滚动位置与已建行的状态因此保留。
+	commitsSig *ui.Signal[[]git.CommitRow]
+	showMerges bool   // 勾选：展示 merge commit（默认 true；取消勾选即隐藏）
+	query      string // 搜索词：标题 / 作者 / hash 子串
+	loading    bool   // 首页加载中
+	fetching   bool   // 追加页在途（防重入）
+	done       bool   // 已加载完仓库全部提交
 	// allLoading 是搜索触发的全量历史加载在途；allLoaded 表示 all 已含全部
 	// 提交（分页到底或全量加载成功）；allTried 表示全量加载已尝试，失败后
-	// 不再每帧重试
+	// 不再每轮重试
 	allLoading bool
 	allLoaded  bool
 	allTried   bool
 	sel        int
-	list       ui.ListState
+	// selSig 是 1.0 List 的选中键（提交 hash）；sel 保留为业务下标镜像
+	selSig *ui.Signal[string]
+	// splitSig 是历史页分隔条的尺寸信号
+	splitSig *ui.Signal[float32]
+	// detailRev 只重建右侧详情：列表滚动与选中不被细节加载打断。
+	detailRev *ui.Signal[int]
+	// detailEl 是右侧详情容器：重建前只有焦点在详情里才需要移走，
+	// 搜索框输入时不能把焦点抢到 focus sink。
+	detailEl ui.Element
 	// restore 是列表重建后要复位的提交 hash：重载（焦点刷新/fetch/pull）时
 	// 记下当前选中，列表回来后按 hash 找回——提交还在就保持选中与详情，
 	// 没了或被过滤掉才回到未选中。用户自己改选/改过滤时清空。
@@ -44,8 +56,14 @@ type historyPane struct {
 	// gen 是列表加载世代：loadCommits 递增、追加页捕获，在途结果凭世代
 	// 落地——fetch/pull 后的重载不会被旧分页结果追加污染
 	gen int
-	// split 是历史页内「列表 | 详情」的分隔尺寸
-	split float32
+}
+
+// setCommits 把当前展示列表同步给 List 信号。
+func (ws *workspace) setCommits() {
+	if ws.hist.commitsSig == nil {
+		return
+	}
+	ws.hist.commitsSig.Set(slices.Clone(ws.hist.commits))
 }
 
 // loadCommits 加载当前仓库的第一页提交（只在提交历史页触发：页面渲染与
@@ -73,7 +91,7 @@ type logResult struct {
 
 // loadAllCommits 为搜索一次性加载当前仓库的全部提交：首次输入搜索词时
 // 触发，之后由 refilterCommits 在本地过滤。已有页保留在界面上，全量结果
-// 到达后整体替换；allTried 防止失败后每帧重试。
+// 到达后整体替换；allTried 防止失败后每轮重试。
 func (ws *workspace) loadAllCommits() {
 	repo := ws.activeRepo
 	if repo == "" || ws.hist.allLoading || ws.hist.loading || ws.hist.allLoaded || ws.hist.allTried {
@@ -156,6 +174,7 @@ func (ws *workspace) applyCommitPage(gen int, repo string, page []git.CommitRow,
 		}
 		ws.hist.commits = append(ws.hist.commits, r)
 	}
+	ws.setCommits()
 	if len(page) < commitPageSize {
 		ws.hist.done = true
 		ws.hist.allLoaded = true
@@ -204,8 +223,10 @@ func (ws *workspace) refilterCommits() {
 		}
 		ws.hist.commits = append(ws.hist.commits, r)
 	}
-	ws.hist.sel = -1
+	ws.setCommits()
+	ws.setHistSel(-1)
 	ws.hist.detailText = ""
+	ws.bumpHistDetail()
 }
 
 // commitMatches 判断提交是否命中搜索词：message（标题）/ 作者 / 完整或
@@ -225,7 +246,8 @@ func (ws *workspace) invalidateCommits() {
 	ws.hist.restore = ""
 	ws.hist.all = nil
 	ws.hist.commits = nil
-	ws.hist.sel = -1
+	ws.setCommits()
+	ws.setHistSel(-1)
 	ws.hist.detailText = ""
 	ws.hist.detailLoading = false
 	ws.hist.files = nil
@@ -236,6 +258,7 @@ func (ws *workspace) invalidateCommits() {
 	ws.hist.allLoading = false
 	ws.hist.allLoaded = false
 	ws.hist.allTried = false
+	ws.bumpHistDetail()
 }
 
 // reloadCommits 是外部 git 操作后的历史重读（focus/切 tab/顶栏刷新/pull/
@@ -293,7 +316,7 @@ func (ws *workspace) restoreSelection() {
 			continue
 		}
 		ws.hist.restore = ""
-		ws.hist.sel = i
+		ws.setHistSel(i)
 		ws.loadCommitDetail(r)
 		return
 	}
@@ -303,11 +326,36 @@ func (ws *workspace) restoreSelection() {
 	}
 }
 
+// bumpHistDetail 重建右侧详情；卸载的编辑器若还持有焦点，1.0 会在下一次
+// 点击回调到空 Context。焦点在搜索框时不落焦点，否则每敲一个字就丢焦点。
+func (ws *workspace) bumpHistDetail() {
+	if ws.app != nil && ws.hist.detailEl.FocusWithin() {
+		ws.app.blurContent()
+	}
+	if ws.hist.detailRev == nil {
+		return
+	}
+	ws.hist.detailRev.Set(ws.hist.detailRev.Peek() + 1)
+}
+
+// setHistSel 同步提交列表的纯 Go 下标与 List 的选中键。越界/未选中时
+// 清空选中键，列表高亮与 sel 始终一致。
+func (ws *workspace) setHistSel(i int) {
+	if i >= 0 && i < len(ws.hist.commits) {
+		ws.hist.sel = i
+		ws.hist.selSig.Set(ws.hist.commits[i].Hash)
+		return
+	}
+	ws.hist.sel = -1
+	ws.hist.selSig.Set("")
+}
+
 // loadCommitDetail 加载选中提交的补丁，按文件拆成官方 diff 视图
 // （SetPatch 保留 git 的 hunk 边界与原文件行号）。
 func (ws *workspace) loadCommitDetail(row git.CommitRow) {
 	ws.hist.detailText = ""
 	ws.hist.detailLoading = true
+	ws.bumpHistDetail()
 	repo := ws.activeRepo
 	loadAsync(ws, func() detailResult {
 		patch, err := git.CommitPatch(repo, row.Hash)
@@ -336,6 +384,7 @@ func (ws *workspace) applyCommitDetail(repo string, row git.CommitRow, patch str
 	}
 	ws.hist.detailText = patch
 	ws.setCommitPatch(patch)
+	ws.bumpHistDetail()
 }
 
 // setCommitPatch 把整份补丁解析为逐文件的 diff 视图状态。

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v0.11.1（go.mod 固定）。
+zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v1.0.0-beta.6（go.mod 固定）。
 
 ## 通用
 
@@ -12,9 +12,10 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 
 ## 项目约束
 
-- **线程模型**：view 主线程逐帧构建；帧内同步调用窗口 API（如 `SetTitle`）必然死锁。后台 goroutine 一律经 `post`（= `win.Update`）回主线程；`App.Path` 线程安全。
+- **线程模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 signal 驱动局部重建；**帧内同步调用窗口 API（如 `SetTitle`）必然死锁**。后台 goroutine 一律经 `post`（= `win.Update`）回主线程，落地后 bump 对应视图信号；`App.Path` 线程安全。
 - **挂载契约**：内容必须在 `Children` 闭包内创建，闭包外的元素不会挂载。
-- **有状态控件**（Tabs/Segmented/TextInput/Split/两棵树）构建前统一加 `c.Key`。
+- **有状态控件**（Tabs/Segmented/TextInput/Split/两棵树）构建前统一 `.Key(...)`；输入/选择等高频状态存 `ui.Signal`，不 bump 整页，避免丢焦点与滚动位置。
+- **editor 生命周期**：`editor.View`/`editor.DiffView` 每次重挂前换新的 `State`/`DiffState`（内容变化、统一/分栏切换）；1.0 的卸载清理会清空共享状态，复用同一状态会让新挂载的编辑器空白。
 - **剩余高度**用 Grow 不用 Fill（Fill=父容器 100%，叠加其他行后基数超限）。
 - **git 写操作**走进程内写互斥 + `index.lock` 撞锁退避重试，不绕过互斥另起写进程。
 - **渲染组件只用官方**：diff/代码查看/Markdown 用 `ui/editor`、`ui/markdown`，不自研；定制点仅「还原此块」（按 hunk 行号落盘）。

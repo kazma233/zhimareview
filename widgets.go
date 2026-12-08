@@ -1,7 +1,9 @@
 package main
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"zhimareview/internal/git"
 )
@@ -34,61 +36,79 @@ type sideRow struct {
 	letter string
 }
 
-// selList 是带原生选区的列表状态对。sel 一律 -1 起步（坑 11：Go 零值 0
-// 会让列表首帧凭空高亮第一行并卡死滚轮），经 newSelList 构造，不走直构。
+// selList 是带原生选区的列表状态对。选区跟随条目 id（行增删后不漂移），
+// 一律空串起步：Go 零值会让列表首帧凭空高亮第一行并卡死滚轮。
 type selList struct {
-	st  ui.ListState
-	sel int
+	sel *ui.Signal[string]
 }
 
 // newSelList 构造无选中的列表状态对。
-func newSelList() selList { return selList{sel: -1} }
+func newSelList() selList { return selList{sel: ui.NewSignal("")} }
 
-// treeList 装配一棵侧栏树：List 原生选区（跟随条目 id，行增删后不漂移）、
-// 键入 label 跳行、行自绘。返回本次点击激活的行：点击是瞬时动作，任何行
-// 处理完选区即归 -1——框架只在选区行变化时给 Changed，选区若停留在行上，
-// 同一行（含文件行）的重复点击永远无声，打开/刷新再也无法触发。ok=false
-// 表示本帧没有点击或选择无效。开合/打开的动作语义各树不同，由调用方按
-// row.branch 分发；选中高亮因此不归 List 选区：调用方按「打开中的会话」
-// 给行传 open（见 sideRowView）。
-func treeList(c *ui.Context, l *selList, key string, rows []sideRow, render func(ui.ListRow)) (sideRow, bool) {
-	l.st.Selected = &l.sel
-	l.st.Key = func(i int) any { return rows[i].id }
-	l.st.Label = func(i int) string { return rows[i].label }
-	lst := ui.List(c.Key(key), &l.st, len(rows)).Fill().Rows(render)
-	if !lst.Changed() || l.sel < 0 || l.sel >= len(rows) {
-		return sideRow{}, false
-	}
-	row := rows[l.sel]
-	l.sel = -1
-	return row, true
+// treeList 装配一棵侧栏树：List 原生选区（跟随条目 id）、键入 label 跳行、
+// 行自绘。单击与回车都交给 onOpen，落地后立即清空选区：点击是瞬时动作，
+// 是否开合/打开由调用方按行语义分发；高亮由调用方按「打开中的会话」绘制。
+// 空态不挂进 List.Children：1.0 的 List 只在无行时把额外子元素当滚动
+// 内容排版，Height(Fill) 在那里没有可解析的高度，空态会缩成顶部一条。
+// 调用方用 ui.Show 在列表与空态之间切换（官方 list.md 的写法）。
+func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func() []sideRow, rowView func(sideRow, ui.ListRow), onOpen func(sideRow)) {
+	lst := ui.List(rows, func(r sideRow) string { return r.id }, func(r sideRow, lr ui.ListRow) {
+		rowView(r, lr)
+		lr.Element().OnClick(func() {
+			onOpen(r)
+			// 点击是瞬时动作：高亮由调用方按打开会话重画，选区不留在行上。
+			l.sel.Set("")
+		})
+	}).Select(l.sel).RowLabel(func(r sideRow) string { return r.label })
+	// 回车单独处理，不挂 List.OnActivate：后者同时听双击，会和行点击
+	// 重复触发同一动作（目录行被开合两次）。
+	lst.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Key != ui.KeyEnter || ev.Mods != 0 {
+			return false
+		}
+		id := l.sel.Peek()
+		for _, r := range peek() {
+			if r.id != id {
+				continue
+			}
+			onOpen(r)
+			l.sel.Set("")
+			return true
+		}
+		return false
+	})
+	lst.Style(s.Width(s.Fill), s.Height(s.Fill))
+	lst.Key(key)
 }
 
 // sideRowView 渲染侧栏树一行：缩进 + 箭头 + 字母列 + 名称 + 计数。
-// open 是「该行是打开中的会话」（调用方按 diffv/dirs.file 求得）：高亮跟随
-// 会话而不是点击——选区是瞬时的（treeList），只有点击帧还亮一下
-// （r.Selected）。branch 行的箭头是行内独立元素，点击只开合并吃掉该点击
-// （不改变选中，Finder 披露三角语义），开合经 toggle 回到调用方——行点击
-// 选中由 List 处理。menu 为 nil 时不挂右键菜单。
-func sideRowView(r ui.ListRow, row sideRow, open bool, toggle func(), menu func(m *ui.Menu)) {
-	c := r.Context
-	tk := appTokens(c)
+// open 返回「该行是打开中的会话」（调用方按 diffv/dirs.file 求得）：高亮
+// 跟随会话而不是点击，闭包在样式的绑定里求值，打开/关闭内容后能重画。
+// branch 行的箭头是行内独立元素，点击只开合并吃掉该点击（不改变选中，
+// Finder 披露三角语义），开合经 toggle 回到调用方；行本身的点击由 treeList
+// 处理并在落地后清空选区。menu 为 nil 时不挂右键菜单。
+func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), menu func(m *ui.Menu)) {
+	tk := appTokens()
 	// 缩进是行首 spacer 而非行 padding：计数列才能固定贴右缘成对齐的一列
 	// （若随行 padding 内收，深层计数会逐级左移成锯齿）；label 加 ClipX 放弃
 	// min-content 地板，深层长名收缩出省略号而不是把计数挤出内容区。
 	// 左 10 是列表与窗口缘的边距；右 12 避开滚动条（thumb 6px 贴视口右缘，
 	// 之前计数贴右缘会被压住，实抓），统一右 padding 计数列仍对齐
-	line := ui.Row(c).FillWidth().Height(tk.RowH).
-		Padding(0, 12, 0, 10).Gap(4).AlignItems(ui.Center).Radius(tk.RowRadius)
+	line := ui.Row().Style(s.Width(s.Fill), s.Height(tk.RowH),
+		s.Padding(0, 12, 0, 10), s.Gap(4), s.Align(s.Center), s.Radius(tk.RowRadius),
+		s.Dynamic(func() s.Attr {
+			if r.Selected() || open() {
+				return s.Background(tk.Selection)
+			}
+			if row.header {
+				// 组标题用底色与文件行区分，行高与左右边距保持一致，两个分组在
+				// 视觉上连成一条列表而不是两张卡片
+				return s.Background(tk.Surface)
+			}
+			return s.Attr{}
+		}))
 	if menu != nil {
 		line.ContextMenu(menu)
-	}
-	if r.Selected() || open {
-		line.Background(tk.Selection)
-	} else if row.header {
-		// 组标题用底色与文件行区分，行高与左右边距保持一致，两个分组在
-		// 视觉上连成一条列表而不是两张卡片
-		line.Background(tk.Surface)
 	}
 	// 目录行不着状态色（改动状态看文件行的字母与文件名）；空目录/空仓库
 	// 弱化显示；文件行带改动才着色
@@ -103,7 +123,7 @@ func sideRowView(r ui.ListRow, row sideRow, open bool, toggle func(), menu func(
 		if row.header {
 			// 组标题：折叠箭头 + 组名 + 改动数。箭头矢量自绘（▾/▸ 文本
 			// 在 XS 字号下太小，实抓），盒子与目录图标列同宽保持对齐
-			caret := ui.Box(c).Size(tk.LetterW, tk.LetterW).Shrink(0)
+			caret := ui.Box().Style(s.Width(tk.LetterW), s.Height(tk.LetterW)).Style(s.NoShrink(true))
 			caret.Draw(func(p *ui.Painter, r ui.Rect) {
 				cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(5)
 				var path ui.Path
@@ -114,33 +134,32 @@ func sideRowView(r ui.ListRow, row sideRow, open bool, toggle func(), menu func(
 				}
 				p.StrokePath(&path, 2, tk.Muted)
 			})
-			ui.Text(c, row.label).FontSize(tk.FontSM).FontWeight(600).TextColor(tk.Muted).
-				Grow(1).SingleLine().ClipX()
-			ui.Textf(c, "%d", row.count).FontSize(tk.FontXS).TextColor(tk.Muted)
+			ui.Text(row.label).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
+			ui.Textf("%d", row.count).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 			return
 		}
 		if row.depth > 0 {
-			ui.Box(c).Width(float32(row.depth) * tk.Indent).Shrink(0)
+			ui.Box().Style(s.Width(float32(row.depth)*tk.Indent), s.NoShrink(true))
 		}
 		if row.branch {
-			a := ui.ButtonBase(c).Label("展开 "+row.label).Size(tk.LetterW, tk.LetterW).Children(func() {
-				ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+			a := ui.ButtonBase().Label("展开 "+row.label).Style(s.Width(tk.LetterW), s.Height(tk.LetterW)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 					drawFolderIcon(p, r, row.open, tk.Muted)
 				})
 			})
-			if a.Clicked() {
+			a.OnClick(func() {
 				toggle()
-			}
+			})
 		}
 		// 状态字母：文件行常驻；branch 行（搜索结果的内容命中文件）
 		// 也有状态，排在箭头后同一字母列
 		if row.letter != "" {
-			ui.Text(c, row.letter).FontSize(tk.FontSM).FontWeight(600).TextColor(color).Width(tk.LetterW)
+			ui.Text(row.letter).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(color), s.Width(tk.LetterW))
 		}
 		// 无字母的文件行（目录列表里未改动的文件）不放占位：名字前移到箭头列位置
-		ui.Text(c, row.label).FontSize(tk.FontLG).TextColor(color).Grow(1).SingleLine().ClipX()
+		ui.Text(row.label).Style(s.FontSize(tk.FontLG), s.TextColor(color), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
 		if row.branch && row.count > 0 {
-			ui.Textf(c, "%d", row.count).FontSize(tk.FontSM).TextColor(tk.Muted)
+			ui.Textf("%d", row.count).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 		}
 	})
 }
@@ -148,7 +167,7 @@ func sideRowView(r ui.ListRow, row sideRow, open bool, toggle func(), menu func(
 // drawFolderIcon 在行首的方形盒子里画文件夹开/合图标：矢量路径自绘
 // （官方 Tree 的箭头同法），随窗口缩放清晰、颜色跟随令牌。合上时是单色
 // 轮廓；打开时背面用淡化透明度，前盖实色，读出「掀开」的层次。
-func drawFolderIcon(p *ui.Painter, r ui.Rect, open bool, c ui.Color) {
+func drawFolderIcon(p *ui.Painter, r ui.Rect, open bool, c s.Color) {
 	pad := float32(1.5)
 	x0, x1 := r.X+pad, r.X+r.W-pad
 	y0, y1 := r.Y+pad+0.5, r.Y+r.H-pad-0.5
@@ -157,7 +176,7 @@ func drawFolderIcon(p *ui.Painter, r ui.Rect, open bool, c ui.Color) {
 	tabStep := (y1 - y0) * 0.26
 
 	// 合上的文件夹轮廓：左上小 tab 折进 body 顶边，四角圆弧
-	folder := func(color ui.Color) *ui.Path {
+	folder := func(color s.Color) *ui.Path {
 		var path ui.Path
 		path.MoveTo(x0+rad, y0).
 			LineTo(x0+tabW-rad, y0).
@@ -194,8 +213,8 @@ func drawFolderIcon(p *ui.Painter, r ui.Rect, open bool, c ui.Color) {
 // 文本放在 Children 里以获得完整布局控制（图标、Grow、多元素）。
 // 用无外观的 ButtonBase：Button 的主题外观（底色/边框/内边距）会把
 // 列表行变成卡片，并放大图标与文本的间距。
-func tapRow(c *ui.Context, label string, build func()) ui.Element {
-	row := ui.ButtonBase(c).Label(label).FillWidth()
+func tapRow(label string, build func()) ui.Element {
+	row := ui.ButtonBase().Label(label).Style(s.Width(s.Fill))
 	row.Children(build)
 	return row
 }
@@ -210,12 +229,12 @@ var (
 )
 
 // drawSearchIcon 画放大镜（全局搜索入口）：lucide search。
-func drawSearchIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+func drawSearchIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	p.Icon(icSearch, r, color)
 }
 
 // drawRefreshIcon 画刷新图标：lucide refresh-cw 双弧双向（经典刷新认知）。
-func drawRefreshIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+func drawRefreshIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	p.Icon(icRefresh, r, color)
 }
 
@@ -226,29 +245,31 @@ const toolbarIconInset float32 = 4.5
 // iconButton 是顶栏/面板头的 24px 图标按钮：悬停底色并提亮图标、tooltip、
 // 自绘图标；禁用时图标降透明度（自绘不吃框架的禁用观感）。inkInset 收窄
 // 实际绘制的墨迹范围，按钮点击区仍保持 24px。
-func iconButton(c *ui.Context, tk tokens, key, label, tooltip string, disabled bool, inkInset float32, draw func(*ui.Painter, ui.Rect, ui.Color)) ui.Element {
-	btn := ui.ButtonBase(c).Key(key).Size(24, 24).Radius(tk.RowRadius).Shrink(0).
-		Label(label).Disabled(disabled)
-	if btn.Hovered() && !disabled {
-		btn.Background(tk.SurfaceHover)
-	}
+func iconButton(tk tokens, key, label, tooltip string, disabled bool, inkInset float32, draw func(*ui.Painter, ui.Rect, s.Color)) ui.Element {
+	btn := ui.ButtonBase().Label(label).Disabled(disabled).
+		Style(s.Width(24), s.Height(24), s.Radius(tk.RowRadius), s.NoShrink(true),
+			s.Hover(s.Background(tk.SurfaceHover))).Key(key)
 	btn.Tooltip(tooltip)
 	col := tk.Muted
 	if disabled {
 		col = tk.Muted.Alpha(0.4)
-	} else if btn.Hovered() {
-		col = tk.Text
 	}
 	return btn.Draw(func(p *ui.Painter, r ui.Rect) {
+		color := col
+		// 自绘图标不经过 style.TextColor，hover 提亮要在绘制时读状态
+		// （hover 变化本身会触发重绘）。
+		if !disabled && p.Hovered() {
+			color = tk.Text
+		}
 		if inkInset > 0 {
 			r = ui.Rect{X: r.X + inkInset, Y: r.Y + inkInset, W: r.W - 2*inkInset, H: r.H - 2*inkInset}
 		}
-		draw(p, r, col)
+		draw(p, r, color)
 	})
 }
 
 // drawCaretDown 画实心下指小三角（split button 的下拉 caret）。
-func drawCaretDown(p *ui.Painter, r ui.Rect, color ui.Color) {
+func drawCaretDown(p *ui.Painter, r ui.Rect, color s.Color) {
 	pad := float32(1)
 	cx := r.X + r.W/2
 	var path ui.Path
@@ -261,26 +282,27 @@ func drawCaretDown(p *ui.Painter, r ui.Rect, color ui.Color) {
 
 // badge 是小号灰底圆角徽标（分区名、分支名、引用标签）。SingleLine+ClipX
 // 让它在受限容器里收缩出省略号，而不是用 min-content 把兄弟挤出去。
-func badge(c *ui.Context, text string) ui.Element {
-	tk := appTokens(c)
-	return ui.Text(c, text).FontSize(tk.FontXS).TextColor(tk.Muted).
-		Background(tk.Surface).Padding(2, 6).Radius(tk.BadgeRadius).
-		SingleLine().ClipX()
+func badge(text string) ui.Element {
+	tk := appTokens()
+	return ui.Text(text).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Background(tk.Surface), s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.SingleLine(true), s.Overflow(s.ClipX))
 }
 
 // dirShowDiffCheckbox 是主区内容头部的「查看 diff」开关：openFile 按它
 // 分流，翻转时已打开的内容跟随切换（retargetOpened）。默认不勾选——
 // 进目录先看原内容；只在开关管辖的内容上显示（带改动的文件、目录入口
 // 的 diff），调用方负责守卫。偏好是全局的：显式翻转即落盘，所有 tab 共用。
-func (ws *workspace) dirShowDiffCheckbox(c *ui.Context) {
+func (ws *workspace) dirShowDiffCheckbox() {
 	prefs := ws.diffPrefs()
-	prev := prefs.ShowDiff
-	ui.Checkbox(c, &prefs.ShowDiff, "查看 diff")
-	if prefs.ShowDiff == prev {
-		return
-	}
-	ws.app.saveConfig()
-	ws.retargetOpened()
+	show := ui.NewSignal(prefs.ShowDiff)
+	ui.Checkbox(show, "查看 diff")
+	ui.Watch(show.Get, func(v, _ bool) {
+		if v == prefs.ShowDiff {
+			return
+		}
+		prefs.ShowDiff = v
+		ws.app.saveConfig()
+		ws.retargetOpened()
+	})
 }
 
 // mdPreviewSwitch 是 Markdown 渲染模式的开关（预览 / 源码或差异）：
@@ -288,47 +310,75 @@ func (ws *workspace) dirShowDiffCheckbox(c *ui.Context) {
 // 宽度与按钮位置都在动。开关只表达两个稳定选项，不含进行中状态。
 // 下标与标签顺序绑定：index 0 是 preview，1 是 other，所以 mdPreview 为真
 // 对应下标 0。
-func (ws *workspace) mdPreviewSwitch(c *ui.Context, preview, other string) {
-	mode := 1
+func (ws *workspace) mdPreviewSwitch(preview, other string) {
+	modeVal := 1
 	if ws.mdPreview {
-		mode = 0
+		modeVal = 0
 	}
-	ui.Segmented(c.Key("md-preview"), &mode, preview, other)
-	ws.mdPreview = mode == 0
+	mode := ui.NewSignal(modeVal)
+	ui.Segmented(mode, preview, other).Key("md-preview")
+	ui.Watch(mode.Get, func(v, _ int) {
+		if (v == 0) == ws.mdPreview {
+			return
+		}
+		ws.mdPreview = v == 0
+		ws.bumpMain()
+	})
 }
 
 // layoutSwitch 是统一/分栏的分段切换控件：主 diff 与历史详情共用同一个
 // 全局布局偏好，调用方负责在显式切换后落盘。
-func layoutSwitch(c *ui.Context, seg *int) {
-	ui.Segmented(c, seg, "统一", "分栏").Label("diff 布局")
+func layoutSwitch(seg *ui.Signal[int]) {
+	ui.Segmented(seg, "统一", "分栏").Label("diff 布局")
 }
 
 // diffLayoutSwitch 是统一/分栏的全局偏好切换：主 diff 与历史详情都用它，
 // 显式切换即写内存并落盘，所有视图/所有 tab 随即生效。
-func (ws *workspace) diffLayoutSwitch(c *ui.Context) {
+func (ws *workspace) diffLayoutSwitch() {
 	prefs := ws.diffPrefs()
-	prev := prefs.Layout
-	layoutSwitch(c, &prefs.Layout)
-	if prefs.Layout != prev {
+	layout := ui.NewSignal(prefs.Layout)
+	layoutSwitch(layout)
+	ui.Watch(layout.Get, func(v, _ int) {
+		if v == prefs.Layout {
+			return
+		}
+		prefs.Layout = v
 		ws.app.saveConfig()
-	}
+		if ws.mainTab == 1 {
+			// 详情里每个 DiffView 都会随 detailRev 重挂：先换一批独立状态，
+			// 旧视图的清理才不会清空新挂载的编辑器（见 diffStateForLayout）
+			if len(ws.hist.diffs) > 0 {
+				next := make([]editor.DiffState, len(ws.hist.diffs))
+				for i := range ws.hist.diffs {
+					next[i] = *diffStateForLayout(&ws.hist.diffs[i], diffLayout(v))
+				}
+				ws.hist.diffs = next
+			}
+			ws.bumpHistDetail()
+			return
+		}
+		if ws.diffv.ed != nil {
+			ws.diffv.ed = diffStateForLayout(ws.diffv.ed, diffLayout(v))
+		}
+		ws.bumpMain()
+	})
 }
 
 // markdownPreview 是 Markdown 预览的统一容器（diff 预览与文件查看共用）：
 // 内边距给正文留白，贴边滚动的长文没法读。
-func markdownPreview(c *ui.Context, src string, opts *markdown.Options) {
-	ui.Scroll(c).Fill().Padding(16, 24).Children(func() {
-		markdown.View(c, src, opts)
+func markdownPreview(src string, opts *markdown.Options) {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 24)).Children(func() {
+		markdown.View(src, opts)
 	})
 }
 
 // emptyState 是居中的空态提示：一行主文案 + 一行可选副文案。
-func emptyState(c *ui.Context, title, hint string) ui.Element {
-	tk := appTokens(c)
-	return ui.Column(c).Fill().Center().Gap(4).Children(func() {
-		ui.Text(c, title).TextColor(tk.Muted).FontSize(tk.FontMD)
+func emptyState(title, hint string) ui.Element {
+	tk := appTokens()
+	return ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
+		ui.Text(title).Style(s.TextColor(tk.Muted), s.FontSize(tk.FontMD))
 		if hint != "" {
-			ui.Text(c, hint).TextColor(tk.Muted).FontSize(tk.FontSM)
+			ui.Text(hint).Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
 		}
 	})
 }
@@ -337,29 +387,32 @@ func emptyState(c *ui.Context, title, hint string) ui.Element {
 // 层级树（默认）与平铺列表间切换，图标跟随当前展示的结构。按钮是行内
 // 独立可点元素，吃掉自己的点击，不触发所在行的其他交互（同侧栏行披露
 // 三角的拦截语义）。
-func layoutToggle(c *ui.Context, layout *bool) {
-	tk := appTokens(c)
+func layoutToggle(ws *workspace) {
+	tk := appTokens()
+	layout := ws.tree.layoutSig.Peek()
 	// tooltip 说动作不说状态：图标表达当前结构，tooltip 告诉点击后会得到什么
 	hint := "切换为平铺列表"
-	if *layout {
+	if layout {
 		hint = "切换为层级树"
 	}
-	if iconButton(c, tk, "layout-toggle", "切换列表布局", hint, false, 0,
-		func(p *ui.Painter, r ui.Rect, col ui.Color) {
-			if *layout {
+	iconButton(tk, "layout-toggle", "切换列表布局", hint, false, 0,
+		func(p *ui.Painter, r ui.Rect, col s.Color) {
+			if layout {
 				drawListIcon(p, r, col)
 			} else {
 				drawTreeIcon(p, r, col)
 			}
-		}).Clicked() {
-		*layout = !*layout
-	}
+		}).OnClick(func() {
+		layout = !layout
+		ws.tree.layout = layout
+		ws.tree.layoutSig.Set(layout)
+	})
 }
 
 // drawTreeIcon 画层级树图标：根节点圆点沿干线向下，两道枝线接到缩进的
 // 子节点（与 sideRowView 的树形缩进结构对应）。节点用圆点——方点与描边
 // 线同框显得又硬又挤；干线与枝线同色同宽，接缝处叠描即成干净拐角。
-func drawTreeIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+func drawTreeIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	x0, y0 := r.X+4, r.Y+4
 	// 根节点略大于子节点：层级差一眼可读；干线沿它的竖直中心往下走
 	root := ui.Path{}
@@ -381,7 +434,7 @@ func drawTreeIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
 
 // drawListIcon 画平铺列表图标：三行「圆点 + 横线」（列表布局的整宽行）。
 // 圆点与树形图标的节点同形，一对图标是同一族。
-func drawListIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
+func drawListIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	x0, y0 := r.X+4, r.Y+4
 	var path ui.Path
 	for _, dy := range []float32{2.5, 8, 13.5} {
@@ -396,9 +449,12 @@ func drawListIcon(p *ui.Painter, r ui.Rect, color ui.Color) {
 // imageZoom 是 zoomImageView 的缩放/平移状态：scale=1 即「适配元素框」（与
 // ui.Image Fit(Contain) 同基准），x/y 是内容相对居中位置的平移（DIP）。
 // 状态归调用方持有：多个视图传同一指针即联动（diff 并排两列）；交互中的
-// 拖拽跟踪也在这里——构建闭包每帧重建，局部变量活不过相邻两次事件。
+// 拖拽跟踪也在这里——构建闭包每次视图重建都会重跑，局部变量活不过相邻两次事件。
 type imageZoom struct {
 	scale, x, y float32
+	// rev 是交互版本：Draw 只画不跟状态，联动视图（diff 并排两列）各自
+	// Watch 它后 Repaint。
+	rev *ui.Signal[int]
 	// w/h 是视口尺寸，由 Draw 按实际布局矩形更新：绘制发生在布局之后，
 	// 同一帧即为权威值。曾用 build 期 Bounds 缓存（滞后一个 pass），
 	// 图片刚显示的第一次滚轮/按键读到 0 被静默吞掉（实抓）
@@ -415,6 +471,14 @@ func (z *imageZoom) reset() {
 	z.scale, z.x, z.y = 1, 0, 0
 }
 
+// changed 让所有共享该状态的图片视图重绘。
+func (z *imageZoom) changed() {
+	if z.rev == nil {
+		z.rev = ui.NewSignal(0)
+	}
+	z.rev.Set(z.rev.Peek() + 1)
+}
+
 const (
 	imageZoomMax       float32 = 8    // 缩放上限（倍）：足够像素级查看
 	imageZoomWheelStep float32 = 1.25 // 鼠标滚轮一格/键盘 +− 的缩放步进
@@ -428,104 +492,125 @@ const (
 // 控件身份，调用方 Focus() 可把键盘焦点请求到图片上。事件与钳制逻辑按
 // 官方 ui/mobile.Zoomable 的桌面版改法：滚轮格是缩放（适配态无法平移），
 // Precise 滚动 scale=1 时放行给外层滚动容器。
-func zoomImageView(c *ui.Context, bm *ui.Bitmap, zoom *imageZoom, handle *ui.Handle, label string) {
+func zoomImageView(bm *ui.Bitmap, zoom *imageZoom, handle *ui.Element, label string) {
 	if zoom.scale <= 0 {
 		zoom.scale = 1
+	}
+	if zoom.rev == nil {
+		zoom.rev = ui.NewSignal(0)
 	}
 	w0, h0 := bm.Size()
 	bw, bh := float32(w0), float32(h0)
 	// Focusable：点击即收焦点（框架 pointerDown 把焦点给命中链上第一个
 	// 可聚焦元素），键盘控制无需再点一次
-	box := ui.Box(c).Fill().Clip().Role(ui.RoleImage).Focusable().Label(label)
+	box := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Role(ui.RoleImage).Focusable().Label(label)
 	if handle != nil {
-		box = box.Bind(handle)
+		box = box.Ref(handle)
 	}
-	box.HandleInput(func(ev ui.InputEvent) bool {
-		// 视口尺寸由上一帧绘制写入（Draw 在布局之后，见 imageZoom.w/h）；
-		// 尚未绘制过时事件尚无从处理
-		if zoom.w <= 0 || zoom.h <= 0 {
+	// 视图只构建一次，Draw 不跟踪普通字段：缩放/平移状态变化后由这里
+	// 主动重绘；并排两列共享同一状态，两个视图都会收到。
+	ui.Watch(zoom.rev.Get, func(int, int) { box.Repaint() })
+	clamp := func() {
+		zoom.scale = max(1, min(zoom.scale, imageZoomMax))
+		// 平移极限=图片超出视口的一半：不足视口宽/高的轴钳回居中
+		fw, fh := fitSize(bw, bh, zoom.w, zoom.h)
+		mx := max(0, (fw*zoom.scale-zoom.w)/2)
+		my := max(0, (fh*zoom.scale-zoom.h)/2)
+		zoom.x = max(-mx, min(zoom.x, mx))
+		zoom.y = max(-my, min(zoom.y, my))
+	}
+	// zoomAt 以给定点为锚缩放：锚点下的内容点保持原位（官方 Zoomable 同式）
+	zoomAt := func(factor, px, py float32) {
+		k := max(1, min(zoom.scale*factor, imageZoomMax)) / zoom.scale
+		zoom.x = px - (px-zoom.x)*k
+		zoom.y = py - (py-zoom.y)*k
+		zoom.scale *= k
+		clamp()
+	}
+	ready := func() bool { return zoom.w > 0 && zoom.h > 0 }
+	box.OnKey(func(ev ui.KeyEvent) bool {
+		if !ready() {
 			return false
 		}
-		clamp := func() {
-			zoom.scale = max(1, min(zoom.scale, imageZoomMax))
-			// 平移极限=图片超出视口的一半：不足视口宽/高的轴钳回居中
-			fw, fh := fitSize(bw, bh, zoom.w, zoom.h)
-			mx := max(0, (fw*zoom.scale-zoom.w)/2)
-			my := max(0, (fh*zoom.scale-zoom.h)/2)
-			zoom.x = max(-mx, min(zoom.x, mx))
-			zoom.y = max(-my, min(zoom.y, my))
-		}
-		// zoomAt 以给定点为锚缩放：锚点下的内容点保持原位（官方 Zoomable 同式）
-		zoomAt := func(factor, px, py float32) {
-			k := max(1, min(zoom.scale*factor, imageZoomMax)) / zoom.scale
-			zoom.x = px - (px-zoom.x)*k
-			zoom.y = py - (py-zoom.y)*k
-			zoom.scale *= k
+		// 键盘只在焦点恰在本元素时到达（框架 focusHandler 派发规则）。
+		// 平移是视口语义：方向键移动视口，与触控板滚动同向
+		switch ev.Key {
+		case ui.KeyLeft:
+			zoom.x += imageZoomPanStep
 			clamp()
+		case ui.KeyRight:
+			zoom.x -= imageZoomPanStep
+			clamp()
+		case ui.KeyUp:
+			zoom.y += imageZoomPanStep
+			clamp()
+		case ui.KeyDown:
+			zoom.y -= imageZoomPanStep
+			clamp()
+		case ui.KeyEqual: // 美式布局的 + 即 Shift+Equal，忽略修饰键
+			zoomAt(imageZoomWheelStep, 0, 0) // 键盘缩放锚在视口中心
+		case ui.KeyMinus:
+			zoomAt(1/imageZoomWheelStep, 0, 0)
+		case ui.Key0:
+			zoom.reset()
+		default:
+			return false // 其余按键放行：Tab 可离开，应用快捷键不受影响
+		}
+		zoom.changed()
+		return true
+	})
+	box.OnPinch(func(ev ui.Pinch) {
+		if ready() {
+			zoomAt(ev.Scale, ev.X-zoom.w/2, ev.Y-zoom.h/2)
+			zoom.changed()
+		}
+	})
+	box.OnScroll(func(ev ui.ScrollEvent) bool {
+		if !ready() {
+			return false
+		}
+		if ev.Precise {
+			if zoom.scale <= 1 {
+				return false // 适配态没有可平移的内容
+			}
+			zoom.x -= ev.DX
+			zoom.y -= ev.DY
+			clamp()
+			zoom.changed()
+			return true
+		}
+		// 鼠标滚轮一格=缩放，向上滚（DY<0）放大
+		step := 1 / imageZoomWheelStep
+		if ev.DY < 0 {
+			step = imageZoomWheelStep
+		}
+		zoomAt(step, ev.X-zoom.w/2, ev.Y-zoom.h/2)
+		zoom.changed()
+		return true
+	})
+	box.OnPointer(func(ev ui.PointerEvent) {
+		if !ready() {
+			return
 		}
 		switch ev.Kind {
-		case ui.InputKeyDown:
-			// 键盘只在焦点恰在本元素时到达（框架 focusHandler 派发规则）。
-			// 平移是视口语义：方向键移动视口，与触控板滚动同向
-			switch ev.Key {
-			case ui.KeyLeft:
-				zoom.x += imageZoomPanStep
-				clamp()
-				return true
-			case ui.KeyRight:
-				zoom.x -= imageZoomPanStep
-				clamp()
-				return true
-			case ui.KeyUp:
-				zoom.y += imageZoomPanStep
-				clamp()
-				return true
-			case ui.KeyDown:
-				zoom.y -= imageZoomPanStep
-				clamp()
-				return true
-			case ui.KeyEqual: // 美式布局的 + 即 Shift+Equal，忽略修饰键
-				zoomAt(imageZoomWheelStep, 0, 0) // 键盘缩放锚在视口中心
-				return true
-			case ui.KeyMinus:
-				zoomAt(1/imageZoomWheelStep, 0, 0)
-				return true
-			case ui.Key0:
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			if ev.Clicks == 2 {
 				zoom.reset()
-				return true
+				zoom.dragOn = false
+				zoom.changed()
+				return
 			}
-			return false // 其余按键放行：Tab 可离开，应用快捷键不受影响
-		case ui.InputZoom:
-			zoomAt(ev.Scale, ev.X-zoom.w/2, ev.Y-zoom.h/2)
-			return true
-		case ui.InputScroll:
-			if ev.Precise {
-				if zoom.scale <= 1 {
-					return false // 适配态没有可平移的内容
-				}
-				zoom.x -= ev.DX
-				zoom.y -= ev.DY
-				clamp()
-				return true
-			}
-			// 鼠标滚轮一格=缩放，向上滚（DY<0）放大
-			step := 1 / imageZoomWheelStep
-			if ev.DY < 0 {
-				step = imageZoomWheelStep
-			}
-			zoomAt(step, ev.X-zoom.w/2, ev.Y-zoom.h/2)
-			return true
-		case ui.InputPointerDown:
-			// 收下按下以捕获后续移动/抬起；双击改在 Up 的 Clicks 里判
-			//（handler 收下 Down 后元素的 DoubleClicked 不再触发）
+			// 收下按下以捕获后续移动/抬起
 			zoom.dragOn = true
 			zoom.dragMoved = false
 			zoom.dragDist = 0
 			zoom.dragLastX, zoom.dragLastY = ev.X, ev.Y
-			return true
-		case ui.InputPointerMove:
+		case ui.PointerMove:
 			if !zoom.dragOn {
-				return false
+				return
 			}
 			dx, dy := ev.X-zoom.dragLastX, ev.Y-zoom.dragLastY
 			zoom.dragDist += abs32(dx) + abs32(dy)
@@ -536,19 +621,10 @@ func zoomImageView(c *ui.Context, bm *ui.Bitmap, zoom *imageZoom, handle *ui.Han
 			zoom.x += dx
 			zoom.y += dy
 			clamp()
-			return true
-		case ui.InputPointerUp:
-			if !zoom.dragOn {
-				return false
-			}
+			zoom.changed()
+		case ui.PointerRelease, ui.PointerCancel:
 			zoom.dragOn = false
-			// 双击且几乎没拖动：重置回适配
-			if ev.Clicks == 2 && !ev.Canceled && !zoom.dragMoved {
-				zoom.reset()
-			}
-			return true
 		}
-		return false
 	})
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {

@@ -8,7 +8,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
 
@@ -16,7 +15,7 @@ import (
 // 用帧像素断言防 Draw 退化）。
 func TestSidebarFolderIconPainted(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	repos := []git.Repo{
 		{Path: "D:/repos/a", Name: "aclosed", Rel: "aclosed"},
@@ -30,7 +29,7 @@ func TestSidebarFolderIconPainted(t *testing.T) {
 	// 默认全展开；显式收起第一行，得到开/合两态
 	ws.toggleChange(repoID("unstaged", "D:/repos/a"))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	img := tt.Image()
 
@@ -69,7 +68,7 @@ func TestSidebarFolderIconPainted(t *testing.T) {
 // 列的绝对位置含滚动条避让带（行右 padding 12，见 sideRowView）。
 func TestSidebarCountColumnAligned(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	repos := []git.Repo{{Path: "D:/repos/t", Name: "repo", Rel: ""}}
 	// 九层链，第 i 层挂 i+1 个文件，聚合 count 逐层唯一
@@ -87,7 +86,7 @@ func TestSidebarCountColumnAligned(t *testing.T) {
 	}
 	ws.applyScanState("D:/repos", repos, changes)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	for _, info := range tt.AccessAll() {
 		switch info.Name {
@@ -105,7 +104,7 @@ func TestSidebarCountColumnAligned(t *testing.T) {
 // 子树且跨扫描保持，其余目录不受影响；再展开回到缺省。
 func TestChangesTreeDefaultExpanded(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	repos := []git.Repo{{Path: "D:/repos/t", Name: "repo", Rel: ""}}
 	changes := []git.Change{
@@ -189,7 +188,7 @@ func TestDirTreeDefaultCollapsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = dir
 	ws.applyScanState(dir, nil, nil)
 	ws.loadDir(dir)

@@ -1,3 +1,5 @@
+> **归档文档（MyGo 0.11.1 时代）**：文中 `ListState`、`c.Key`、`ui.Modal`、帧内入队等写法已被 1.0 的 retained/signal 模型取代，不再作为实现依据。迁移口径见 MyGo 1.0 migration 与本仓库 `docs/architecture.md`。
+
 # MyGo 文档入口
 
 官方文档：https://github.com/egoist/mygo/blob/main/docs/README.md（docs 在 main 分支，可能领先已发布版本；以 `go doc` 为准）。

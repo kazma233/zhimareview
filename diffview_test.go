@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -49,7 +50,7 @@ func TestDiffViewAndRevert(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -62,7 +63,7 @@ func TestDiffViewAndRevert(t *testing.T) {
 	ws.openDiff(change)
 	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	if !tt.HasText("base.txt") {
 		t.Errorf("texts = %q, want diff header path", tt.Texts())
 	}
@@ -91,7 +92,7 @@ func TestRescanReconcilesOpenDiff(t *testing.T) {
 	write(t, root+"/keep.txt", "keep\n") // 未跟踪改动，列表保持非空
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -126,7 +127,7 @@ func TestRescanReconcilesOpenDiff(t *testing.T) {
 	if len(ws.changes) != 1 || ws.changes[0].Path != "keep.txt" {
 		t.Fatalf("changes = %+v, want only keep.txt", ws.changes)
 	}
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	if !tt.HasText("点击左侧文件查看") {
 		t.Errorf("texts = %q, want empty state of no selected file", tt.Texts())
 	}
@@ -140,7 +141,7 @@ func TestGoneDirDiffFallsBackToFile(t *testing.T) {
 	write(t, root+"/base.txt", "base\nchanged\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -186,7 +187,7 @@ func TestExternalStageRepointsOpenDiff(t *testing.T) {
 	write(t, root+"/base.txt", "base\nchanged\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -208,7 +209,7 @@ func TestExternalStageRepointsOpenDiff(t *testing.T) {
 	if ws.diffv.ed.HunkActions {
 		t.Error("staged diff must be read-only (no hunk actions)")
 	}
-	if tt := ui.NewTester(ws.view, 1180, 800); !tt.HasText("已暂存") {
+	if tt := newWorkspaceTester(ws, 1180, 800); !tt.HasText("已暂存") {
 		t.Errorf("texts = %q, want staged header", tt.Texts())
 	}
 
@@ -222,7 +223,7 @@ func TestExternalStageRepointsOpenDiff(t *testing.T) {
 	if !ws.diffv.ed.HunkActions {
 		t.Error("unstaged diff must offer hunk actions again")
 	}
-	if tt := ui.NewTester(ws.view, 1180, 800); !tt.HasText("工作区改动") {
+	if tt := newWorkspaceTester(ws, 1180, 800); !tt.HasText("工作区改动") {
 		t.Errorf("texts = %q, want unstaged header", tt.Texts())
 	}
 }
@@ -236,7 +237,7 @@ func TestStageToggle(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -276,7 +277,7 @@ func TestStageToggle(t *testing.T) {
 // flip 同会话内翻转分区且世代不变。
 func TestApplyDiffStateSession(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	v1 := git.Change{RepoPath: "D:/repos/a", Path: "f.txt", Section: "unstaged", Code: "M"}
 	v2 := git.Change{RepoPath: "D:/repos/a", Path: "g.txt", Section: "staged", Code: "M"}
 	ws.diffv.open = &v1
@@ -314,7 +315,7 @@ func TestDiffExpandToggle(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -324,7 +325,7 @@ func TestDiffExpandToggle(t *testing.T) {
 		t.Fatal("changes-tree diff should default collapsed")
 	}
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("展开未修改"); err != nil {
 		t.Fatalf("click expand-unchanged: %v", err)
@@ -369,21 +370,21 @@ func TestLoadSidesStagedRename(t *testing.T) {
 }
 
 // 打开文本 diff 焦点进官方编辑器：方向键直接移动光标，无需先点一下
-//（DiffState 无聚焦查询 API，用光标行为断言——滚动受视口余量影响不稳）。
+// （DiffState 无聚焦查询 API，用光标行为断言——滚动受视口余量影响不稳）。
 func TestDiffTextFocusesEditor(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
 	write(t, root+"/base.txt", "changed\n"+strings.Repeat("pad\n", 40))
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ws.openDiff(ws.changes[0])
 	waitDiffLoaded(t, ws)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	cursor0 := ws.diffv.ed.Cursor()
@@ -513,7 +514,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 
 	t.Run("解码与相等比对", func(t *testing.T) {
 		ws := newWorkspace(nil)
-		ws.mode = "work"
+		ws.setMode("work")
 		v := git.Change{RepoPath: "D:/repos/a", Path: "pic.png", Section: "unstaged", Code: "M"}
 		ws.diffv.open = &v
 		ws.diffv.seq = 1
@@ -547,7 +548,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		writePNG(t, root, "pic.png", green)
 
 		ws := newWorkspace(nil)
-		ws.mode = "work"
+		ws.setMode("work")
 		ws.root = root
 		repos := git.FindRepos(root)
 		ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -557,7 +558,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		ws.openDiff(ws.changes[0])
 		waitDiffLoaded(t, ws)
 
-		tt := ui.NewTester(ws.view, 1180, 800)
+		tt := newWorkspaceTester(ws, 1180, 800)
 		if !tt.HasText("旧版") || !tt.HasText("新版") {
 			t.Errorf("texts = %q, want both side labels", tt.Texts())
 		}
@@ -580,12 +581,12 @@ func TestDiffImageSidesRender(t *testing.T) {
 		// 滚轮落在任一列都缩放同一份状态（两列联动）：先在新版列、再在旧版列
 		tt.Frame()
 		tt.Frame()
-		tt.Wheel(800, 400, 0, -40) // 新版列
+		tt.Wheel(ui.Point{X: float32(800), Y: float32(400)}, 0, -40, false, 0) // 新版列
 		if ws.diffv.imgZoom.scale <= 1 {
 			t.Errorf("wheel over the new pane should zoom the shared state, scale = %v", ws.diffv.imgZoom.scale)
 		}
 		mark := ws.diffv.imgZoom.scale
-		tt.Wheel(400, 400, 0, -40) // 旧版列
+		tt.Wheel(ui.Point{X: float32(400), Y: float32(400)}, 0, -40, false, 0) // 旧版列
 		if ws.diffv.imgZoom.scale <= mark {
 			t.Errorf("wheel over the old pane should zoom the shared state, scale %v -> %v", mark, ws.diffv.imgZoom.scale)
 		}
@@ -611,7 +612,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		}
 
 		ws := newWorkspace(nil)
-		ws.mode = "work"
+		ws.setMode("work")
 		ws.root = root
 		repos := git.FindRepos(root)
 		ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -621,7 +622,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		ws.openDiff(ws.changes[0])
 		waitDiffLoaded(t, ws)
 
-		tt := ui.NewTester(ws.view, 1180, 800)
+		tt := newWorkspaceTester(ws, 1180, 800)
 		if !tt.HasText("旧版") {
 			t.Errorf("texts = %q, want old side label", tt.Texts())
 		}
@@ -646,7 +647,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		write(t, root+"/data.bin", "v2\x00changed")
 
 		ws := newWorkspace(nil)
-		ws.mode = "work"
+		ws.setMode("work")
 		ws.root = root
 		repos := git.FindRepos(root)
 		ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -656,7 +657,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		ws.openDiff(ws.changes[0])
 		waitDiffLoaded(t, ws)
 
-		tt := ui.NewTester(ws.view, 1180, 800)
+		tt := newWorkspaceTester(ws, 1180, 800)
 		if tt.HasText("旧版") || !tt.HasText("二进制文件") {
 			t.Errorf("texts = %q, want binary empty state without side labels", tt.Texts())
 		}
@@ -684,4 +685,147 @@ func TestLoadSidesOldPathFromOrigPath(t *testing.T) {
 	if text.oldValue != "moved\n" || text.newValue != "moved\n" {
 		t.Fatalf("text sides = old %q new %q, want both from old path/index", text.oldValue, text.newValue)
 	}
+}
+
+// 视图已经运行过之后再打开 diff：内容区只有一层结构重建，编辑器必须
+// 能拿到视口并显示折叠分隔条；这是 1.0 retained 模型下最容易坏的生命周期。
+func TestDiffViewOpensAfterViewRan(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	body := ""
+	for i := range 30 {
+		body += fmt.Sprintf("line %d\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(root, "big.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, root)
+	if err := os.WriteFile(filepath.Join(root, "big.txt"), []byte(body+"changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	ws.openDiff(ws.changes[0])
+	tt.Frame()
+	tt.Frame()
+	if vh := ws.diffv.ed.ViewportHeight(); vh <= 0 {
+		t.Fatalf("diff editor viewport = %.1f after opening on a running view", vh)
+	}
+	found := false
+	for _, info := range tt.AccessAll() {
+		if strings.Contains(info.Name, "unmodified lines") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("collapsed separator missing: %q", tt.Texts())
+	}
+}
+
+// 生产根视图路径：app.view -> 当前 workspace 内容 -> TabPanels -> diff。
+// 打开 diff 后编辑器的视口必须正常，验证内容区只有必要的结构重建层。
+func TestApplicationDiffViewOpensAfterViewRan(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	body := ""
+	for i := range 30 {
+		body += fmt.Sprintf("line %d\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(root, "big.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, root)
+	if err := os.WriteFile(filepath.Join(root, "big.txt"), []byte(body+"changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := restoreApplication(testSession(0, root))
+	ws := a.activeTab()
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	ws.openDiff(ws.changes[0])
+	tt.Frame()
+	tt.Frame()
+	if vh := ws.diffv.ed.ViewportHeight(); vh <= 0 {
+		t.Fatalf("app diff editor viewport = %.1f", vh)
+	}
+}
+
+// 程序化切 tab 时 diff 编辑器持有焦点：必须先 blur 再卸载，否则下一次
+// pointerDown 会回调已卸载 editor 的 onFocus(false)，对空 context 调 Post。
+func TestTabSwitchWhileDiffFocusedDoesNotCrash(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	body := "one\ntwo\nthree\nfour\nfive\n"
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, root)
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(body+"six\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.ToSlash(t.TempDir())
+	a := restoreApplication(testSession(0, root, other))
+	ws := a.activeTab()
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	ws.openDiff(ws.changes[0])
+	tt.Frame()
+	tt.Frame()
+	ws.diffv.ed.Focus()
+	tt.Frame()
+	a.setActive(1)
+	tt.Frame()
+	if err := tt.Click("工作区"); err != nil {
+		t.Fatalf("click after tab switch: %v", err)
+	}
+	tt.Frame()
+}
+
+// 打开另一个 diff 时不能复用旧的 DiffState：editor 的 cleanup 会把 c 置空，
+// 旧 cleanup 若晚于新 mount 执行，会留下一个仍挂载但 c 为 nil 的编辑器，
+// 下一次 pointerDown 就会闪退。
+func TestOpenAnotherDiffWhileFocusedDoesNotCrash(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("one\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitInit(t, root)
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("two\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := restoreApplication(testSession(0, root))
+	ws := a.activeTab()
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	if len(ws.changes) < 2 {
+		t.Fatalf("changes = %d, want 2", len(ws.changes))
+	}
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	ws.openDiff(ws.changes[0])
+	tt.Frame()
+	tt.Frame()
+	ws.diffv.ed.Focus()
+	tt.Frame()
+	ws.openDiff(ws.changes[1])
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("提交历史"); err != nil {
+		t.Fatalf("click after opening another diff: %v", err)
+	}
+	tt.Frame()
 }

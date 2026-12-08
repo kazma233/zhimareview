@@ -16,6 +16,36 @@ import (
 // 名字，回车搜内容；结果按目录层级树展示，目录名命中独立成行；改动文件
 // 命中带 git 状态；点击命中打开并收起浮层（词与结果保留），Esc 关闭并全清。
 
+// 搜索浮层正文宽 560，面板还有 20px 内边距：面板 MaxWidth 必须容下两侧
+// 内边距，否则正文向右溢出、清空钮贴到面板右缘。
+func TestSearchDialogContentFitsPanel(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "/tmp/x"
+	tt := newWorkspaceTester(ws, 1306, 900)
+	tt.Frame()
+	ws.openSearch()
+	tt.Frame()
+
+	panel, ok := tt.AccessByRole(ui.RoleDialog, "")
+	if !ok {
+		t.Fatalf("dialog panel missing: %v", tt.AccessAll())
+	}
+	row, ok := tt.AccessNamed("全局搜索 搜索文件 / 目录，回车搜内容")
+	if !ok {
+		t.Fatalf("search row missing: %v", tt.AccessAll())
+	}
+	if left := row.Bounds.X - panel.Bounds.X; left < dialogPanelPad-1 {
+		t.Errorf("content left margin = %v, want >= %v", left, dialogPanelPad)
+	}
+	if right := panel.Bounds.X + panel.Bounds.W - (row.Bounds.X + row.Bounds.W); right < dialogPanelPad-1 {
+		t.Errorf("content right margin = %v, want >= %v (overflows panel)", right, dialogPanelPad)
+	}
+	if center := panel.Bounds.X + panel.Bounds.W/2; abs32(center-653) > 1 {
+		t.Errorf("dialog center = %v, want window center 653", center)
+	}
+}
+
 func searchWorkspace(t *testing.T) (*workspace, *ui.Tester, string) {
 	t.Helper()
 	root := filepath.ToSlash(t.TempDir())
@@ -69,11 +99,11 @@ func searchWorkspace(t *testing.T) (*workspace, *ui.Tester, string) {
 	appendLine("needle_dir/a.txt", "more needle\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	return ws, tt, repo
@@ -265,7 +295,7 @@ func TestSearchOpenFileHit(t *testing.T) {
 }
 
 // 搜索浮层交互：常态没有浮层；点顶栏放大镜或 Ctrl+Shift+F 唤出（输入框
-// 聚焦）；Esc 由 Modal 自关，Dismissed 帧清空全部搜索状态。
+// 聚焦）；Esc 由 Dialog 关闭，open signal 的 Watch 清空全部搜索状态。
 func TestSearchOpenClose(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
 
@@ -381,11 +411,11 @@ func TestSearchContentHitJumpsToLine(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, git.FindRepos(root), git.CollectChanges(git.FindRepos(root)))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
@@ -440,12 +470,12 @@ func TestSearchContentHitJumpsInDiff(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, git.FindRepos(root), git.CollectChanges(git.FindRepos(root)))
 
 	ws.diffPrefs().ShowDiff = true
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
@@ -473,7 +503,7 @@ func TestSearchContentHitJumpsInDiff(t *testing.T) {
 		if ws.diffv.open == nil || ws.diffv.sides == nil {
 			t.Fatal("the diff did not open")
 		}
-		d := &ws.diffv.ed
+		d := ws.diffv.ed
 		top := float32(d.LineTop(editor.DiffNew, 249))
 		if float32(d.ScrollY()) > top || float32(d.ScrollY())+float32(d.ViewportHeight()) < top {
 			t.Fatalf("layout %d: the diff scrolled to %v, which doesn't show the hit's line at %v", seg, d.ScrollY(), top)
@@ -557,7 +587,7 @@ func TestSearchOverlayDismissKeepsResults(t *testing.T) {
 // 再打开——否则浮层收起后用户停在历史页，看不到任何反馈。
 func TestSearchHitFromHistoryPageSwitchesBack(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	tt.Frame()
 
 	ws.openSearch()

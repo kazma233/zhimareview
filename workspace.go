@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"zhimareview/internal/git"
 	"zhimareview/internal/store"
@@ -23,10 +25,9 @@ type tabMeta struct {
 	renaming    bool
 	draft       string
 	renameFocus bool
-	// blurPending/blurAt 把「失焦提交」推迟一拍：失焦发生在按下另一控件
+	// blurPending 把「失焦提交」推迟一拍：失焦发生在按下另一控件
 	// 的那一帧，若同帧收窄 tab，释放事件会落空、点击丢给空白（实测）。
 	blurPending bool
-	blurAt      time.Time
 	// width 是上一帧非编辑态的 tab 宽度：重命名输入框按它收窄，避免提交
 	// 时 tab 收窄、后面的 tab 横向跳动（点击因此落空）。
 	width float32
@@ -45,6 +46,17 @@ type workspace struct {
 	// post 把函数投递到主线程队列执行，绑定点在 bindWindow/newTabWorkspace；
 	// nil（headless 测试）= 没有队列，管线整条同步执行（见 loadAsync）
 	post func(func())
+	// rev 驱动 workspace 内容区的结构重建（模式/打开的文件或 diff）；根视图
+	// 用 contentKey{ws, rev} 只挂这一层，侧栏/列表/进度各自用面板 signal
+	// 增量更新。文本输入等高频状态不 bump，避免丢焦点。
+	rev *ui.Signal[int]
+	// mainRev 只重建主区路由（打开/关闭文件、diff），侧栏列表不跟着重挂。
+	mainRev *ui.Signal[int]
+	// mainTabSig/leftSizeSig/rightSizeSig 是原生控件的双向状态；纯 Go
+	// 镜像同步更新，供业务逻辑与测试读取。
+	mainTabSig   *ui.Signal[int]
+	leftSizeSig  *ui.Signal[float32]
+	rightSizeSig *ui.Signal[float32]
 
 	// mode 是 tab 的两态：选目录（pick）或工作区（work）。
 	// pick 是初始态；选定目录后进入 work。
@@ -56,6 +68,7 @@ type workspace struct {
 	// 成功路径清空；以弹窗呈现（errdialog.go），不占布局
 	err     *errInfo
 	errOpen bool
+	errRev  *ui.Signal[int]
 	// errSeen 是错误是否已被用户看过：未读时 tab 上有红点标记，
 	// 用户看过弹窗（关闭/切走 tab）后消失
 	errSeen bool
@@ -75,11 +88,8 @@ type workspace struct {
 	activeRepo  string // 当前仓库：扫描默认值/历史页数据源/目录点击联动三方共享
 
 	// 横切路由与开关
-	mainTab  int // 0=工作区 1=提交历史（全页切换）
-	leftSize float32
-	// rightSize 是右栏（项目卡 + 文件树）宽度：SplitSecond 把 Split 的
-	// size 绑到第二格（右栏在窗口末尾，第一格主区占剩余）
-	rightSize float32
+	mainTab int // 0=工作区 1=提交历史（全页切换）
+
 	mdPreview bool             // Markdown 预览（文件查看与 diff 共用开关）
 	mdOpts    markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
 	// localDiff 是 headless（无 application）时的全局 diff 偏好落点；
@@ -108,16 +118,101 @@ type workspace struct {
 // 是自成一套的 ui.List（非 sideRow 渲染），初值在此一并集中。
 func newWorkspace(app *application) *workspace {
 	return &workspace{
-		app:       app,
-		mode:      "pick",
-		leftSize:  300,
-		rightSize: 320,
-		tree:      changeTreePane{list: newSelList(), flatList: newSelList()},
-		hist:      historyPane{split: 420, sel: -1, showMerges: true},
-		dirs:      dirPane{list: newSelList()},
-		search:    searchPane{selList: newSelList()},
-		projects:  repoPane{split: 240},
+		app:          app,
+		mode:         "pick",
+		rev:          ui.NewSignal(0),
+		mainRev:      ui.NewSignal(0),
+		mainTabSig:   ui.NewSignal(0),
+		errRev:       ui.NewSignal(0),
+		leftSizeSig:  ui.NewSignal(float32(300)),
+		rightSizeSig: ui.NewSignal(float32(320)),
+		diffv:        diffPane{expandSig: ui.NewSignal(false), ed: &editor.DiffState{}},
+		tree:         changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
+		hist:         historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
+		dirs:         dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
+		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), selList: newSelList()},
+		projects:     repoPane{rev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
+		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
 	}
+}
+
+// setMainTab 同时更新镜像、Tabs 选中信号并重建视图。
+func (ws *workspace) setMainTab(v int) {
+	if ws.app != nil {
+		// 程序化翻页会卸载当前页的编辑器；先把焦点移出，避免旧 editor
+		// 留在焦点链里。
+		ws.app.blurContent()
+	}
+	ws.mainTab = v
+	if ws.mainTabSig == nil {
+		ws.mainTabSig = ui.NewSignal(v)
+	} else {
+		ws.mainTabSig.Set(v)
+	}
+	if v == 1 {
+		ws.projects.reveal = true
+		bumpSig(&ws.projects.rev)
+	}
+}
+
+// setMode 切换选择态/工作态。内容层只认 ws.rev，app.bump 只重建 tab 条，
+// 两态路由必须自己 bump 内容；tab 标题也要跟着模式变。
+func (ws *workspace) setMode(mode string) {
+	ws.mode = mode
+	ws.bumpView()
+	if ws.app != nil {
+		ws.app.bump()
+	}
+}
+
+// bumpView 请求重建本 workspace 的视图。nil 安全。
+// bumpMain 只重建主区路由；侧栏、项目卡、列表的滚动与状态保留。
+func (ws *workspace) bumpMain() {
+	if ws == nil {
+		return
+	}
+	if ws.mainRev == nil {
+		ws.mainRev = ui.NewSignal(0)
+	}
+	if ws.app != nil {
+		ws.app.blurContent()
+	}
+	ws.mainRev.Set(ws.mainRev.Peek() + 1)
+}
+
+func (ws *workspace) bumpView() {
+	if ws == nil {
+		return
+	}
+	if ws.rev == nil {
+		ws.rev = ui.NewSignal(0)
+	}
+	if ws.app != nil {
+		ws.app.blurContent()
+	}
+	ws.rev.Set(ws.rev.Peek() + 1)
+}
+
+func bumpSig(sig **ui.Signal[int]) {
+	if sig == nil {
+		return
+	}
+	if *sig == nil {
+		*sig = ui.NewSignal(0)
+	}
+	(*sig).Set((*sig).Peek() + 1)
+}
+
+// bumpPanes 重建各数据面板，但不重建整个 workspace（不影响输入焦点）。
+func (ws *workspace) bumpPanes() {
+	if ws == nil {
+		return
+	}
+	bumpSig(&ws.tree.rev)
+	bumpSig(&ws.hist.rev)
+	bumpSig(&ws.dirs.rev)
+	bumpSig(&ws.search.rev)
+	bumpSig(&ws.projects.rev)
 }
 
 // diffPrefs 是 diff 查看的全局偏好（布局/展开/查看 diff）：生产环境归
@@ -143,7 +238,7 @@ func (ws *workspace) tabTitle() string {
 }
 
 // tabTooltip 是 tab 悬停概况：全路径 + 仓库/改动数量，扫描中替代计数，
-// 错误标题追加一行。生成的字符串每帧随状态派生，不做缓存。
+// 错误标题追加一行。生成的字符串每次构建随状态派生，不做缓存。
 func (ws *workspace) tabTooltip() string {
 	if ws.mode != "work" {
 		return "新标签页 · 未选择目录"
@@ -164,75 +259,70 @@ func (ws *workspace) tabTooltip() string {
 // 右栏（项目卡 + 文件树）跨工作区/提交历史两页常驻：外层 Split 的 size
 // 绑右栏宽度，页面内容占剩余；工作区页再内嵌 diff 列表 | 主区，历史页
 // 内嵌提交列表 | 提交详情。搜索浮层盖在整页之上（searchOverlay）。
-func (ws *workspace) workView(c *ui.Context) {
-	tk := appTokens(c)
-	ui.Column(c).Fill().Children(func() {
-		ws.topBarView(c, tk)
+func (ws *workspace) workView() {
+	tk := appTokens()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ws.topBarView(tk)
 		// 占「剩余高度」必须用 Grow 而非 Fill：Fill 是父容器高度的 100%，
 		// 加上顶栏后会基数超限，Split 的 min-content 又不许收缩，整页溢出
 		// 窗口底部（Absolute 锚定的元素跟着出窗，List 视口高度失真）
-		ui.Split(c.Key("page-split"), &ws.rightSize, func() {
-			if ws.mainTab == 0 {
-				ui.Split(c.Key("sidebar-split-left"), &ws.leftSize,
-					func() { ws.diffSidebarView(c) },
-					func() { ws.mainView(c) }).Fill()
-			} else {
-				ws.historyView(c)
-			}
+		ui.Split(ws.rightSizeSig, func() {
+			ui.TabPanels(ws.mainTabSig,
+				func() {
+					ui.Split(ws.leftSizeSig,
+						func() { ws.diffSidebarView() },
+						func() { ws.mainView() }).Key("sidebar-split-left").
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+				},
+				ws.historyView)
 		}, func() {
-			ws.projectSidebarView(c)
-		}).SplitSecond().FillWidth().Grow(1)
+			ws.projectSidebarView()
+		}).Second().Key("page-split").
+			Style(s.Width(s.Fill), s.Grow(1))
 		// 搜索浮层与窗口快捷键：焦点在任何位置都能唤出（见 searchOverlay）
-		ws.searchOverlay(c)
+		ws.searchOverlay()
 	})
 }
 
 // searchEntryView 是顶栏的搜索入口：放大镜 icon，点击唤出搜索浮层。
 // 快捷键提示进 tooltip（键盘路径有窗口级快捷键承担，不占顶栏文字）。
-func (ws *workspace) searchEntryView(c *ui.Context) {
-	tk := appTokens(c)
+func (ws *workspace) searchEntryView() {
+	tk := appTokens()
 	tip := "搜索工作区 (" + ui.ShortcutText(ui.Ctrl|ui.Shift, ui.KeyF) + ")"
-	if iconButton(c, tk, "open-search", "搜索文件与内容", tip, false, toolbarIconInset, drawSearchIcon).Clicked() {
+	iconButton(tk, "open-search", "搜索文件与内容", tip, false, toolbarIconInset, drawSearchIcon).OnClick(func() {
 		ws.openSearch()
-	}
+	})
 }
 
 // topBarView 是顶栏：导航与动作靠左（远离窗口右侧控制按钮，tooltip 不被
 // 遮挡），项目名加重 + 完整路径弱化随其后（两级定位，长路径中截）。
 // 全部 fetch 归右栏项目区头行，这里只留页面切换、搜索与刷新。
-func (ws *workspace) topBarView(c *ui.Context, tk tokens) {
-	ui.Row(c).FillWidth().Height(36).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(tk.Surface).Children(func() {
-		prevMain := ws.mainTab
-		ui.Tabs(c.Key("main-tab"), &ws.mainTab, "工作区", "提交历史")
-		if prevMain != 1 && ws.mainTab == 1 {
-			// 进入历史页：把当前项目卡滚入可视区（卡片渲染时一次性消费）
-			ws.projects.reveal = true
-		}
+func (ws *workspace) topBarView(tk tokens) {
+	ui.Row().Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 12), s.Gap(10), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
+		ui.Tabs(ws.mainTabSig, "工作区", "提交历史").Key("main-tab")
 		// 导航与动作的分组线：页面切换是导航，之后是动作区，混排时语义不清
-		ui.Box(c).Width(1).Height(16).Background(tk.Border).Shrink(0)
-		ws.searchEntryView(c)
-		if iconButton(c, tk, "refresh", "刷新", "刷新", false, toolbarIconInset, drawRefreshIcon).Clicked() {
+		ui.Box().Style(s.Width(1), s.Height(16), s.Background(tk.Border), s.NoShrink(true))
+		ws.searchEntryView()
+		iconButton(tk, "refresh", "刷新", "刷新", false, toolbarIconInset, drawRefreshIcon).OnClick(func() {
 			ws.refresh()
-		}
+		})
 		// 路径与动作之间再分一组：左边是操作，右边是当前项目位置
-		ui.Box(c).Width(1).Height(16).Background(tk.Border).Shrink(0)
+		ui.Box().Style(s.Width(1), s.Height(16), s.Background(tk.Border), s.NoShrink(true))
 		// 路径末段已是项目名（tab 标题也同源），不再重复显示 basename；
 		// 不用 Grow 占中间，ClipX 放弃 min-content 地板，过长时中截
-		ui.Text(c, ws.root).Font(monoFont()).FontSize(tk.FontSM).TextColor(tk.Muted).SingleLine().TruncateMiddle().ClipX()
+		ui.Text(ws.root).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
 	})
 }
 
-// panelHeader 是侧栏面板头行：归属标识 + 范围统计。扫描态见 panelStats；
-// 右栏项目区有自己的一行统计与全部 fetch 入口（repocards.go）。
-func panelHeader(c *ui.Context, tk tokens, label, stats string, tail func()) {
-	ui.Row(c).FillWidth().Height(30).
-		Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(2.5)).Gap(tk.Space(1.5)).
-		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(tk.FontSM).FontWeight(600).TextColor(tk.Muted)
-		if stats != "" {
-			ui.Text(c, stats).FontSize(tk.FontXS).TextColor(tk.Muted)
+// panelHeader 是侧栏面板头行：归属标识 + 范围统计。stats 是绑定函数，
+// 可在里面读面板 rev（扫描态与计数随扫描完成更新）；tail 是行尾控件。
+func panelHeader(tk tokens, label string, stats func() string, tail func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(2.5)), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
+		if stats != nil {
+			ui.Text(stats).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if tail != nil {
 			tail()
 		}
@@ -253,13 +343,19 @@ func (ws *workspace) panelStats(count string) string {
 }
 
 // diffSidebarView 是左栏：diff 列表（层级树/平铺列表，布局图标按钮在头行）。
-func (ws *workspace) diffSidebarView(c *ui.Context) {
-	tk := appTokens(c)
-	ui.Column(c).Fill().Background(tk.Background).Children(func() {
-		stats := ws.panelStats(fmt.Sprintf("%d", len(ws.changes)))
-		panelHeader(c, tk, "diff", stats, func() { layoutToggle(c, &ws.tree.layout) })
-		ui.Column(c).FillWidth().Grow(1).Children(func() {
-			ws.renderDiffPane(c)
+func (ws *workspace) diffSidebarView() {
+	tk := appTokens()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tk.Background)).Children(func() {
+		panelHeader(tk, "diff", func() string {
+			// 扫描开始/结束只 bump 面板 rev：统计文案必须在这里订阅，
+			// 否则首帧算出的「扫描中…」会一直留在头行。
+			ws.tree.rev.Get()
+			return ws.panelStats(fmt.Sprintf("%d", len(ws.changes)))
+		}, func() {
+			ui.DynamicOn(ws.tree.layoutSig.Get, func(bool) { layoutToggle(ws) })
+		})
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ws.renderDiffPane()
 		})
 	})
 }
@@ -285,115 +381,158 @@ func (ws *workspace) openFileID() string {
 	return ""
 }
 
+// isOpenFile/isOpenDiff 给侧栏行高亮提供绑定：打开/关闭内容只 bump
+// mainRev，行样式必须在绑定时重读，否则高亮停在构建时的旧会话。
+func (ws *workspace) isOpenFile(id string) bool {
+	ws.mainRev.Get()
+	return ws.openFileID() == id
+}
+
+func (ws *workspace) isOpenDiff(id string) bool {
+	ws.mainRev.Get()
+	return ws.openDiffID() == id
+}
+
 // renderDirPane 是右栏主体：真实文件树（拍平行 + 原生 List，treeList +
 // sideRowView）。搜索不再接管这里：浮层有自己的结果区。
-func (ws *workspace) renderDirPane(c *ui.Context) {
-	if msg := ws.dirs.fail[ws.root]; msg != "" && !ws.scanning {
-		emptyState(c, "无法读取目录", msg)
-		return
-	}
-	if len(ws.dirs.rows) == 0 && !ws.scanning {
-		emptyState(c, "加载中…", "")
-		return
-	}
-	rows := ws.dirs.rows
-	openID := ws.openFileID()
-	if row, ok := treeList(c, &ws.dirs.list, "dir-tree", rows, func(r ui.ListRow) {
-		sr := rows[r.Index]
-		sideRowView(r, sr, sr.id == openID, func() { ws.toggleDir(sr.id) },
-			ws.rowMenu(r.Context, sr))
-	}); ok {
-		if row.branch {
-			ws.toggleDir(row.id)
-		} else {
-			// 右栏在历史页也可用：点文件是导航到工作区，不能在后台打开
-			// 文件、用户还停在提交历史页
-			if ws.mainTab != 0 {
-				ws.mainTab = 0
+func (ws *workspace) renderDirPane() {
+	// 根目录读取失败时即使缓存里还有上一版行，也要让错误空态接管：
+	// 失败不覆盖缓存，但继续显示旧内容会掩盖目录已经读不了的事实。
+	// 两个条件都先求值：短路会让 Show 不订阅 rowsSig，错误恢复后不切回列表。
+	ui.Show(func() bool {
+		rows := ws.dirs.rowsSig.Get()
+		failed := ws.dirs.fail[ws.root] != ""
+		return !failed && len(rows) > 0
+	}, func() {
+		treeList(&ws.dirs.list, "dir-tree", ws.dirs.rowsSig, ws.dirs.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
+			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr))
+		}, func(sr sideRow) {
+			if sr.branch {
+				ws.toggleDir(sr.id)
+			} else {
+				// 右栏在历史页也可用：点文件是导航到工作区，不能在后台打开
+				// 文件、用户还停在提交历史页
+				if ws.mainTab != 0 {
+					ws.setMainTab(0)
+				}
+				ws.openFile(sr.id)
 			}
-			ws.openFile(row.id)
-		}
-	}
+		})
+	}, func() {
+		ui.DynamicOn(ws.dirs.rev.Get, func(int) {
+			switch {
+			case ws.dirs.fail[ws.root] != "" && !ws.scanning:
+				emptyState("无法读取目录", ws.dirs.fail[ws.root])
+			case ws.scanning || ws.dirs.loading[ws.root]:
+				emptyState("加载中…", "")
+			default:
+				emptyState("空目录", "")
+			}
+		})
+	})
 }
 
 // renderDiffPane 是左栏主体：改动层级树 / 平铺列表（同一模式：拍平行 +
 // 原生 List，差别在数据适配与选中动作）。
-func (ws *workspace) renderDiffPane(c *ui.Context) {
-	switch {
-	case ws.scanning && len(ws.repos) == 0:
-		emptyState(c, "扫描中…", "")
-	case len(ws.repos) == 0:
-		emptyState(c, "没有找到 git 仓库", "")
-	case len(ws.changes) == 0:
-		emptyState(c, "无改动", "")
-	case ws.tree.layout:
-		rows := ws.tree.flatRows
-		openID := ws.openDiffID()
-		if row, ok := treeList(c, &ws.tree.flatList, "flat-list", rows, func(r ui.ListRow) {
-			sideRowView(r, rows[r.Index], rows[r.Index].id == openID, func() {}, ws.rowMenu(r.Context, rows[r.Index]))
-		}); ok {
-			// 列表布局只有组标题与叶子行；文件行 id 与树文件行同 id（fileID），
-			// 经 tree.index 取改动，不依赖 flat 下标与行集对齐
-			if row.header {
-				ws.toggleGroup(row.id)
-			} else if item := ws.tree.index[row.id]; item != nil && item.change != nil {
-				ws.openDiff(*item.change)
-			}
-		}
-	default:
-		rows := ws.tree.rows
-		openID := ws.openDiffID()
-		if row, ok := treeList(c, &ws.tree.list, "changes-tree", rows, func(r ui.ListRow) {
-			sideRowView(r, rows[r.Index], rows[r.Index].id == openID, func() { ws.toggleChange(rows[r.Index].id) },
-				ws.rowMenu(r.Context, rows[r.Index]))
-		}); ok {
+func (ws *workspace) renderDiffPane() {
+	empty := func() {
+		ui.DynamicOn(ws.tree.rev.Get, func(int) {
 			switch {
-			case row.header:
-				ws.toggleGroup(row.id)
-			case row.branch:
-				ws.toggleChange(row.id)
-			default:
-				if item := ws.tree.index[row.id]; item != nil && item.change != nil {
+			case ws.scanning && len(ws.repos) == 0:
+				emptyState("扫描中…", "")
+			case len(ws.repos) == 0:
+				emptyState("没有找到 git 仓库", "")
+			case len(ws.changes) == 0:
+				emptyState("无改动", "")
+			}
+		})
+	}
+	ui.Show(func() bool { return ws.tree.layoutSig.Get() }, func() {
+		ui.Show(func() bool { return len(ws.tree.flatRowsSig.Get()) > 0 }, func() {
+			treeList(&ws.tree.flatList, "flat-list", ws.tree.flatRowsSig, ws.tree.flatRowsSig.Peek, func(sr sideRow, r ui.ListRow) {
+				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() {}, ws.rowMenu(sr))
+			}, func(sr sideRow) {
+				// 列表布局只有组标题与叶子行；文件行 id 与树文件行同 id（fileID），
+				// 经 tree.index 取改动，不依赖 flat 下标与行集对齐
+				if sr.header {
+					ws.toggleGroup(sr.id)
+				} else if item := ws.tree.index[sr.id]; item != nil && item.change != nil {
 					ws.openDiff(*item.change)
 				}
-			}
-		}
-	}
+			})
+		}, empty)
+	}, func() {
+		ui.Show(func() bool { return len(ws.tree.rowsSig.Get()) > 0 }, func() {
+			treeList(&ws.tree.list, "changes-tree", ws.tree.rowsSig, ws.tree.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
+				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() { ws.toggleChange(sr.id) }, ws.rowMenu(sr))
+			}, func(sr sideRow) {
+				switch {
+				case sr.header:
+					ws.toggleGroup(sr.id)
+				case sr.branch:
+					ws.toggleChange(sr.id)
+				default:
+					if item := ws.tree.index[sr.id]; item != nil && item.change != nil {
+						ws.openDiff(*item.change)
+					}
+				}
+			})
+		}, empty)
+	})
 }
 
 // mainView 是工作区页的主区：按打开内容路由（页面切换在顶栏）。
-func (ws *workspace) mainView(c *ui.Context) {
-	switch {
-	case ws.diffv.open != nil:
-		ws.diffView(c)
-	case ws.dirs.file != nil:
-		ws.fileMainView(c)
-	default:
-		ws.landingView(c)
-	}
-}
-
-// landingView 是未打开 diff/文件时的主区：空态提示。
-// 不做提交功能，这里没有提交框。
-func (ws *workspace) landingView(c *ui.Context) {
-	ui.Column(c).Fill().Center().Gap(4).Children(func() {
+func (ws *workspace) mainView() {
+	ui.DynamicOn(ws.mainRev.Get, func(int) {
 		switch {
-		case len(ws.repos) == 0 && !ws.scanning:
-			emptyState(c, "没有找到 git 仓库", "换一个目录重新扫描")
-		case len(ws.changes) == 0 && !ws.scanning:
-			emptyState(c, "工作区干净", "所有仓库都没有未提交的改动")
+		case ws.diffv.open != nil:
+			ws.diffView()
+		case ws.dirs.file != nil:
+			ws.fileMainView()
 		default:
-			emptyState(c, "点击左侧文件查看", "")
+			ws.landingView()
 		}
 	})
 }
 
+// landingView 是未打开 diff/文件时的主区：空态提示。
+// 不做提交功能，这里没有提交框。
+func (ws *workspace) landingView() {
+	// scanning/repos/changes 是普通字段：扫描开始/结束经 bumpPanes 推进
+	// projects.rev，这里订阅它，才能把「扫描中」换回结果空态。
+	ui.DynamicOn(ws.projects.rev.Get, func(int) {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
+			switch {
+			case len(ws.repos) == 0 && !ws.scanning:
+				emptyState("没有找到 git 仓库", "换一个目录重新扫描")
+			case len(ws.changes) == 0 && !ws.scanning:
+				emptyState("工作区干净", "所有仓库都没有未提交的改动")
+			default:
+				emptyState("点击左侧文件查看", "")
+			}
+		})
+	})
+}
+
 // view 是 tab 的根视图：按两态路由。
-func (ws *workspace) view(c *ui.Context) {
+func (ws *workspace) view() {
+	if ws.rev == nil {
+		ws.rev = ui.NewSignal(0)
+	}
+	ui.Watch(ws.mainTabSig.Get, func(v, _ int) {
+		if v == ws.mainTab {
+			return
+		}
+		if v == 1 {
+			ws.projects.reveal = true
+			bumpSig(&ws.projects.rev)
+		}
+		ws.mainTab = v
+	})
 	switch ws.mode {
-	case "pick":
-		ws.pickView(c)
 	case "work":
-		ws.workView(c)
+		ws.workView()
+	default:
+		ws.pickView()
 	}
 }

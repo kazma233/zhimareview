@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
@@ -50,10 +51,11 @@ func (s repoChangeStat) breakdown() string {
 // 卡片滚动/分隔高度。唯一写点：load/apply 管线、远程操作编排与渲染帧里的
 // reveal 消费。文件树仍归 dirs，本分区只读它。
 type repoPane struct {
-	// split 是项目卡区域高度（SplitVertical 第一格），跨帧保持，不写 session；
-	// scroll 是卡片区滚动位置，同样只在进程内保留
-	split  float32
-	scroll ui.ScrollState
+	rev *ui.Signal[int]
+	// splitSig 是项目卡区域高度（SplitVertical 第一格）；scroll 是卡片区
+	// 滚动位置，只在进程内保留
+	splitSig *ui.Signal[float32]
+	scroll   *ui.ScrollState
 	// status 是仓库分支状态；statusStale 标记需要重读（扫描/切 tab/刷新），
 	// statusLoading 防重入
 	status        map[string]repoBranch
@@ -148,6 +150,7 @@ func (p *repoPane) beginOp(repo, op string) {
 	delete(p.opErr, repo)
 	p.takeOverBatch(repo)
 	p.busy[repo] = op
+	bumpSig(&p.rev)
 }
 
 // finishOp 落地单仓库操作结果：失败留痕，成功清旧失败；两种都把该仓库的
@@ -157,12 +160,14 @@ func (p *repoPane) finishOp(repo string, err error) {
 	p.takeOverBatch(repo)
 	if err == nil {
 		delete(p.opErr, repo)
+		bumpSig(&p.rev)
 		return
 	}
 	if p.opErr == nil {
 		p.opErr = map[string]string{}
 	}
 	p.opErr[repo] = err.Error()
+	bumpSig(&p.rev)
 }
 
 // takeOverBatch 标记该仓库的展示归单仓库操作，隐藏旧的批量 fetch 结果。
@@ -178,6 +183,7 @@ func (p *repoPane) beginFetchAll() {
 	p.opErr = nil
 	p.hideBatch = nil
 	p.fetchAllResults = true
+	bumpSig(&p.rev)
 }
 
 // clearResults 清空已结束的远程操作结果（手动刷新）；在途的批量 fetch 由
@@ -188,6 +194,7 @@ func (p *repoPane) clearResults(keepBatch bool) {
 	if !keepBatch {
 		p.fetchAllResults = false
 	}
+	bumpSig(&p.rev)
 }
 
 // applyStatuses 应用一次全量分支状态读取：只保留当前仓库；缺失的仓库
@@ -205,6 +212,7 @@ func (p *repoPane) applyStatuses(ws *workspace, results map[string]git.BranchSta
 	}
 	p.status = next
 	p.statusLoading = false
+	bumpSig(&p.rev)
 	// 不在读取落地时清 statusStale：读取在途期间的新刷新请求必须保留，
 	// 否则 fetch/pull 前发起的旧读取会覆盖新状态且丢失补读意图
 	for _, r := range ws.repos {
@@ -221,6 +229,7 @@ func (p *repoPane) applyStatus(repo string, res git.BranchStatusResult) {
 		p.status = map[string]repoBranch{}
 	}
 	p.status[repo] = repoBranch{st: res.Status, ok: res.Err == nil}
+	bumpSig(&p.rev)
 }
 
 // branchView 是卡片第二行的分支展示文案。
@@ -273,7 +282,7 @@ func (p *repoPane) branchView(repo string) branchView {
 type opView struct {
 	label string
 	tip   string
-	color ui.Color
+	color style.Color
 }
 
 func (p *repoPane) opView(ws *workspace, tk tokens, repo string) opView {
@@ -307,7 +316,7 @@ func (p *repoPane) opView(ws *workspace, tk tokens, repo string) opView {
 
 // cardNames 预计算卡片展示名：正常与 repoDisplayName 一致；与另一仓库重名
 // 时退回完整路径（卡片可截断，tooltip 也是完整路径），保证卡片可区分。
-// 一次扫描 O(n)，避免每张卡每帧反复扫仓库列表。
+// 一次扫描 O(n)，避免每张卡每次构建反复扫仓库列表。
 func cardNames(repos []git.Repo) map[string]string {
 	names := make(map[string]string, len(repos))
 	seen := make(map[string]int, len(repos))

@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,9 +24,13 @@ const tabGap float32 = 12
 // （bar.Left，全屏时为 0），随后是 tab 列表与 ＋ 按钮，其余空白都是
 // 拖动区。tab 与按钮是行内独立可点元素，各自吃掉点击（同侧栏箭头的
 // 拦截语义），不触发窗口拖动。
-func tabBar(c *ui.Context, a *application) {
-	tk := appTokens(c)
-	bar := c.TitleBar()
+func tabBar(a *application) {
+	bar := ui.Current().TitleBar()
+	ui.DynamicOn(bar.Get, func(bar ui.TitleBar) { a.tabBarBody(bar) })
+}
+
+func (a *application) tabBarBody(bar ui.TitleBar) {
+	tk := appTokens()
 	// 行高跟 bar.Height：它就是「红绿灯垂直居中于其中的带高」（darwin
 	// 按灯高 + 上下 inset 合成），tab 在行内 AlignItems 居中即与灯水平
 	// 对齐；垫高反而把 tab 压到灯的下方（实抓：38 行里 tab 低 ~5px）。
@@ -42,10 +47,7 @@ func tabBar(c *ui.Context, a *application) {
 	if right < tabGap {
 		right = tabGap
 	}
-	ui.Row(c.Key("tab-bar")).FillWidth().Height(h).
-		Padding(0, right, 0, left).
-		AlignItems(ui.Center).Gap(6).
-		Background(tk.Surface).DragWindow().
+	ui.Row().Key("tab-bar").Style(s.Width(s.Fill), s.Height(h), s.Padding(0, right, 0, left), s.Align(s.Center), s.Gap(6), s.Background(tk.Surface)).DragWindow().
 		Children(func() {
 			// tab 列表在横向滚动区里：超出窗口宽度时触摸板横滑/滚轮/箭头滚动，
 			// 偏移由 TrackScroll 记在 app.tabScroll 跨帧保持；滚动区 Grow 占
@@ -53,30 +55,25 @@ func tabBar(c *ui.Context, a *application) {
 			// 滚动区内的 tab 各自吃掉点击，空白处仍是行的拖动区。
 			// Scrollbars(false) 隐藏滚动条指示（悬停也不出），滚动能力不变：
 			// 标题栏区出现滚动条观感很怪，滚动作为超宽兜底存在即可。
-			ui.ScrollHorizontal(c.Key("tab-scroll")).TrackScroll(&a.tabScroll).
+			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.Height(h), s.Align(s.Center)).Key("tab-scroll").TrackScroll(a.tabScroll).
 				Scrollbars(false).
-				Grow(1).Height(h).AlignItems(ui.Center).Children(func() {
-				tabs := ui.TabsBase(c.Key("tab-tabs"), &a.active, len(a.tabs))
-				// tab 选中与键盘（←→/Home/End）由 TabsBase 写回 a.active，
-				// 变化后统一走钩子同步标题与会话
-				tabs.List.Gap(4).Children(func() {
-					for i := range a.tabs {
-						tabView(c, a, tabs, i, h)
-					}
+				Children(func() {
+					tabs := ui.TabsBase(a.activeSig)
+					tabs.List.Key("tab-tabs").Style(s.Gap(4)).Children(func() {
+						for i := range a.tabs {
+							tabView(a, tabs, i, h)
+						}
+					})
 				})
-				if tabs.List.Changed() {
-					a.tabChanged()
-				}
-			})
 			// 控制组靠右聚拢：左右滚动箭头成对相邻，＋ 同尺寸收尾
-			tabArrow(c, a, -1)
-			tabArrow(c, a, +1)
+			tabArrow(a, -1)
+			tabArrow(a, +1)
 			// ＋ 与箭头同尺寸（14×18）。十字用矢量自绘不用字体「＋」字符：
 			// 字形在字体 em-box 里有天生偏移，怎么摆都有半像素差（实抓），
 			// 画出来的几何十字绝对居中
-			plus := ui.ButtonBase(c).Label("新建标签页").Size(14, 18).Radius(tk.RowRadius).Shrink(0)
+			plus := ui.ButtonBase().Label("新建标签页").Style(s.Width(14), s.Height(18)).Style(s.Radius(tk.RowRadius), s.NoShrink(true))
 			plus.Children(func() {
-				ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 					cx, cy := r.X+r.W/2, r.Y+r.H/2
 					arm := r.W * 0.32
 					var path ui.Path
@@ -85,13 +82,8 @@ func tabBar(c *ui.Context, a *application) {
 					p.StrokePath(&path, 1.5, tk.Muted)
 				})
 			})
-			if plus.Clicked() {
-				a.queueNewTab()
-			}
+			plus.OnClick(func() { a.newTab() })
 		})
-	// tab 条整体渲染完再应用本帧入队的增删：构建中途改 a.tabs 会让同帧
-	// 的 range 循环与 TabsBase 的 n 越界（实抓 panic，见 flushTabOps）
-	a.flushTabOps()
 }
 
 // tabScrollStep 是箭头单击的滚动步长：不用视口比例（应用层拿不到几何），
@@ -106,35 +98,35 @@ const tabRenameBlurDelay = 80 * time.Millisecond
 // tabArrow 渲染单个实心三角滚动箭头（dir -1 左 / +1 右）。恒在：没溢出
 // （MaxX 是上一帧布局写入的滚动余量）或已滚到对应尽头时置灰禁用。
 // 点击平滑滚一个步长（Spring）。
-func tabArrow(c *ui.Context, a *application, dir int) {
-	tk := appTokens(c)
-	atEnd := a.tabScroll.MaxX <= 0 ||
-		dir < 0 && a.tabScroll.X <= 0 ||
-		dir > 0 && a.tabScroll.X >= a.tabScroll.MaxX
+func tabArrow(a *application, dir int) {
+	tk := appTokens()
+	atEnd := func() bool {
+		maxX := a.tabScroll.MaxX()
+		return maxX <= 0 ||
+			dir < 0 && a.tabScroll.X() <= 0 ||
+			dir > 0 && a.tabScroll.X() >= maxX
+	}
 	label := "向左滚动标签页"
 	if dir > 0 {
 		label = "向右滚动标签页"
 	}
 	// 宽比高窄（14×18）：三角天然窄高比，缩宽省横向空间
-	btn := ui.ButtonBase(c).Label(label).Size(14, 18).Radius(tk.RowRadius).Shrink(0).Disabled(atEnd)
-	bg := tk.Text.Alpha(0.12)
-	if btn.Hovered() {
-		bg = tk.Text.Alpha(0.2)
-	}
-	btn.Background(bg)
+	btn := ui.ButtonBase().Label(label).Disabled(atEnd).
+		Style(s.Width(14), s.Height(18), s.Radius(tk.RowRadius), s.NoShrink(true),
+			s.Background(tk.Text.Alpha(0.12)), s.Hover(s.Background(tk.Text.Alpha(0.2))))
 	// 内容必须在 Children 闭包内创建（挂载契约，见 docs 坑记录）
 	btn.Children(func() {
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			drawSolidArrow(p, r, dir > 0, tk.Text)
 		})
 	})
-	if btn.Clicked() {
-		a.tabScroll.ScrollTo(a.tabScroll.X+float32(dir)*tabScrollStep, 0, ui.Smooth)
-	}
+	btn.OnClick(func() {
+		a.tabScroll.ScrollTo(a.tabScroll.X()+float32(dir)*tabScrollStep, 0, ui.Smooth)
+	})
 }
 
 // drawSolidArrow 画实心三角箭头（右指/左指），矢量路径随窗口缩放清晰。
-func drawSolidArrow(p *ui.Painter, r ui.Rect, right bool, color ui.Color) {
+func drawSolidArrow(p *ui.Painter, r ui.Rect, right bool, color s.Color) {
 	pad := float32(4)
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	back := cx - (r.W/2 - pad)
@@ -175,115 +167,125 @@ func tabColorLabel(key string) string {
 // 放弃 min-content 地板，tab 多时收缩出省略号而不是把 ＋ 挤出条外。
 // × 是行内独立按钮，吃掉该点击不触发 tab 选择。tab 也是拖拽源与放置目标，
 // 右键菜单提供重命名与颜色；重命名时标题位置换成输入框。
-func tabView(c *ui.Context, a *application, tabs ui.TabsParts, i int, barH float32) {
-	tk := appTokens(c)
+func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
+	c := ui.Current()
+	tk := appTokens()
 	ws := a.tabs[i]
-	tab := tabs.Tab(i).Height(barH - 6).Radius(tk.RowRadius).
-		PaddingX(8).Gap(4).AlignItems(ui.Center).ClipX()
-	// 失焦提交延迟一拍（tabRenameBlurDelay）：按下别的控件时，释放事件
-	// 要等下一次事件循环；立即收窄 tab 会让释放点落到移走的 tab 外，
-	// 首次点击被吞（实测）。焦点回来则取消挂起的提交。
-	if ws.tabMeta.blurPending {
-		switch {
-		case tab.FocusWithin():
-			ws.tabMeta.blurPending = false
-		case !c.Now().Before(ws.tabMeta.blurAt):
-			ws.finishTabRename(true)
-		}
-	}
-	name := ws.tabTitle()
-	editing := ws.tabMeta.renaming
-	tab.Label("标签页 " + name)
-	tab.Tooltip(ws.tabTooltip())
-	if i != a.active {
-		// 非激活：subtle 底把相邻 tab 视觉分开，hover 加深给可选反馈
-		bg := tk.Text.Alpha(0.05)
-		if tab.Hovered() {
-			bg = tk.Text.Alpha(0.1)
-		}
-		tab.Background(bg)
-	} else {
-		tab.Background(tk.Background)
-	}
+	tab := tabs.Tab().Label("标签页 "+ws.tabTitle()).Tooltip(ws.tabTooltip).
+		Style(s.Height(barH-6), s.Radius(tk.RowRadius), s.Padding(0, 8), s.Gap(4),
+			s.Align(s.Center), s.Overflow(s.ClipX),
+			// 激活观感直接绑 activeSig：切 tab 只更新这一行属性，
+			// 不再依赖整条 tab 条重建。
+			s.Dynamic(func() s.Attr {
+				if a.activeSig.Get() == i {
+					return s.Background(tk.Background)
+				}
+				return s.Background(tk.Text.Alpha(0.05))
+			}),
+			s.Hover(s.Background(tk.Text.Alpha(0.1))))
 	// 重命名中不挂拖拽源：输入框内的按压属于文本编辑，不能被拖拽手势吃掉
-	if !editing {
+	if !ws.tabMeta.renaming {
 		tab.Drag(i)
 	}
-	dragSrc, dragOver := ui.DragOver[int](tab)
-	color, hasColor := tk.tabColor(ws.effectiveTabColor())
-	// 底部色条与拖拽插入线都画在内容之上：色条不占文字宽度，插入线
-	// 指示松手后源 tab 会落在目标的哪一侧（向右拖画右缘，向左拖画左缘）。
-	if hasColor || (dragOver && dragSrc != i) {
-		tab.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			if hasColor && r.W > 20 {
-				h := float32(2)
-				p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + r.H - h - 1, W: r.W - 12, H: h}, color, h/2)
+	dragSrc := ui.NewSignal(-1)
+	dragOver := ui.NewSignal(false)
+	tab.OnDragOver(func(from int, in bool) {
+		if in {
+			dragSrc.Set(from)
+			dragOver.Set(true)
+		} else {
+			dragOver.Set(false)
+		}
+		tab.Repaint()
+	})
+	tab.OnDrop(func(from int, _ ui.Point) {
+		if from >= 0 && from < len(a.tabs) && from != i {
+			a.moveTab(a.tabs[from], a.tabs[i])
+			a.bump()
+		}
+	})
+	tab.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Clicks == 2 && !ws.tabMeta.renaming {
+			a.activeSig.Set(i)
+			ws.startTabRename(tab.Bounds().W)
+		}
+	})
+	tab.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if color, hasColor := tk.tabColor(ws.effectiveTabColor()); hasColor && r.W > 20 {
+			h := float32(2)
+			p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + r.H - h - 1, W: r.W - 12, H: h}, color, h/2)
+		}
+		if dragOver.Peek() && dragSrc.Peek() != i {
+			x := r.X
+			if dragSrc.Peek() < i {
+				x = r.X + r.W - 2
 			}
-			if dragOver && dragSrc != i {
-				x := r.X
-				if dragSrc < i {
-					x = r.X + r.W - 2
-				}
-				p.Fill(ui.Rect{X: x, Y: r.Y + 3, W: 2, H: r.H - 6}, tk.Accent, 1)
-			}
-		})
-	}
+			p.Fill(ui.Rect{X: x, Y: r.Y + 3, W: 2, H: r.H - 6}, tk.Accent, 1)
+		}
+	})
 	// 内容必须在 Children 闭包内创建：节点在创建时挂到当前父容器，
 	// 闭包外建的元素不会进 tab（挂载契约，见 docs 坑记录）
 	tab.Children(func() {
-		if editing {
-			inp := ui.TextInputBase(c.Key(ws), &ws.tabMeta.draft).
-				Width(ws.renameInputWidth()).Height(barH-12).Padding(0, 4).Radius(3).
-				FontSize(tk.FontSM).Background(tk.Background).Border(1, tk.Border).Shrink(0)
+		if ws.tabMeta.renaming {
+			draft := ui.NewSignal(ws.tabMeta.draft)
+			inp := ui.TextInputBase(draft)
+			inp.OnChange(func() { ws.tabMeta.draft = draft.Peek() })
+			inp.OnSubmit(func() {
+				ws.tabMeta.draft = draft.Peek()
+				ws.finishTabRename(true)
+			})
+			inp.OnShortcut(0, ui.KeyEscape, func() {
+				ws.finishTabRename(false)
+			})
+			inp.OnFocus(func(focused bool) {
+				if focused {
+					ws.tabMeta.blurPending = false
+				}
+			})
+			inp.OnFocusLeave(func() {
+				if !ws.tabMeta.renaming {
+					return
+				}
+				ws.tabMeta.blurPending = true
+				c.After(tabRenameBlurDelay, func() {
+					if ws.tabMeta.blurPending && ws.tabMeta.renaming {
+						ws.finishTabRename(true)
+					}
+				})
+			})
 			if ws.tabMeta.renameFocus {
 				ws.tabMeta.renameFocus = false
 				inp.Focus()
 				inp.SetTextSelection(0, utf8.RuneCountInString(ws.tabMeta.draft))
 			}
-			switch {
-			case inp.Submitted():
-				ws.finishTabRename(true)
-			case inp.Shortcut(0, ui.KeyEscape):
-				ws.finishTabRename(false)
-			case inp.FocusLeft():
-				ws.tabMeta.blurPending = true
-				ws.tabMeta.blurAt = c.Now().Add(tabRenameBlurDelay)
-				c.After(tabRenameBlurDelay)
-			}
+			inp.Style(s.Width(ws.renameInputWidth()), s.Height(barH-12), s.Padding(0, 4), s.Radius(3),
+				s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1),
+				s.BorderColor(tk.Border), s.NoShrink(true)).Key(ws)
 		} else {
-			label := ui.Text(c, name).FontSize(tk.FontSM).SingleLine().ClipX()
-			if i == a.active {
-				label.FontWeight(600)
-			} else {
-				label.TextColor(tk.Muted)
-			}
+			ui.Text(ws.tabTitle()).Style(s.FontSize(tk.FontSM), s.SingleLine(true), s.Overflow(s.ClipX),
+				s.Dynamic(func() s.Attr {
+					if a.activeSig.Get() == i {
+						return s.FontWeight(600)
+					}
+					return s.TextColor(tk.Muted)
+				}))
 		}
 		// 未读错误标记：错误弹窗只在该 tab 激活时弹，后台 tab 的错误靠
 		// 这个红点提示存在；用户看过弹窗后红点消失
 		if ws.err != nil && !ws.errSeen {
-			ui.Box(c).Size(6, 6).Radius(3).Background(tk.Danger).Shrink(0)
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tk.Danger), s.NoShrink(true))
 		}
-		x := ui.ButtonBase(c).Label("关闭标签页 "+name).Size(14, 14).Radius(3)
-		x.Children(func() {
-			ui.Text(c, "×").FontSize(tk.FontSM).TextColor(tk.Muted)
-		})
-		if x.Clicked() {
-			a.queueCloseTab(i)
-		}
+		ui.ButtonBase().Label("关闭标签页 "+ws.tabTitle()).
+			Style(s.Width(14), s.Height(14), s.Radius(3)).
+			Children(func() {
+				ui.Text("×").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+			}).OnClick(func() { a.closeTab(i) })
 	})
-	if !editing && tab.DoubleClicked() {
-		ws.startTabRename()
-	}
-	if from, ok := ui.Drop[int](tab); ok && from >= 0 && from < len(a.tabs) && from != i {
-		a.queueMoveTab(a.tabs[from], a.tabs[i])
-	}
 	tab.ContextMenu(func(m *ui.Menu) {
-		if m.Item("重命名").Disabled(editing).Chosen() {
-			ws.startTabRename()
-		}
-		if m.Item("复制 tab 名称").Chosen() {
-			c.WriteClipboard(name)
-		}
+		m.Item("重命名").Disabled(ws.tabMeta.renaming).OnClick(func() {
+			ws.startTabRename(tab.Bounds().W)
+		})
+		m.Item("复制 tab 名称").OnClick(func() { c.WriteClipboard(ws.tabTitle()) })
 		m.Submenu("颜色", func(sub *ui.Menu) {
 			// 自动色跟随路径规则；无颜色是显式覆盖（存 none），不能只用
 			// 空键表达——空键在规则命中时仍会被自动上色。
@@ -291,31 +293,22 @@ func tabView(c *ui.Context, a *application, tabs ui.TabsParts, i int, barH float
 			if label := tabColorLabel(ws.autoTabColor()); label != "" {
 				autoLabel = "自动（" + label + "）"
 			}
-			if sub.Item(autoLabel).Radio(ws.tabMeta.color == "").Chosen() {
-				ws.setTabColor("")
-			}
-			if sub.Item("无颜色").Radio(ws.tabMeta.color == tabColorNone).Chosen() {
-				ws.setTabColor(tabColorNone)
-			}
+			sub.Item(autoLabel).Radio(ws.tabMeta.color == "").OnClick(func() { ws.setTabColor("") })
+			sub.Item("无颜色").Radio(ws.tabMeta.color == tabColorNone).OnClick(func() { ws.setTabColor(tabColorNone) })
 			sub.Separator()
 			for _, opt := range tabColorPresets {
-				if sub.Item(opt.label).Radio(ws.tabMeta.color == opt.key).Chosen() {
-					ws.setTabColor(opt.key)
-				}
+				opt := opt
+				sub.Item(opt.label).Radio(ws.tabMeta.color == opt.key).OnClick(func() { ws.setTabColor(opt.key) })
 			}
 		})
 		m.Separator()
-		if m.Item("自动配色规则…").Chosen() && ws.app != nil {
-			ws.app.openTabGroupsDialog(ws.root)
-		}
+		m.Item("自动配色规则…").OnClick(func() {
+			if ws.app != nil {
+				ws.app.openTabGroupsDialog(ws.root)
+				ws.app.bump()
+			}
+		})
 	})
-	// 只记非编辑态的宽度：编辑框按它定宽，避免输入框出现/消失时整条
-	// tab 变宽变窄，后面的 tab 在点击过程中移出指针落点。
-	if !editing {
-		if w := tab.Bounds().W; w > 0 {
-			ws.tabMeta.width = w
-		}
-	}
 }
 
 // renameInputWidth 让编辑框与原 tab 内容近似同宽：扣掉左右 padding、与
@@ -333,18 +326,25 @@ func (ws *workspace) renameInputWidth() float32 {
 	return min(max(w, 40), 320)
 }
 
-// startTabRename 进入内联编辑：草稿从当前展示名开始，下一帧输入框聚焦并
-// 全选，用户直接输入即可替换。
-func (ws *workspace) startTabRename() {
+// startTabRename 进入内联编辑：草稿从当前展示名开始，重建后的输入框
+// 聚焦并全选，用户直接输入即可替换。width 是点击时的 tab 宽度，编辑框
+// 按它定宽，避免输入框出现时后面的 tab 横向跳动、点击落空。
+func (ws *workspace) startTabRename(width float32) {
+	if width > 0 {
+		ws.tabMeta.width = width
+	}
 	ws.tabMeta.draft = ws.tabTitle()
 	ws.tabMeta.renaming = true
 	ws.tabMeta.renameFocus = true
 	ws.tabMeta.blurPending = false
-	ws.tabMeta.blurAt = time.Time{}
+	if ws.app != nil {
+		ws.app.bump()
+	}
 }
 
 // finishTabRename 结束编辑：commit 时 trim 后落地（空串=回自动名，与自动
-// 名相同也清空覆盖，避免会话里存冗余名字）；取消只退出编辑。
+// 名相同也清空覆盖，避免会话里存冗余名字）；取消只退出编辑。退出编辑
+// 本身要重建 tab 条，提交与取消都在这里 bump 一次。
 func (ws *workspace) finishTabRename(commit bool) {
 	if !ws.tabMeta.renaming {
 		return
@@ -352,20 +352,21 @@ func (ws *workspace) finishTabRename(commit bool) {
 	ws.tabMeta.renaming = false
 	ws.tabMeta.renameFocus = false
 	ws.tabMeta.blurPending = false
-	ws.tabMeta.blurAt = time.Time{}
-	if !commit {
-		return
-	}
-	name := strings.TrimSpace(ws.tabMeta.draft)
-	if ws.mode == "work" && name == filepath.Base(ws.root) {
-		name = ""
-	}
-	ws.tabMeta.name = name
-	if ws.app != nil {
-		if ws == ws.app.activeTab() {
-			ws.app.syncTitle()
+	if commit {
+		name := strings.TrimSpace(ws.tabMeta.draft)
+		if ws.mode == "work" && name == filepath.Base(ws.root) {
+			name = ""
 		}
-		ws.app.saveSession()
+		ws.tabMeta.name = name
+		if ws.app != nil {
+			if ws == ws.app.activeTab() {
+				ws.app.syncTitle()
+			}
+			ws.app.saveSession()
+		}
+	}
+	if ws.app != nil {
+		ws.app.bump()
 	}
 }
 
@@ -379,5 +380,6 @@ func (ws *workspace) setTabColor(key string) {
 	ws.tabMeta.color = key
 	if ws.app != nil {
 		ws.app.saveSession()
+		ws.app.bump()
 	}
 }

@@ -111,6 +111,11 @@ func (ws *workspace) applyScanState(dir string, found []git.Repo, changes []git.
 	}
 	if changed {
 		ws.applyChangedModel()
+	} else {
+		// 扫描结束但模型没变：「刷新中…」仍要退回计数，项目与 diff 头行
+		// 都靠各自面板 rev 重算。
+		bumpSig(&ws.tree.rev)
+		bumpSig(&ws.projects.rev)
 	}
 }
 
@@ -121,6 +126,9 @@ func (ws *workspace) applyChangedModel() {
 	ws.rebuildDerived()
 	ws.reconcileOpenDiff()
 	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.tree.rev)
+	bumpSig(&ws.dirs.rev)
+	bumpSig(&ws.projects.rev)
 }
 
 // rebuildDerived 重建派生数据：模型索引（changeByAbs）与各视图的派生
@@ -131,6 +139,8 @@ func (ws *workspace) rebuildDerived() {
 	ws.changeByAbs = buildChangeByAbs(ws.changes)
 	ws.tree.rebuild(ws.root, ws.repos, ws.changes)
 	ws.projects.rebuild(ws)
+	bumpSig(&ws.tree.rev)
+	bumpSig(&ws.projects.rev)
 }
 
 // buildChangeByAbs 建文件改动索引（abs = RepoPath/Path → 改动）。同文件
@@ -267,6 +277,8 @@ func (ws *workspace) switchActiveRepo(path string) {
 	ws.activeRepo = path
 	// 历史页切项目：把对应卡片滚入可视区
 	ws.projects.reveal = ws.mainTab == 1
+	// 卡片高亮跟随 activeRepo；项目区按信号刷新，不重建整个工作区
+	bumpSig(&ws.projects.rev)
 	// 换仓库即作废旧仓库的全部在途加载与选中（世代前移）
 	ws.invalidateCommits()
 	if ws.mainTab == 1 {

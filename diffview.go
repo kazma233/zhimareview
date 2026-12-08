@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -132,6 +133,7 @@ func isBinary(content string) bool {
 // 的打开与加载、toggleStageFile 的分区翻转、flip/adopt 的会话对齐、
 // closeDiff/reloadDiff、渲染帧里的布局与展开开关。
 type diffPane struct {
+	rev  *ui.Signal[int]
 	open *git.Change // 当前打开的 diff（nil=未打开）
 	// seq 是打开会话世代：openDiffAs 递增并捕获，applyDiffState 校验
 	// 相等才落地。替代旧的结构体值相等判定——不依赖 git.Change 可比较
@@ -149,11 +151,13 @@ type diffPane struct {
 	// zoomHandle 绑定新版图片列（一个 Handle 只能绑一个控件，旧版列靠
 	// 点击聚焦），打开请求借此把键盘焦点送进内容区；focusPending 标记
 	// 这次打开还没落过焦点（watch 同内容重读不重复抢）
-	zoomHandle   ui.Handle
+	zoomHandle   ui.Element
+	edEl         ui.Element
 	focusPending bool
-	// expand 是当前打开 diff 的展开态：打开时取全局偏好（diffPrefs().Expand），
-	// 头部「展开未修改」开关翻转后写回全局偏好并落盘
-	expand bool
+	// expand 是当前打开 diff 的展开态；expandSig 让头部按钮单独更新，
+	// 不重建编辑器（ExpandAll/CollapseAll 直接作用在已建缓冲上）。
+	expand    bool
+	expandSig *ui.Signal[bool]
 	// fromDir 标记是否目录列表入口打开：「查看 diff」开关翻转时只切换
 	// 目录入口的内容，diff 列表打开的 diff 不受该开关管辖
 	fromDir bool
@@ -163,7 +167,7 @@ type diffPane struct {
 	// ed 是官方 diff 视图的跨帧状态（缓冲、布局、展开的上下文与滚动位置），
 	// 查找条与还原按钮也由它承载；布局偏好是全局配置（diffPrefs().Layout），
 	// 渲染帧经 diffLayout 换算后写入 ed.Layout
-	ed editor.DiffState
+	ed *editor.DiffState
 }
 
 // target 返回当前打开 diff 的文件绝对路径；未打开返回空串（调用方必须
@@ -227,14 +231,18 @@ func (ws *workspace) openDiffAs(v git.Change, line int) {
 	seq := ws.diffv.seq
 	// 展开未修改是全局偏好：打开只读配置，不写盘
 	ws.diffv.expand = ws.diffPrefs().Expand
+	ws.diffv.expandSig.Set(ws.diffv.expand)
 	ws.diffv.loading = true
 	ws.diffv.sides = nil
 	ws.diffv.jumpLine = line
 	// 焦点随打开请求进内容区：落地后由 applyDiffState 消费（图片给图片
 	// 列，文本给官方 diff 编辑器）
 	ws.diffv.focusPending = true
+	ws.diffv.zoomHandle = ui.Element{}
+	ws.diffv.edEl = ui.Element{}
+	bumpSig(&ws.diffv.rev)
 
-	loadAsync(ws, func() *diffSides { return loadSides(v) },
+	loadAsyncView(ws, func() *diffSides { return loadSides(v) },
 		func(sides *diffSides) { ws.applyDiffState(seq, v, sides) })
 }
 
@@ -252,6 +260,10 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	if sidesContentEqual(ws.diffv.sides, sides) {
 		return
 	}
+	// 每次内容变化换一个新的 DiffState：editor 的旧实例 cleanup 会把 c
+	// 置空，若与下一次 mount 复用同一个状态，旧 cleanup 可能晚于新 mount
+	// 执行，把仍挂载的编辑器 c 清空，下一次点击就空指针。
+	ws.diffv.ed = &editor.DiffState{HunkActions: v.Section != "staged"}
 	ws.diffv.sides = sides
 	ws.diffv.loading = false
 	ws.diffv.bitmapOld = nil
@@ -283,15 +295,15 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 		}
 		// 只有真的渲染出图片才有可聚焦的内容：两侧都解码失败时请求作废，
 		// 免得遗留的 pending 在之后别的会话上突然生效
-		if takeFocus && (ws.diffv.bitmapOld != nil || ws.diffv.bitmapNew != nil) {
-			ws.diffv.zoomHandle.Focus()
+		if takeFocus {
+			ws.diffv.focusPending = true
 		}
 		return
 	}
 	// 文本 diff：官方 API 把键盘给活动侧编辑器（下次构建生效），方向键
 	// 滚动、Cmd+F 查找打开即用
 	if takeFocus {
-		ws.diffv.ed.Focus()
+		ws.diffv.focusPending = true
 	}
 	// 官方 diff 视图：统一/分栏、折叠上下文、内置查找；staged 只读无还原。
 	// ExpandUnchanged 取打开时的全局偏好（diffPane.expand）
@@ -306,6 +318,7 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	// 折叠分隔条走应用版渲染：官方默认的「N unmodified lines」按钮一次
 	// 点击全展开整段折叠行，这里改为分步展开（见 renderSeparator）
 	ws.diffv.ed.RenderSeparator = ws.renderSeparator
+	ws.bumpMain()
 }
 
 // diffLayout 把分段选择换算成官方布局：0=统一，1=分栏。
@@ -316,6 +329,52 @@ func diffLayout(seg int) editor.DiffLayout {
 	return editor.DiffUnified
 }
 
+// diffStateForLayout 复制一份只换布局的 DiffState。1.0 的 editor 在卸载时
+// 会清空自己持有的 Context，而布局切换必须重挂 DiffView；重挂是先建新元素、
+// 后清理旧元素，复用同一个 DiffState 时旧清理会把新挂载的编辑器 c 置空，
+// 新侧因此空白。内容变化时 applyDiffState 已按同一规则换新状态。
+// 只复制导出字段：运行时字段（Context、owner、信号等）必须归零；整体
+// 浅拷贝会让新旧两次挂载共享运行时状态，不能改成 `st := *old`。
+func diffStateForLayout(old *editor.DiffState, layout editor.DiffLayout) *editor.DiffState {
+	return &editor.DiffState{
+		Old:                 old.Old,
+		New:                 old.New,
+		Layout:              layout,
+		SplitPercent:        old.SplitPercent,
+		Editable:            old.Editable,
+		Inline:              old.Inline,
+		Indicators:          old.Indicators,
+		ContextLines:        old.ContextLines,
+		ExpansionLines:      old.ExpansionLines,
+		ExpandUnchanged:     old.ExpandUnchanged,
+		NoBackground:        old.NoBackground,
+		NoLineNumbers:       old.NoLineNumbers,
+		Wrap:                old.Wrap,
+		FitContent:          old.FitContent,
+		ScrollPastEnd:       old.ScrollPastEnd,
+		KeepScrollbars:      old.KeepScrollbars,
+		NoScrollbars:        old.NoScrollbars,
+		Font:                old.Font,
+		LineHeight:          old.LineHeight,
+		TabSize:             old.TabSize,
+		Theme:               old.Theme,
+		Bindings:            old.Bindings,
+		MultiCursorModifier: old.MultiCursorModifier,
+		HunkActions:         old.HunkActions,
+		LineSelection:       old.LineSelection,
+		OnLineSelection:     old.OnLineSelection,
+		OnGutterButton:      old.OnGutterButton,
+		Annotations:         old.Annotations,
+		RenderAnnotation:    old.RenderAnnotation,
+		OnView:              old.OnView,
+		RenderSeparator:     old.RenderSeparator,
+		RenderHunkActions:   old.RenderHunkActions,
+		RenderGutterButton:  old.RenderGutterButton,
+		RenderFindBar:       old.RenderFindBar,
+		RenderGoToLine:      old.RenderGoToLine,
+	}
+}
+
 // renderSeparator 官方分隔条的分步展开版：官方 DefaultSeparator 的「N
 // unmodified lines」按钮点击是 ExpandAll（整段折叠行一次全展开），这里改
 // 为每次点击至多展开 ExpansionLines（默认 100）行，连续点击逐段推进；
@@ -323,19 +382,19 @@ func diffLayout(seg int) editor.DiffLayout {
 // 开关也不受影响。外观与结构沿用官方样式。hunk 头分支只在 SetPatch 构建
 // diff 时出现，主 diff 视图用两侧缓冲构建不会触发；SetPatch 的历史视图
 // 未挂本渲染器，仍走官方默认。
-func (ws *workspace) renderSeparator(c *ui.Context, sep ui.Element, s *editor.DiffSeparator) {
-	t := c.Theme()
+func (ws *workspace) renderSeparator(sep ui.Element, s *editor.DiffSeparator) {
+	c := ui.Current()
+	t := ui.Untrack(c.Theme)
 	ct := s.Theme()
 	const pad = 4
-	sep.Padding(pad)
+	sep.Style(style.Padding(pad))
 	sep.Children(func() {
 		// 官方底色是内部 Lab 混色（背景 94% + 文本 6%），这里用文本色
 		// 6% 透明度叠出同等观感
-		bar := ui.Row(c).Grow(1).AlignSelf(ui.Stretch).AlignItems(ui.Center).Gap(t.Space(0.5)).Padding(0, t.Space(1.5)).
-			Radius(6).Background(ct.Text.Alpha(0.06))
+		bar := ui.Row().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Gap(t.Space(0.5)), style.Padding(0, t.Space(1.5)), style.Radius(6), style.Background(ct.Text.Alpha(0.06)))
 		bar.Children(func() {
 			if s.Lines == 0 {
-				ui.Text(c, s.Header).Font(s.Font().Family).FontSize(s.Font().Size - 1).TextColor(t.TextMuted).SingleLine().Shrink(1)
+				ui.Text(s.Header).Style(style.Font(s.Font().Family), style.FontSize(s.Font().Size-1), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 				return
 			}
 			expand := func(fn func()) {
@@ -345,10 +404,7 @@ func (ws *workspace) renderSeparator(c *ui.Context, sep ui.Element, s *editor.Di
 				fn()
 			}
 			chevron := func(dir int, label string, fn func()) {
-				b := ui.ButtonBase(c).Key(label).Size(20, 20).Radius(4).Label(label).Tooltip(label).Cursor(ui.CursorPointer)
-				if b.Hovered() {
-					b.Background(ct.Text.Alpha(0.08))
-				}
+				b := ui.ButtonBase().Label(label).Style(style.Width(20), style.Height(20), style.Radius(4), style.Cursor(style.CursorPointer), style.Hover(style.Background(ct.Text.Alpha(0.08)))).Key(label).Tooltip(label)
 				b.Draw(func(p *ui.Painter, r ui.Rect) {
 					cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(3.5)
 					var path ui.Path
@@ -361,11 +417,11 @@ func (ws *workspace) renderSeparator(c *ui.Context, sep ui.Element, s *editor.Di
 						path.MoveTo(cx-d, cy-2).LineTo(cx, cy-2-d).LineTo(cx+d, cy-2)
 						path.MoveTo(cx-d, cy+2).LineTo(cx, cy+2+d).LineTo(cx+d, cy+2)
 					}
-					p.StrokePath(&path, 1.5, t.TextMuted)
+					p.StrokePath(&path, 1.5, style.Palette.TextMuted)
 				})
-				if b.Clicked() {
+				b.OnClick(func() {
 					expand(fn)
-				}
+				})
 			}
 			switch {
 			case s.First:
@@ -379,9 +435,11 @@ func (ws *workspace) renderSeparator(c *ui.Context, sep ui.Element, s *editor.Di
 				chevron(-1, "Expand up", s.ExpandUp)
 			}
 			label := fmt.Sprintf("%d unmodified lines", s.Lines)
-			b := ui.ButtonBase(c).Key("expand-all").Padding(t.Space(0.5), t.Space(1)).Radius(4).Label("Expand " + label).Cursor(ui.CursorPointer)
-			b.Children(func() { ui.Text(c, label).FontSize(max(t.FontSize-1, 11)).TextColor(t.TextMuted) })
-			if b.Clicked() {
+			b := ui.ButtonBase().Key("expand-all").Style(style.Padding(t.Space(0.5), t.Space(1)), style.Radius(4), style.Cursor(style.CursorPointer)).Label("Expand " + label)
+			b.Children(func() {
+				ui.Text(label).Style(style.FontSize(max(t.FontSize-1, 11)), style.TextColor(style.Palette.TextMuted))
+			})
+			b.OnClick(func() {
 				// 标签按钮的分步方向沿各段可用的展开方向：首段之上只有
 				// 向上（朝第一处改动），其余段向下（与首个尖角一致）
 				step := s.ExpandDown
@@ -389,7 +447,7 @@ func (ws *workspace) renderSeparator(c *ui.Context, sep ui.Element, s *editor.Di
 					step = s.ExpandUp
 				}
 				expand(step)
-			}
+			})
 		})
 	})
 }
@@ -398,16 +456,12 @@ func (ws *workspace) renderSeparator(c *ui.Context, sep ui.Element, s *editor.Di
 // （点击全展开），展开态上下尖角相向（点击收起全部），方向即语义，无
 // 文字文案；悬停提示只保可发现性，不占版面。初始态由打开入口给定
 // （openDiffAs），reloadDiff 按此态恢复展开。
-func (ws *workspace) expandToggle(c *ui.Context) {
-	t := c.Theme()
+func (ws *workspace) expandToggle() {
 	tip := "展开未修改"
 	if ws.diffv.expand {
 		tip = "收起未修改"
 	}
-	b := ui.ButtonBase(c).Key("expand-unchanged").Size(24, 24).Radius(4).Label(tip).Tooltip(tip).Cursor(ui.CursorPointer)
-	if b.Hovered() {
-		b.Background(t.Text.Alpha(0.08))
-	}
+	b := ui.ButtonBase().Label(tip).Style(style.Width(24), style.Height(24), style.Radius(4), style.Cursor(style.CursorPointer), style.Hover(style.Background(style.Palette.Text.Alpha(0.08)))).Key("expand-unchanged").Tooltip(tip)
 	// 尖角画法沿用官方分隔条的 ExpandAll 图标（跨度 d=3.5、描边 1.5）：
 	// 收起态尖点朝内停在与展开态开口相同的位置（cy∓2），开口端外移到
 	// cy∓(d+2)，整体高度与展开态一致且不交叉
@@ -421,9 +475,9 @@ func (ws *workspace) expandToggle(c *ui.Context) {
 			path.MoveTo(cx-d, cy-2).LineTo(cx, cy-2-d).LineTo(cx+d, cy-2)
 			path.MoveTo(cx-d, cy+2).LineTo(cx, cy+2+d).LineTo(cx+d, cy+2)
 		}
-		p.StrokePath(&path, 1.5, t.TextMuted)
+		p.StrokePath(&path, 1.5, style.Palette.TextMuted)
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		ws.diffv.expand = !ws.diffv.expand
 		// 展开未修改是全局偏好：显式切换即写内存并落盘
 		ws.diffPrefs().Expand = ws.diffv.expand
@@ -433,7 +487,8 @@ func (ws *workspace) expandToggle(c *ui.Context) {
 		} else {
 			ws.diffv.ed.CollapseAll()
 		}
-	}
+		ws.diffv.expandSig.Set(ws.diffv.expand)
+	})
 }
 
 // closeDiff 返回主区。
@@ -441,6 +496,7 @@ func (ws *workspace) closeDiff() {
 	ws.diffv.open = nil
 	ws.diffv.sides = nil
 	ws.diffv.jumpLine = 0
+	ws.bumpMain()
 }
 
 // reconcileOpenDiff 让打开中的 diff 跟随改动模型，写点在模型变更后的
@@ -487,7 +543,7 @@ func (ws *workspace) reloadDiff() {
 	v := *ws.diffv.open
 	ws.diffv.seq++
 	seq := ws.diffv.seq
-	loadAsync(ws, func() *diffSides { return loadSides(v) },
+	loadAsyncView(ws, func() *diffSides { return loadSides(v) },
 		func(sides *diffSides) { ws.applyDiffState(seq, v, sides) })
 }
 
@@ -539,18 +595,20 @@ func (ws *workspace) revertDiffHunk(h editor.DiffHunk) {
 // 样式对齐官方 DefaultHunkActions：动作条是绝对定位的 Row，没有高度上限，
 // 主题 Button 的默认内边距会把它撑高盖住代码行——ButtonBase 紧凑条才贴得进
 // 代码右侧的悬浮条；字号跟编辑器字体（max(11, FontSize-2)），不取应用令牌。
-func (ws *workspace) renderHunkActions(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
-	t := c.Theme()
-	bar.Row().Gap(t.Space(1))
+func (ws *workspace) renderHunkActions(bar ui.Element, a *editor.DiffHunkActions) {
+	c := ui.Current()
+	t := ui.Untrack(c.Theme)
+	bar.Style(style.Direction(style.Horizontal), style.Gap(t.Space(1)))
 	bar.Children(func() {
-		btn := ui.ButtonBase(c).Padding(0, t.Space(2)).Radius(t.Radius-2).
-			Background(t.Surface).Border(1, t.Border).Label("还原此块")
+		btn := ui.ButtonBase().Style(style.Padding(0, t.Space(2)), style.Radius(t.Radius-2), style.Background(style.Palette.
+			Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
+			Border)).Label("还原此块")
 		btn.Children(func() {
-			ui.Text(c, "还原此块").FontSize(max(11, t.FontSize-2))
+			ui.Text("还原此块").Style(style.FontSize(max(11, t.FontSize-2)))
 		})
-		if btn.Clicked() {
+		btn.OnClick(func() {
 			ws.revertDiffHunk(a.Hunk)
-		}
+		})
 	})
 }
 
@@ -601,7 +659,9 @@ func (ws *workspace) revertFile(v git.Change) {
 		// 回滚删除后只读查看没有可重读的目标；watch 重读会落成读取失败
 		// 弹窗，这里直接收掉会话
 		if ws.dirs.file != nil && ws.dirs.file.abs == abs && !fileExists(abs) {
+			// 删除打开中的文件：卸载编辑器前先重建路由（bumpMain 会先 blur）
 			ws.dirs.file = nil
+			ws.bumpMain()
 		}
 		ws.rescan(ws.root)
 	})
@@ -659,65 +719,65 @@ func (ws *workspace) stageDir(abs string) {
 }
 
 // diffView 是打开中的 diff：头部（左侧路径+状态两行，按钮组靠右）与内容。
-func (ws *workspace) diffView(c *ui.Context) {
-	tk := appTokens(c)
+func (ws *workspace) diffView() {
+	tk := appTokens()
 	v := ws.diffv.open
-	ui.Column(c).Fill().Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		// 头部左两行右按钮：第一行路径、第二行状态（纯文本小字，元信息不与
 		// 按钮抢视觉）；按钮组占满行高、垂直居中。路径 Grow 占剩余宽度且
 		// ClipX 放弃 min-content 地板：宽度不够时路径中间截断让位，按钮组
 		// 不收缩
-		ui.Row(c).FillWidth().Height(48).PaddingX(8).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(48), style.Padding(0, 8, 0, 8), style.Gap(8), style.Align(style.Center)).Children(func() {
 			isMD := isMarkdownPath(v.Path)
-			ui.Column(c).Grow(1).FillWidth().Gap(2).Children(func() {
-				ui.Text(c, v.Path).Font(monoFont()).FontSize(tk.FontMD).SingleLine().TruncateMiddle().ClipX()
-				ui.Text(c, sectionLabel(v.Section)).FontSize(tk.FontSM).TextColor(tk.Muted)
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Gap(2)).Children(func() {
+				ui.Text(v.Path).Style(style.Font(monoFont()), style.FontSize(tk.FontMD), style.SingleLine(true), style.Overflow(style.ClipX)).TruncateMiddle()
+				ui.Text(sectionLabel(v.Section)).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
 			})
 			// 内容模式组：「查看 diff」开关只在目录入口的 diff 头部显示
 			// （diff 列表打开的 diff 与该开关无关）；预览是 md 的渲染模式切换
 			if ws.diffv.fromDir {
-				ws.dirShowDiffCheckbox(c)
+				ws.dirShowDiffCheckbox()
 			}
 			if isMD && ws.diffv.sides != nil && !ws.diffv.sides.binary {
 				// 渲染模式切换用开关（Segmented），不用会改文案的按钮
-				ws.mdPreviewSwitch(c, "预览", "差异")
+				ws.mdPreviewSwitch("预览", "差异")
 			}
 			if ws.diffv.fromDir || isMD {
-				ui.Divider(c)
+				ui.Divider()
 			}
 			// 浏览工具组：布局形态（统一/分栏，全局偏好）→ 内容范围
 			//（展开未修改，全局偏好）。图片 diff 不参与布局与展开，两侧
 			// 控件都不渲染；查找没有按钮：编辑器 keymap 自带 Cmd/Ctrl+F
 			//（keymap.go），焦点在 diff 内容区即生效
 			if ws.diffv.sides == nil || !ws.diffv.sides.binary {
-				ws.diffLayoutSwitch(c)
+				ws.diffLayoutSwitch()
 			}
 			// 展开未修改的图标开关（仅文本 diff 有意义）：收起态上下尖角
 			// 外扩=点击全展开，展开态尖角相向=点击收起；打开时的初始态
 			// 取全局偏好，切换即写回并落盘
 			if ws.diffv.sides != nil && !ws.diffv.sides.binary {
-				ws.expandToggle(c)
+				ui.DynamicOn(ws.diffv.expandSig.Get, func(bool) { ws.expandToggle() })
 			}
 		})
 
-		ui.Divider(c)
+		ui.Divider()
 
 		switch {
 		case ws.diffv.loading:
-			emptyState(c, "加载中…", "")
+			emptyState("加载中…", "")
 		case ws.diffv.sides != nil && ws.diffv.sides.binary:
 			// 二进制：图片旧/新两侧并排对比（新增/删除单侧占满），非图片维持空态
-			ws.binaryDiffView(c, tk)
+			ws.binaryDiffView(tk)
 		case ws.mdPreview && ws.diffv.sides != nil:
 			// Markdown 预览：渲染工作区（新侧）内容
-			markdownPreview(c, ws.diffv.sides.newValue, &ws.mdOpts)
+			markdownPreview(ws.diffv.sides.newValue, &ws.mdOpts)
 		case ws.diffv.sides != nil && ws.diffv.sides.oldValue == ws.diffv.sides.newValue:
-			emptyState(c, "两侧内容一致", "")
+			emptyState("两侧内容一致", "")
 		case ws.diffv.sides != nil:
 			// 布局在渲染帧统一落值：切换偏好即帧内生效，也免去在切换
 			// 控件处逐视图回写
 			ws.diffv.ed.Layout = diffLayout(ws.diffPrefs().Layout)
-			editor.DiffView(c, &ws.diffv.ed).Fill()
+			editor.DiffView(ws.diffv.ed).Style(style.Width(style.Fill), style.Grow(1)).Ref(&ws.diffv.edEl)
 			// 搜索结果定位排在 diff 构建之后：分栏的共享滚动由构建过程
 			// 装配，先滚会落在空的共享滚动上被钳回 0。等布局量过一帧
 			// （视口高度）再滚，首帧的行高还没量好
@@ -726,53 +786,73 @@ func (ws *workspace) diffView(c *ui.Context) {
 			}
 		}
 	})
+	ws.consumeDiffFocus()
+}
+
+// consumeDiffFocus 在视图建好后把焦点送进内容区：图片给缩放控件，文本给
+// 活动侧编辑器。打开请求可能早于视图构建，因此延后到这里消费。
+func (ws *workspace) consumeDiffFocus() {
+	if !ws.diffv.focusPending {
+		return
+	}
+	if ws.diffv.sides != nil && ws.diffv.sides.binary {
+		if !ws.diffv.zoomHandle.Valid() {
+			return
+		}
+		ws.diffv.zoomHandle.Focus()
+	} else if ws.diffv.ed.New != nil && ws.diffv.edEl.Valid() {
+		ws.diffv.ed.Focus()
+	} else {
+		return
+	}
+	ws.diffv.focusPending = false
 }
 
 // binaryDiffView 是二进制 diff 的内容区：图片扩展名时旧/新两侧并排对比
 // （新增/删除单侧时占满全宽），非图片二进制或两侧字节都读不到时维持文字
 // 空态。每列是标签行（版本 + 尺寸·大小）+ Surface 图片区；字节在但解码
 // 失败的一侧渲染占位文案，不挡住另一侧。
-func (ws *workspace) binaryDiffView(c *ui.Context, tk tokens) {
+func (ws *workspace) binaryDiffView(tk tokens) {
 	sides := ws.diffv.sides
 	oldOk := ws.diffv.bitmapOld != nil || len(sides.binOld) > 0
 	newOk := ws.diffv.bitmapNew != nil || len(sides.binNew) > 0
 	if !oldOk && !newOk {
-		ui.Column(c).Fill().Center().Gap(4).Children(func() {
-			ui.Text(c, "二进制文件").FontSize(tk.FontLG).FontWeight(600)
-			ui.Text(c, "无法以文本方式比较，可在侧栏列表右键暂存、取消暂存或还原文件").TextColor(tk.Muted).FontSize(tk.FontSM)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(4)).Children(func() {
+			ui.Text("二进制文件").Style(style.FontSize(tk.FontLG), style.FontWeight(600))
+			ui.Text("无法以文本方式比较，可在侧栏列表右键暂存、取消暂存或还原文件").Style(style.TextColor(tk.Muted), style.FontSize(tk.FontSM))
 		})
 		return
 	}
 	// 列占头部之下剩余高度用 Grow 不用 Fill（坑 14）；Row 交叉轴显式
 	// Stretch：默认对齐会把 pane 列垂直居中，图片区高度塌成标签行高
 	//（headless 探针实抓）
-	ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Stretch).Children(func() {
-		side := func(label string, bmp *ui.Bitmap, data []byte, handle *ui.Handle) {
-			ui.Column(c).FillWidth().Grow(1).Children(func() {
-				ui.Row(c).FillWidth().Height(tk.Space(5)).PaddingX(tk.Space(2)).Gap(tk.Space(2)).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, label).FontSize(tk.FontXS).TextColor(tk.Muted)
+	ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Stretch)).Children(func() {
+		side := func(label string, bmp *ui.Bitmap, data []byte, handle *ui.Element) {
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Height(tk.Space(5)), style.Padding(0, tk.Space(2), 0, tk.Space(2)), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
+					ui.Text(label).Style(style.FontSize(tk.FontXS), style.TextColor(tk.Muted))
 					if bmp != nil {
 						w, h := bmp.Size()
-						ui.Text(c, fmt.Sprintf("%d×%d · %s", w, h, formatBytes(len(data)))).FontSize(tk.FontXS).TextColor(tk.Muted)
+						ui.Textf("%d×%d · %s", w, h, formatBytes(len(data))).Style(style.FontSize(tk.FontXS), style.TextColor(tk.Muted))
 					}
 				})
-				ui.Column(c).FillWidth().Grow(1).Background(tk.Surface).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Background(tk.Surface)).Children(func() {
 					if bmp != nil {
 						// 两列传同一状态指针：滚轮/拖拽作用任一列都联动。
 						// handle 只绑实际渲染出图片的一列（一个 Handle 绑
 						// 两个控件会 panic），由调用方择一传入
-						zoomImageView(c, bmp, &ws.diffv.imgZoom, handle, label+"图片")
+						zoomImageView(bmp, &ws.diffv.imgZoom, handle, label+"图片")
 						return
 					}
-					ui.Row(c).Fill().Center().Children(func() {
-						ui.Text(c, "无法解码该图片").TextColor(tk.Muted).FontSize(tk.FontSM)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Text("无法解码该图片").Style(style.TextColor(tk.Muted), style.FontSize(tk.FontSM))
 					})
 				})
 			})
 		}
 		// 焦点 Handle 绑到真正渲染出图片的列：优先新版；删除图片只剩旧版
 		// 时绑旧版，否则打开请求的聚焦永远悬空
-		var oldHandle, newHandle *ui.Handle
+		var oldHandle, newHandle *ui.Element
 		switch {
 		case ws.diffv.bitmapNew != nil:
 			newHandle = &ws.diffv.zoomHandle
@@ -783,7 +863,7 @@ func (ws *workspace) binaryDiffView(c *ui.Context, tk tokens) {
 			side("旧版", ws.diffv.bitmapOld, sides.binOld, oldHandle)
 		}
 		if oldOk && newOk {
-			ui.Divider(c)
+			ui.Divider()
 		}
 		if newOk {
 			side("新版", ws.diffv.bitmapNew, sides.binNew, newHandle)
@@ -806,7 +886,7 @@ func formatBytes(n int) string {
 // jumpDiffLine 把 diff 滚到新侧第 line 行（1 起），让它在视口中间：内容
 // 命中的行号是工作区文件的（新侧），统一/分栏都由 LineTop 换算到行顶。
 func (ws *workspace) jumpDiffLine(line int) {
-	d := &ws.diffv.ed
+	d := ws.diffv.ed
 	if n := d.New.LineCount(); n > 0 {
 		line = min(max(line, 1), n)
 	}

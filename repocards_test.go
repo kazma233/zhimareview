@@ -15,11 +15,11 @@ import (
 // 按可见文本点会命中错误元素。
 func clickAccess(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
-	info, ok := tt.Access(name)
+	info, ok := tt.AccessNamed(name)
 	if !ok {
 		t.Fatalf("access %q not found: %v", name, tt.AccessAll())
 	}
-	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: float32(info.Bounds.X + info.Bounds.W/2), Y: float32(info.Bounds.Y + info.Bounds.H/2)})
 }
 
 // 卡片 fetch 只作用自己的仓库，不改变当前项目；成功后 busy/失败状态清空。
@@ -28,13 +28,13 @@ func TestProjectCardFetchTargetsRepo(t *testing.T) {
 	gitInit(t, root)
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	active := ws.activeRepo
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	name := repoDisplayName(repoAt(ws.repos, ws.activeRepo))
 	clickAccess(t, tt, "fetch "+name)
@@ -57,7 +57,7 @@ func TestProjectCardFetchTargetsRepo(t *testing.T) {
 // 远程操作全局串行：任一单仓库操作在途时，所有卡片动作与全部 fetch 禁用。
 func TestProjectCardBusySerial(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{
 		{Path: "D:/repos/a", Name: "a", Rel: "a"},
@@ -67,10 +67,10 @@ func TestProjectCardBusySerial(t *testing.T) {
 	ws.rebuildDerived()
 	ws.projects.beginOp("D:/repos/a", "fetch")
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	for _, name := range []string{"fetch a", "pull a", "fetch b", "pull b", "全部 fetch"} {
-		info, ok := tt.Access(name)
+		info, ok := tt.AccessNamed(name)
 		if !ok {
 			t.Fatalf("access %q missing: %v", name, tt.AccessAll())
 		}
@@ -83,8 +83,8 @@ func TestProjectCardBusySerial(t *testing.T) {
 	}
 
 	// 点击另一仓库的 fetch 不得绕过互斥
-	info, _ := tt.Access("fetch b")
-	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	info, _ := tt.AccessNamed("fetch b")
+	tt.ClickAt(ui.Point{X: float32(info.Bounds.X + info.Bounds.W/2), Y: float32(info.Bounds.Y + info.Bounds.H/2)})
 	tt.Frame()
 	if len(ws.projects.busy) != 1 || ws.projects.busy["D:/repos/a"] != "fetch" {
 		t.Errorf("busy = %v, want only the original op", ws.projects.busy)
@@ -97,13 +97,13 @@ func TestHistoryFileClickLeavesHistory(t *testing.T) {
 	gitInit(t, root)
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	ws.mainTab = 1
+	ws.setMainTab(1)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("base.txt"); err != nil {
@@ -125,13 +125,13 @@ func TestProjectCardClickOnHistoryReloads(t *testing.T) {
 	gitInit(t, root+"/b")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	ws.mainTab = 1
+	ws.setMainTab(1)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	clickAccess(t, tt, "项目 b")
 	tt.Frame()
@@ -157,7 +157,7 @@ func TestProjectCardFetchAllResultsClearOnRefresh(t *testing.T) {
 	gitInit(t, root+"/b")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -167,7 +167,7 @@ func TestProjectCardFetchAllResultsClearOnRefresh(t *testing.T) {
 		{repo: repos[1], state: fetchFailed, err: "boom"},
 	}
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("完成") || !tt.HasText("失败") {
 		t.Fatalf("texts = %q, want batch result badges", tt.Texts())
@@ -191,12 +191,12 @@ func TestProjectCardsLoadBranchStatus(t *testing.T) {
 	q := &testQueue{}
 	ws := newWorkspace(nil)
 	ws.post = q.post
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	waitFor(t, func() bool {
 		q.drain()
@@ -217,7 +217,7 @@ func TestProjectCardsLoadBranchStatus(t *testing.T) {
 // 进入历史页时把当前项目卡滚入可视区（卡片多时最后一张仍可见）。
 func TestProjectCardsRevealActiveOnHistoryEntry(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	for i := 0; i < 12; i++ {
 		name := "repo-" + string(rune('a'+i))
@@ -227,7 +227,7 @@ func TestProjectCardsRevealActiveOnHistoryEntry(t *testing.T) {
 	ws.rebuildDerived()
 	ws.hist.loading = true
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("提交历史"); err != nil {
 		t.Fatalf("enter history: %v", err)
@@ -236,7 +236,7 @@ func TestProjectCardsRevealActiveOnHistoryEntry(t *testing.T) {
 	tt.Frame()
 
 	last := "项目 " + repoDisplayName(&ws.repos[len(ws.repos)-1])
-	info, ok := tt.Access(last)
+	info, ok := tt.AccessNamed(last)
 	if !ok || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
 		t.Fatalf("active card %q not visible after entering history: %+v ok=%v", last, info, ok)
 	}
@@ -253,7 +253,7 @@ func TestProjectCardsRevealActiveOnHistoryEntry(t *testing.T) {
 // 单仓库失败在卡片留痕；清空已结束结果后消失。
 func TestProjectCardFailureBadgeLifecycle(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
 	ws.activeRepo = "D:/repos/a"
@@ -261,7 +261,7 @@ func TestProjectCardFailureBadgeLifecycle(t *testing.T) {
 	ws.projects.beginOp(ws.activeRepo, "fetch")
 	ws.projects.finishOp(ws.activeRepo, errors.New("boom"))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("失败") {
 		t.Fatalf("texts = %q, want failure badge", tt.Texts())
@@ -276,18 +276,18 @@ func TestProjectCardFailureBadgeLifecycle(t *testing.T) {
 // 没有仓库：项目区空态 + 全部 fetch 禁用，文件树仍在。
 func TestProjectCardsEmptyState(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/empty"
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("没有找到 git 仓库") || !tt.HasText("文件") {
 		t.Fatalf("texts = %q, want empty state and tree header", tt.Texts())
 	}
-	if info, ok := tt.Access("全部 fetch"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("全部 fetch"); !ok || !info.Disabled {
 		t.Fatalf("全部 fetch = %+v ok=%v, want disabled with no repos", info, ok)
 	}
 
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	tt.Frame()
 	if !tt.HasText("没有仓库可查看") {
 		t.Errorf("texts = %q, want history empty state", tt.Texts())
@@ -297,7 +297,7 @@ func TestProjectCardsEmptyState(t *testing.T) {
 // 全部 fetch 运行中按钮保持可点：只重开进度模态，不重复发起。
 func TestProjectCardFetchAllReopensProgress(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
 	ws.activeRepo = "D:/repos/a"
@@ -305,9 +305,9 @@ func TestProjectCardFetchAllReopensProgress(t *testing.T) {
 	ws.fetchAll.running = true
 	ws.fetchAll.open = false
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	info, ok := tt.Access("全部 fetch")
+	info, ok := tt.AccessNamed("全部 fetch")
 	if !ok || info.Disabled {
 		t.Fatalf("全部 fetch = %+v ok=%v, want enabled while running", info, ok)
 	}
@@ -320,7 +320,7 @@ func TestProjectCardFetchAllReopensProgress(t *testing.T) {
 // 最小窗口（1000×600）两页都能放下项目卡 + 文件树；历史页列表/详情不溢出。
 func TestProjectSidebarMinWindow(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{
 		{Path: "D:/repos/a", Name: "a", Rel: "a"},
@@ -330,7 +330,7 @@ func TestProjectSidebarMinWindow(t *testing.T) {
 	ws.rebuildDerived()
 	ws.hist.loading = true
 
-	tt := ui.NewTester(ws.view, 1000, 600)
+	tt := newWorkspaceTester(ws, 1000, 600)
 	tt.Frame()
 	for _, want := range []string{"项目", "a", "b", "文件"} {
 		if !tt.HasText(want) {
@@ -342,7 +342,7 @@ func TestProjectSidebarMinWindow(t *testing.T) {
 		t.Fatalf("file tree header not found: %v", tt.Texts())
 	}
 	for _, name := range []string{"项目 a", "项目 b"} {
-		info, ok := tt.Access(name)
+		info, ok := tt.AccessNamed(name)
 		if !ok || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
 			t.Fatalf("card %q not visible: %+v ok=%v", name, info, ok)
 		}
@@ -369,7 +369,7 @@ func TestProjectSidebarMinWindow(t *testing.T) {
 // 都不应把内容挤出可视区。
 func assertInsideWindow(t *testing.T, tt *ui.Tester, name string, w, h float32) {
 	t.Helper()
-	info, ok := tt.Access(name)
+	info, ok := tt.AccessNamed(name)
 	if !ok {
 		t.Fatalf("access %q missing: %v", name, tt.AccessAll())
 	}
@@ -385,7 +385,7 @@ func assertInsideWindow(t *testing.T, tt *ui.Tester, name string, w, h float32) 
 // 同名仓库回退完整路径：repoDisplayName 相同的两张卡必须能区分。
 func TestRepoCardNamesDisambiguateDuplicates(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	// 根仓库名与嵌套仓库的 rel 相同：repoDisplayName 都是 "x"
 	ws.repos = []git.Repo{
@@ -447,7 +447,7 @@ func TestBranchViewStates(t *testing.T) {
 // 操作徽标占用 upstream 位，改动总数常显；结果清空后 track 恢复。
 func TestProjectCardBadgeKeepsChangeCount(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
 	ws.activeRepo = "D:/repos/a"
@@ -462,7 +462,7 @@ func TestProjectCardBadgeKeepsChangeCount(t *testing.T) {
 	ws.projects.fetchAllResults = true
 	ws.fetchAll.items = []fetchRepoItem{{repo: ws.repos[0], state: fetchOK}}
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("完成") || !tt.HasText("2 处改动") {
 		t.Fatalf("texts = %q, want badge and change count together", tt.Texts())
@@ -484,7 +484,7 @@ func TestProjectCardsStatusStaleOnScan(t *testing.T) {
 	gitInit(t, root)
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -517,7 +517,7 @@ func TestProjectCardsStatusStaleOnTabSwitch(t *testing.T) {
 	// 落在节流窗口内：只看 tabChanged 的标记，不让 refreshOnDemand 立即重读
 	ws.lastRefresh = time.Now()
 	ws.projects.statusStale = false
-	a.active = 0
+	a.setActive(0)
 	a.lastActive = 1
 	a.tabChanged()
 	if !ws.projects.statusStale {
@@ -532,7 +532,7 @@ func TestScanSwitchesActiveRepoWhenGone(t *testing.T) {
 	gitInit(t, root+"/b")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))

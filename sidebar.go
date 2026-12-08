@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -338,6 +339,7 @@ type changeGroup struct {
 // 坑 11 的 -1 起步由 selList 承载；行点击后归 -1 已收进 treeList，选中
 // 高亮按打开中的会话由 openDiffID 给出）。
 type changeTreePane struct {
+	rev *ui.Signal[int]
 	// groups 固定两组，顺序即渲染顺序：已暂存在上、未暂存在下
 	groups [2]changeGroup
 	// index 合并两组的节点索引（目录/仓库 id 带分区，键唯一）
@@ -348,10 +350,13 @@ type changeTreePane struct {
 	// groupCollapsed 记用户显式收起的组标题（group:<section>）：缺省展开
 	groupCollapsed map[string]bool
 	rows           []sideRow
+	rowsSig        *ui.Signal[[]sideRow]
 	list           selList
 	flatRows       []sideRow
+	flatRowsSig    *ui.Signal[[]sideRow]
 	flatList       selList
 	layout         bool // true=列表布局
+	layoutSig      *ui.Signal[bool]
 }
 
 // rebuild 按模型重建两组改动树与列表布局的全部派生（rebuildDerived 编排调用）。
@@ -419,7 +424,7 @@ func (t *changeTreePane) groupRows(g *changeGroup) sideRow {
 
 // rebuildRows 把两组改动树按展开态拍平成渲染行（组标题 + 组内行）；
 // 聚合（rank/count）已在 buildChangesTree 算好，这里只做前序遍历。
-// 在 rebuild、目录开合与组折叠后调用，不在每帧重建。
+// 在 rebuild、目录开合与组折叠后调用，不在每次视图重建时重算。
 func (t *changeTreePane) rebuildRows() {
 	t.rows = nil
 	var walk func(items []*treeItem, depth int)
@@ -457,6 +462,12 @@ func (t *changeTreePane) rebuildRows() {
 		walk(g.roots, 0)
 	}
 	t.rebuildFlatRows()
+	if t.rowsSig != nil {
+		t.rowsSig.Set(slices.Clone(t.rows))
+	}
+	if t.flatRowsSig != nil {
+		t.flatRowsSig.Set(slices.Clone(t.flatRows))
+	}
 }
 
 // rebuildFlatRows 拼平铺布局行：组标题 + 组内文件行（组折叠时只留标题）。
@@ -474,6 +485,14 @@ func (t *changeTreePane) rebuildFlatRows() {
 	}
 }
 
+// setTreeLayout 切换层级树/平铺列表并通知列表分支。
+func (ws *workspace) setTreeLayout(layout bool) {
+	ws.tree.layout = layout
+	if ws.tree.layoutSig != nil {
+		ws.tree.layoutSig.Set(layout)
+	}
+}
+
 // toggleChange 开合一个 branch 条目：展开=从收起集合里删掉（回到缺省展开），
 // 收起=记入集合。收起集合在首个写点懒初始化（测试直构不经 chooseDir）。
 func (ws *workspace) toggleChange(id string) {
@@ -486,6 +505,7 @@ func (ws *workspace) toggleChange(id string) {
 		ws.tree.collapsed[id] = true
 	}
 	ws.tree.rebuildRows()
+	bumpSig(&ws.tree.rev)
 }
 
 // toggleGroup 开合一个分区组（点组标题行）：组内行整体收起/展开，
@@ -500,6 +520,7 @@ func (ws *workspace) toggleGroup(id string) {
 		ws.tree.groupCollapsed[id] = true
 	}
 	ws.tree.rebuildRows()
+	bumpSig(&ws.tree.rev)
 }
 
 // flatChangeRows 是列表布局的渲染行：全叶子、零缩进，名称为仓库相对完整路径
@@ -537,7 +558,8 @@ func baseName(abs string) string {
 // 单一仓库且有改动时提供目录暂存——跨仓库的目录（仓库 rel 的虚拟父层、
 // 包含多个仓库的文件系统目录）没有可表达的 git 路径。abs 为空的行
 // （搜索结果）没有菜单。
-func (ws *workspace) rowMenu(c *ui.Context, row sideRow) func(m *ui.Menu) {
+func (ws *workspace) rowMenu(row sideRow) func(m *ui.Menu) {
+	c := ui.Current()
 	if row.abs == "" {
 		return nil
 	}
@@ -547,30 +569,19 @@ func (ws *workspace) rowMenu(c *ui.Context, row sideRow) func(m *ui.Menu) {
 			if row.change.Section == "staged" {
 				label = "取消暂存"
 			}
-			if m.Item(label).Chosen() {
-				ws.toggleStageFile(*row.change)
-			}
-			restore := m.Item("还原文件")
-			restore.Tooltip("把整个文件还原到 HEAD；未跟踪或新增文件将删除")
-			if restore.Chosen() {
-				ws.revertFile(*row.change)
-			}
+			m.Item(label).OnClick(func() { ws.toggleStageFile(*row.change) })
+			m.Item("还原文件").Tooltip("把整个文件还原到 HEAD；未跟踪或新增文件将删除").
+				OnClick(func() { ws.revertFile(*row.change) })
 		} else if row.branch && row.count > 0 {
 			if repo := ws.repoForAbs(row.abs); repo != "" {
 				label := "暂存目录"
 				if repo == row.abs {
 					label = "暂存仓库"
 				}
-				if m.Item(label).Chosen() {
-					ws.stageDir(row.abs)
-				}
+				m.Item(label).OnClick(func() { ws.stageDir(row.abs) })
 			}
 		}
-		if m.Item("复制路径").Chosen() {
-			c.WriteClipboard(row.abs)
-		}
-		if m.Item("复制名称").Chosen() {
-			c.WriteClipboard(baseName(row.abs))
-		}
+		m.Item("复制路径").OnClick(func() { c.WriteClipboard(row.abs) })
+		m.Item("复制名称").OnClick(func() { c.WriteClipboard(baseName(row.abs)) })
 	}
 }

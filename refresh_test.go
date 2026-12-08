@@ -53,7 +53,7 @@ func TestTabSwitchRefreshesNewTab(t *testing.T) {
 	first.lastRefresh = time.Now().Add(-2 * refreshThrottle)
 	second.lastRefresh = time.Now().Add(-2 * refreshThrottle)
 
-	a.active = 1
+	a.setActive(1)
 	a.tabChanged()
 
 	if second.lastRefresh.Before(time.Now().Add(-refreshThrottle)) {
@@ -74,7 +74,7 @@ func TestApplyScanStateSkipsUnchangedRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))

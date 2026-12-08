@@ -33,7 +33,7 @@ func fetchAllFixture(t *testing.T) ([]git.Repo, string) {
 func TestFetchAllStreamsProgress(t *testing.T) {
 	repos, work := fetchAllFixture(t)
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = work
 	ws.repos = repos
 	ws.activeRepo = work
@@ -66,7 +66,7 @@ func TestFetchAllStreamsProgress(t *testing.T) {
 // 运行中再次点「全部 fetch」只重开模态，不重启 fetch、不重置进度。
 func TestFetchAllReopensProgressWhileRunning(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "/root"
 	repos := []git.Repo{{Path: "/root/a", Name: "a", Rel: "a"}}
 	ws.repos = repos
@@ -89,11 +89,11 @@ func TestFetchAllReopensProgressWhileRunning(t *testing.T) {
 func TestFetchAllReposAggregatesErrors(t *testing.T) {
 	repos, work := fetchAllFixture(t)
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = filepath.ToSlash(t.TempDir())
 	ws.repos = repos
 	ws.activeRepo = work
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.loadCommits()
 
 	ws.fetchAllRepos()
@@ -124,7 +124,7 @@ func TestFetchAllReposAggregatesErrors(t *testing.T) {
 	}
 
 	// 不在历史页时全部 fetch 也要让历史失效，进入页面时重新加载
-	ws.mainTab = 0
+	ws.setMainTab(0)
 	ws.hist.all = []git.CommitRow{{Hash: "stale"}}
 	ws.fetchAllRepos()
 	if ws.hist.all != nil {
@@ -170,7 +170,7 @@ func TestFetchAllPaneTracksProgress(t *testing.T) {
 // 运行中收起模态后失败：错误回落到错误弹窗；成功则清掉旧错误。
 func TestFetchAllFailureFallsBackToDialogWhenHidden(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "/root"
 	repos := []git.Repo{{Path: "/root/a", Name: "a", Rel: "a"}}
 	ws.repos = repos

@@ -19,9 +19,9 @@ import (
 
 func TestHistoryPageStaysInWindow(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = "D:/repos/demo"
 	ws.hist.all = make([]git.CommitRow, 50)
 	for i := range ws.hist.all {
@@ -32,9 +32,10 @@ func TestHistoryPageStaysInWindow(t *testing.T) {
 		}
 	}
 	ws.hist.commits = ws.hist.all
+	ws.setCommits()
 	ws.hist.done = true
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if _, ok := tt.Find("h00"); !ok {
 		t.Fatalf("first commit not visible: %q", tt.Texts())
@@ -42,7 +43,7 @@ func TestHistoryPageStaysInWindow(t *testing.T) {
 
 	// 滚到底：末行必须完整落在窗口底边之上
 	for range 8 {
-		tt.Scroll(200, 400, 0, 600)
+		tt.Scroll(ui.Point{X: float32(200), Y: float32(400)}, 0, 600)
 		tt.Advance(300 * time.Millisecond)
 	}
 	r, ok := tt.Find("h49")
@@ -57,9 +58,9 @@ func TestHistoryPageStaysInWindow(t *testing.T) {
 // 3. 固定表头悬在列表上方、列与行内容对齐。
 func TestHistoryPageLayout(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.hist.sel = 0
 	ws.repos = []git.Repo{
 		{Path: "D:/repos/group/ra", Name: "ra", Rel: "group/ra"},
@@ -76,10 +77,11 @@ func TestHistoryPageLayout(t *testing.T) {
 		Subject:   "fix: sample subject",
 	}}
 	ws.hist.commits = ws.hist.all
+	ws.setCommits()
 	ws.hist.done = true
 	ws.hist.loading = true
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
 	// 历史页不再有仓库下拉：切换只在右栏项目卡
@@ -122,9 +124,9 @@ func TestHistoryPageLayout(t *testing.T) {
 func TestCommitRowColumnsAndTooltip(t *testing.T) {
 	long := "fix: " + strings.Repeat("segment-", 40) + "end"
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.hist.sel = 0
 	ws.repos = []git.Repo{{Path: "D:/repos/group/ra", Name: "ra", Rel: "group/ra"}}
 	ws.activeRepo = "D:/repos/group/ra"
@@ -138,15 +140,17 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 		Subject:   long,
 	}}
 	ws.hist.commits = ws.hist.all
+	ws.setCommits()
 	ws.hist.done = true
 	ws.hist.loading = true
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
-	// 悬停前没有提示层
-	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleTooltip {
+	// 悬停前没有提示层（1.0 的 Tooltip 是窗口内的文本层，不再作为
+	// RoleTooltip 节点出现在 AccessAll；用独有的 origin/c 判断）
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "origin/c") {
 			t.Fatal("tooltip visible before hover")
 		}
 	}
@@ -156,23 +160,20 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 	if !ok {
 		t.Fatal("first commit row not found")
 	}
-	tt.Move(150, row.Y+row.H/2)
+	tt.MoveTo(ui.Point{X: float32(150), Y: float32(row.Y + row.H/2)})
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 
 	// 提示层出现：内容含完整 message 与全部分支（origin/c 只在提示层）
-	tipFound, tipText := false, ""
-	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleTooltip && strings.Contains(info.Name, long) {
-			tipFound, tipText = true, info.Name
+	tipText := ""
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "origin/c") {
+			tipText = txt
 			break
 		}
 	}
-	if !tipFound {
-		t.Fatal("no tooltip with full message after hover")
-	}
-	if !strings.Contains(tipText, "origin/c") {
-		t.Errorf("tooltip missing third ref: %q", tipText)
+	if tipText == "" || !strings.Contains(tipText, long) {
+		t.Fatalf("no tooltip with full message after hover: texts=%q", tt.Texts())
 	}
 
 	// 作者/日期钉在行尾：日期右缘只留行 padding（信息列占满剩余宽度），
@@ -199,8 +200,8 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 		if auth.W < commitAuthorW-1 {
 			t.Errorf("%s: author width = %.1f, want at least %d", tag, auth.W, commitAuthorW)
 		}
-		if blank := float32(ws.hist.split) - (date.X + date.W); blank > 20 {
-			t.Errorf("%s: blank right of date = %.0f at split %v, want pinned to pane edge", tag, blank, ws.hist.split)
+		if blank := ws.hist.splitSig.Peek() - (date.X + date.W); blank > 20 {
+			t.Errorf("%s: blank right of date = %.0f at split %v, want pinned to pane edge", tag, blank, ws.hist.splitSig.Peek())
 		}
 		hd, ok := tt.Find("日期")
 		if !ok {
@@ -211,7 +212,8 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 		}
 	}
 	pinned("split=420")
-	ws.hist.split = 600
+	ws.hist.splitSig.Set(600)
+	bumpSig(&ws.hist.rev)
 	tt.Frame()
 	pinned("split=600")
 }
@@ -219,9 +221,9 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 // merge 开关默认勾选（显示合并提交）；取消勾选隐藏 merge，再勾选恢复全量。
 func TestHistoryMergeToggle(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = "D:/repos/group/ra"
 	ws.hist.all = []git.CommitRow{
 		{Hash: "h1", ShortHash: "h1", Author: "a", Date: "2026-11-16", Subject: "normal one"},
@@ -233,7 +235,7 @@ func TestHistoryMergeToggle(t *testing.T) {
 	}
 	ws.refilterCommits()
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 3 {
 		t.Fatalf("commits = %d, want 3 with merge shown", len(ws.hist.commits))
@@ -278,9 +280,9 @@ func TestCommitsPagination(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = root
 	ws.loadCommits()
 	if len(ws.hist.all) != 100 || ws.hist.done {
@@ -288,13 +290,13 @@ func TestCommitsPagination(t *testing.T) {
 	}
 
 	// 渲染首屏：虚拟化列表只构建可见行；滚动接近末尾后末行被构建，触发追加
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 100 {
 		t.Fatalf("visible commits on first screen = %d, want 100", len(ws.hist.commits))
 	}
 	for range 5 {
-		tt.Scroll(200, 400, 0, 600)
+		tt.Scroll(ui.Point{X: float32(200), Y: float32(400)}, 0, 600)
 		tt.Advance(300 * time.Millisecond)
 		tt.Frame()
 	}
@@ -307,6 +309,11 @@ func TestCommitsPagination(t *testing.T) {
 	if len(ws.hist.commits) != 103 {
 		t.Fatalf("visible commits = %d, want 103 (append keeps filter view in sync)", len(ws.hist.commits))
 	}
+	// 追加只更新 List 的数据源，不能重建列表把滚动位置打回顶部：
+	// 追加前停在 c032，追加后仍应看到它。
+	if !tt.HasText("c032") {
+		t.Fatalf("list scrolled back to top after append: texts=%q", tt.Texts())
+	}
 }
 
 // 懒加载契约：不在提交历史页时切仓库不加载 git 历史；切到历史页才加载。
@@ -315,9 +322,9 @@ func TestHistoryLazyLoad(t *testing.T) {
 	gitInit(t, root)
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
-	ws.mainTab = 0
+	ws.setMainTab(0)
 	ws.activeRepo = root
 	// 工作区页切仓库：不加载历史
 	ws.switchActiveRepo(root)
@@ -326,8 +333,8 @@ func TestHistoryLazyLoad(t *testing.T) {
 	}
 
 	// 切到提交历史页渲染一帧：首页加载（headless 同步）
-	ws.mainTab = 1
-	tt := ui.NewTester(ws.view, 1180, 800)
+	ws.setMainTab(1)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if ws.hist.all == nil || len(ws.hist.all) != 1 {
 		t.Fatalf("history not loaded on history tab: allCommits=%v", ws.hist.all)
@@ -356,17 +363,8 @@ func TestFindBarClearsSeparator(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
-	ws.mainTab = 1
-	ws.hist.sel = 0
-	ws.activeRepo = root
-	ws.hist.commits = []git.CommitRow{{Hash: "h", ShortHash: "h", Author: "a", Date: "d", Subject: "s"}}
-	tt := ui.NewTester(ws.view, 1180, 800)
-	tt.Frame()
-	// 这里复用提交页装不下 diff：直接走工作区页打开 diff
-	ws.mainTab = 0
-	ws.hist.all = nil
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	if len(ws.changes) == 0 {
@@ -374,11 +372,23 @@ func TestFindBarClearsSeparator(t *testing.T) {
 	}
 	ws.openDiff(ws.changes[0])
 	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
 	// 打开内置查找条
 	ws.diffv.ed.Find("line")
+	// 1.0 的 Find 立即滚到命中处；这里要验证顶部折叠条与查找条的叠放，
+	// 滚回顶部再看。
+	ws.diffv.ed.SetScrollY(0)
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("unmodified lines") {
+	sepFound := false
+	for _, info := range tt.AccessAll() {
+		if strings.Contains(info.Name, "unmodified lines") {
+			sepFound = true
+			break
+		}
+	}
+	if !sepFound {
 		t.Fatal("the diff shows no separator, which the bar could be under")
 	}
 
@@ -410,11 +420,11 @@ func TestReloadKeepsSelectedCommit(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = root
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 3 {
 		t.Fatalf("commits = %d, want 3", len(ws.hist.commits))
@@ -456,11 +466,11 @@ func TestFocusRefreshKeepsUnchangedHistory(t *testing.T) {
 	gitRun(t, root, "commit", "-am", "second")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = root
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 2 {
 		t.Fatalf("commits = %d, want 2", len(ws.hist.commits))
@@ -499,9 +509,9 @@ func TestReloadCommitsKeepsLoadedPages(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = root
 	ws.loadCommits()
 	if len(ws.hist.all) != 1 {

@@ -1,11 +1,11 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
 
@@ -70,15 +70,72 @@ func mustReadDir(t *testing.T, dir string) []fsEntry {
 	return entries
 }
 
+// 右栏目录树的加载空态要占满文件树区域并居中。1.0 的 List.Children 只在
+// 无行时把额外子元素当滚动内容排版，Height(Fill) 解析不出高度，空态会缩成
+// 顶部一条小字；空态必须与列表平级，用 ui.Show 切换。
+func TestDirPaneLoadingStateCentered(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	// 初始扫描在途：目录行尚未就绪
+	ws.scanning = true
+
+	const w, h float32 = 1180, 800
+	tt := newWorkspaceTester(ws, w, h)
+	tt.Frame()
+	r, ok := tt.Find("加载中…")
+	if !ok {
+		t.Fatalf("loading state missing, texts=%v", tt.Texts())
+	}
+	if r.W <= 0 || r.H <= 0 {
+		t.Fatalf("loading state has empty bounds: %+v", r)
+	}
+	if r.W < 30 {
+		t.Errorf("loading text width = %.1f, want the whole text (rect %+v)", r.W, r)
+	}
+	if r.X < 0 || r.X+r.W > w {
+		t.Errorf("loading text outside the window: %+v", r)
+	}
+	hdr, ok := tt.Find("文件")
+	if !ok {
+		t.Fatalf("file tree header missing, texts=%v", tt.Texts())
+	}
+	// 文件树区域从 24 高的头行之下开始，到窗口底部；空态应在其垂直中心。
+	paneTop := hdr.Y + hdr.H/2 + 12
+	wantY := (paneTop + h) / 2
+	if got := r.Y + r.H/2; math.Abs(float64(got-wantY)) > 12 {
+		t.Errorf("loading state center y = %.1f, want near %.1f (rect %+v, pane top %.1f)", got, wantY, r, paneTop)
+	}
+}
+
+// 空目录读取成功但没有条目：空态是「空目录」，不能一直停在「加载中…」。
+func TestDirPaneEmptyDirState(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	if !tt.HasText("空目录") {
+		t.Fatalf("empty dir state missing, texts=%v", tt.Texts())
+	}
+	if tt.HasText("加载中…") {
+		t.Fatalf("empty dir still shows loading, texts=%v", tt.Texts())
+	}
+}
+
 // 根目录读取失败：右栏显示错误空态，失败不写缓存，下一次扫描重试成功。
 func TestDirPaneLoadErrorRetries(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir()) + "/missing"
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("无法读取目录") {
 		t.Fatalf("error state missing, texts=%v", tt.Texts())
@@ -140,7 +197,7 @@ func TestRebuildDirRows(t *testing.T) {
 	write(t, root+"/loose.txt", "x")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.dirs.cache = map[string][]fsEntry{root: mustReadDir(t, root)}
 	ws.changes = []git.Change{
@@ -190,13 +247,13 @@ func TestDirTreeRowToggle(t *testing.T) {
 	write(t, root+"/loose.txt", "x")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
 	// 窗口要容下三栏：右栏目录树在窗口末端
-	tt := ui.NewTester(ws.view, 1000, 600)
+	tt := newWorkspaceTester(ws, 1000, 600)
 	tt.Frame()
 	tt.Frame()
 

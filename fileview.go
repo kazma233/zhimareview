@@ -5,9 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	_ "golang.org/x/image/bmp"  // ui.DecodeBitmap 解码 BMP
+	_ "golang.org/x/image/webp" // ui.DecodeBitmap 解码 WebP
 )
 
 // fileView 是主区打开的工作区文件（只读查看）。
@@ -32,50 +35,51 @@ type fileView struct {
 }
 
 // fileMainView 是打开中的工作区文件：头部（路径居左，按钮全部靠右）+ 内容。
-func (ws *workspace) fileMainView(c *ui.Context) {
-	tk := appTokens(c)
+func (ws *workspace) fileMainView() {
+	tk := appTokens()
 	v := ws.dirs.file
 	isMd := isMarkdownPath(v.abs)
-	ui.Column(c).Fill().Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// 行高与 diff 头一致（48，diffview.go）：两个视图切换时头部不跳变；
 		// 路径 Grow 占剩余宽度且 ClipX 放弃 min-content 地板，宽度不够时
 		// 路径中间截断让位，按钮组不收缩
-		ui.Row(c).FillWidth().Height(48).PaddingX(8).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, relPath(ws.root, v.abs)).Font(monoFont()).FontSize(tk.FontMD).Grow(1).SingleLine().TruncateMiddle().ClipX()
+		ui.Row().Style(s.Width(s.Fill), s.Height(48), s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(relPath(ws.root, v.abs)).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
 			if isMd && v.kind == "text" {
 				// 渲染模式切换用开关（Segmented），不用会改文案的按钮
-				ws.mdPreviewSwitch(c, "预览", "源码")
+				ws.mdPreviewSwitch("预览", "源码")
 			}
 			// 「查看 diff」只对带改动的文件有意义：无改动没有 diff 可看
 			if ws.changeForAbs(v.abs) != nil {
-				ws.dirShowDiffCheckbox(c)
+				ws.dirShowDiffCheckbox()
 			}
 		})
-		ui.Divider(c)
+		ui.Divider()
 
 		switch {
 		case v.loading:
-			emptyState(c, "加载中…", "")
+			emptyState("加载中…", "")
 		case v.kind == "image" && v.bitmap != nil:
 			// 可缩放图片（滚轮/捏合缩放、拖拽平移、双击重置）。非 Clip/滚动
 			// 的列不许收缩（min-content=图片自然高），高图会把列底撑出
 			// pane；Grow 才是「头部之下的剩余高度」契约（坑 14）
-			ui.Column(c).FillWidth().Grow(1).Background(tk.Surface).Children(func() {
-				zoomImageView(c, v.bitmap, &v.imgZoom, &ws.dirs.fileZoomHandle, "图片预览")
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Background(tk.Surface)).Children(func() {
+				zoomImageView(v.bitmap, &v.imgZoom, &ws.dirs.fileZoomHandle, "图片预览")
 			})
 		case v.kind == "unsupported":
-			ui.Column(c).Fill().Center().Gap(4).Children(func() {
-				ui.Text(c, "不支持打开该文件").FontSize(tk.FontLG).FontWeight(600)
-				ui.Text(c, "二进制内容，无法作为文本或图片预览").TextColor(tk.Muted).FontSize(tk.FontSM)
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
+				ui.Text("不支持打开该文件").Style(s.FontSize(tk.FontLG), s.FontWeight(600))
+				ui.Text("二进制内容，无法作为文本或图片预览").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
 			})
 		case isMd && ws.mdPreview:
-			markdownPreview(c, v.content, &ws.mdOpts)
+			markdownPreview(v.content, &ws.mdOpts)
 		default:
 			// 官方编辑器自身可聚焦（build.go 的 Box.Focusable），但 State
 			// 没有 Focus()；用 Handle 绑住它，打开请求即可把键盘送进来
-			editor.View(c, v.ed).Fill().Bind(&ws.dirs.fileEdHandle)
+			editor.View(v.ed).Style(s.Width(s.Fill), s.Grow(1)).Ref(&ws.dirs.fileEdHandle)
 		}
 	})
+	ws.consumeFileFocus()
 }
 
 func isMarkdownPath(path string) bool {
@@ -112,7 +116,7 @@ func (ws *workspace) reloadOpenFile() {
 		return
 	}
 	abs := ws.dirs.file.abs
-	loadAsync(ws, func() fileResult {
+	loadAsyncView(ws, func() fileResult {
 		content, err := os.ReadFile(abs)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
@@ -136,8 +140,13 @@ func (ws *workspace) openFileAt(abs string, line int) {
 	// 文件的预览态会带到下一个文件）
 	ws.mdPreview = false
 	// 焦点随打开请求进内容区：落地后由 applyFile 经 consumeFileFocus 消费
+	// 旧内容区元素即将被替换：清掉焦点句柄，避免 apply 抢在旧元素上消费
+	ws.dirs.fileZoomHandle = ui.Element{}
+	ws.dirs.fileEdHandle = ui.Element{}
 	ws.dirs.file = &fileView{abs: abs, loading: true, line: line, focusPending: true}
-	loadAsync(ws, func() fileResult {
+	bumpSig(&ws.dirs.rev)
+	ws.bumpMain()
+	loadAsyncView(ws, func() fileResult {
 		content, err := os.ReadFile(abs)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
@@ -168,7 +177,7 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	if ws.dirs.file == nil || ws.dirs.file.abs != abs {
 		return // 期间已关闭/换文件
 	}
-	// watch 重载时内容没变就不动状态：队列投递每次都重建帧，
+	// watch 重载时内容没变就不动状态：每次投递都会 bump 视图，
 	// 重复应用相同内容会让界面持续闪烁
 	head := content
 	if len(head) > 8192 {
@@ -203,15 +212,17 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 			}
 		}
 		ws.consumeFileFocus()
+		ws.bumpMain()
 		return
 	}
 	ws.dirs.file.kind = "text"
 	ws.dirs.file.bitmap = nil
 	// 官方编辑器只读查看：按文件名选语言做语法高亮，未知扩展名为纯文本
 	st := &editor.State{
-		Buffer:      editor.NewBuffer(string(content)),
-		ReadOnly:    true,
-		LineNumbers: editor.LineNumbersOn,
+		Buffer:          editor.NewBuffer(string(content)),
+		ReadOnly:        true,
+		LineNumbers:     editor.LineNumbersOn,
+		NoScrollPastEnd: true,
 	}
 	st.Buffer.SetLanguage(editor.LanguageFor(abs))
 	ws.dirs.file.ed = st
@@ -221,6 +232,7 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	// 文本同样把焦点送进内容区：edHandle 绑的是官方编辑器的可聚焦元素
 	ws.consumeFileFocus()
 	ws.jumpToFileLine()
+	ws.bumpMain()
 }
 
 // consumeFileFocus 消费打开请求的聚焦标志：图片聚焦缩放控件，文本聚焦
@@ -233,13 +245,21 @@ func (ws *workspace) consumeFileFocus() {
 	if v == nil || !v.focusPending {
 		return
 	}
-	v.focusPending = false
 	switch v.kind {
+	case "":
+		return // 还没读出来，等 applyFile 后再消费
 	case "image":
+		if !ws.dirs.fileZoomHandle.Valid() {
+			return
+		}
 		ws.dirs.fileZoomHandle.Focus()
 	case "text":
+		if !ws.dirs.fileEdHandle.Valid() {
+			return
+		}
 		ws.dirs.fileEdHandle.Focus()
 	}
+	v.focusPending = false
 }
 
 // jumpToFileLine 把文件视图跳到打开请求指定的行（1 起），跳到即消费：

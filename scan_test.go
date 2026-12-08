@@ -46,7 +46,7 @@ func TestStatusFailureKeepsOpenDiff(t *testing.T) {
 	write(t, root+"/base.txt", "base\nchanged\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -79,7 +79,7 @@ func TestStatusFailureKeepsOpenDiff(t *testing.T) {
 // 扫描结果应用：默认仓库落在第一个有改动的仓库；换目录后旧结果作废。
 func TestApplyScanState(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	repos := []git.Repo{
 		{Path: "D:/repos/demo", Name: "demo", Rel: "demo"},
@@ -112,7 +112,7 @@ func TestApplyScanState(t *testing.T) {
 // 否则下次进入会显示已不存在仓库的提交）。
 func TestScanRemovedActiveRepoInvalidatesHistory(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{
 		{Path: "D:/repos/a", Name: "a", Rel: "a"},

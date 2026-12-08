@@ -10,6 +10,23 @@ package main
 func loadAsync[T any](ws *workspace, load func() T, apply func(T)) {
 	if ws.post == nil {
 		apply(load())
+		ws.bumpPanes()
+		return
+	}
+	go func() {
+		v := load()
+		ws.post(func() {
+			apply(v)
+			ws.bumpPanes()
+		})
+	}()
+}
+
+// loadAsyncView 是内容区（文件/diff）专用的管线：结果落地后整页重建，
+// 让新缓冲挂到主区。其余扫描/历史/搜索只 bump 数据面板，不重挂整页。
+func loadAsyncView[T any](ws *workspace, load func() T, apply func(T)) {
+	if ws.post == nil {
+		apply(load())
 		return
 	}
 	go func() {

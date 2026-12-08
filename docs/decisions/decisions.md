@@ -2,6 +2,12 @@
 
 2026-11-15 起，经 grilling 钉死后实施。
 
+> 2026-12-07：UI 层迁移到 MyGo 1.0.0-beta.4（retained/signal）。文中 0.11 时代的
+> `c.Key`、列表 `Changed()`、帧内入队/flush 等描述属于历史决策背景，当前实现以
+> `docs/architecture.md` 为准。
+>
+> 2026-12-08：依赖升级到 MyGo 1.0.0-beta.6；beta.5/6 是稳定性修复，无 API 迁移。
+
 ## 项目定位
 
 唯一动机：**同时看多个根目录**。界面形态 native UI（无 webview，启动即开窗）。

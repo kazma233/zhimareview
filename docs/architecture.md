@@ -18,7 +18,7 @@ tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级
 tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，即时落盘）
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭
 dialog.go            通用模态骨架：标题/副标题、分隔线、正文与底部动作、默认宽度与间距
-widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Handle.Bind 供打开请求聚焦）
+widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Element.Ref 供打开请求聚焦）
 search.go            全局搜索浮层（Ctrl+Shift+F 唤出；工作区全范围文件名/目录名/内容，点中结果收起浮层保留结果）
 sidebar.go           改动树构建（分区组、跨仓库折叠、状态色继承）与列表排序
 diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还原）、图片两侧并排对比与写操作编排
@@ -36,13 +36,15 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 
 ## 关键实现说明
 
-- **线程模型**：MyGo 的 view 在主线程逐帧构建；窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程；`App.Path` 只加锁读配置不 hop 队列，线程安全。
+- **渲染模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 `ui.Signal` 驱动局部重建。根视图只保留 `app.view` 的 `contentKey{workspace, rev}` 与 `ui.TabPanels`；文件/diff 的主区路由用 `mainRev` 单独重建，侧栏、项目和列表不跟着重挂，编辑器也不再套额外 `Dynamic`（多层重建会让 editor 量不到视口）。整页/详情重建前把焦点移到常驻 focus sink，避免旧 editor 卸载后仍被焦点链引用（1.0 editor 会在下一次 pointerDown 对空 context 调 Post）。侧栏/历史/搜索/项目卡各用自己的面板 signal 增量更新：改动树、目录树、提交列表的数据源是 `Signal[[]row]`，折叠/分页只更新 keyed rows，滚动位置保留；搜索/错误/fetch 覆盖层用独立 open signal，不再通过重挂主内容显示。输入框等高频状态不 bump 整页。列表空态与列表平级用 `ui.Show` 切换，不挂 `List.Children`：1.0 只在无行时把额外子元素当滚动内容流排版，`Height(Fill)` 在那里解析不出高度，空态会缩成顶部一条。统一/分栏切换重挂 `DiffView` 前换新的 `DiffState`：1.0 editor 的卸载清理会清空共享状态，复用同一状态会让新挂载的编辑器空白；面板头行统计用 `ui.Text` 绑定面板 rev，扫描开始/结束都 bump，避免「扫描中…」留在头行。
+- **剩余高度与滚动**：列内内容一律 `Grow(1)` 占剩余高度，不用 `Height(Fill)` 叠加头部；文件查看设置 `NoScrollPastEnd`（diff 的 `ScrollPastEnd` 默认关闭），滚轮到底停在最后一行贴底，避免「滚到底出现空白页」。
+- **线程模型**：窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程，落地后 bump 对应面板 signal；`App.Path` 只加锁读配置不 hop 队列，线程安全。
 - **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/还原/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。
 - **watch 刷新口径**：可归属的目录级提示触发仓库重采（在途去重，落地后补采）；"." 全量提示只做打开内容/目录列表的读-only 重载，不触发重采集——它无法归属到仓库，根仓库 `.git` 的目录项变化恰以它到达（决策二十三）。仓库集合变化由 15s 兜底扫描覆盖，.git-only 变化由焦点刷新覆盖。
 - **测试**：`ui.NewTester` 无窗口渲染视图直接断言（Go 单测级，秒级）；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。
 - **挂载契约**：内容必须在 `Children` 闭包内创建，闭包外建的元素不会挂载。
-- **有状态控件**：Tabs / Segmented / TextInput / Split / 两棵树构建前统一加 `c.Key`，否则重建后状态错乱。
-- **tab 重排与重命名**：重排在帧末 `flushTabOps` 按 `*workspace` 身份落地（关闭会改下标，索引快照不可复用）；重命名在标签内用 `TextInputBase`，失焦提交延迟 `tabRenameBlurDelay`——按下别的控件时释放还没到，立即收窄 tab 会让点击落空。
+- **有状态控件**：Tabs / Segmented / TextInput / Split / 两棵树构建前统一 `.Key(...)`；选中/输入值用 `ui.Signal` 承接，模型派生面板用 `ui.DynamicOn` 重建。
+- **tab 重排与重命名**：1.0 的交互回调在构建结束后执行，关闭/新建/重排直接按当时的 `*workspace` 身份落地，不再需要帧内队列；重命名在标签内用 `TextInputBase` + signal，失焦延迟 `tabRenameBlurDelay` 由 `Context.After` 一次性提交——按下别的控件时释放还没到，立即收窄 tab 会让点击落空。
 - **tab 自动配色**：规则存 `config.json` 的 `tabGroups`（应用级），匹配整条 work tab 根路径，不自动上溯祖先；`*` 单层、`**` 任意层（含 0 段，故 `/**` 含自身），分段匹配用 `path.Match`，不引第三方 glob。手动色/显式 `none` 优先于规则；规则间字面段多者更具体，同段数 `**` 少者更具体，再比字面字符，最后按添加顺序。预填当前根路径时按字面转义 glob 元字符。规则色不写 session，改规则即时影响既有 tab；加载时清洗手改配置与旧会话的非法色键。
 - **全局 diff 查看偏好**：`store.Config.Diff`（config.json，归 application、所有 tab 共享）只有三个值：统一/分栏、展开未修改、目录入口的「查看 diff」；打开 diff/文件只读配置，显式切换控件才写内存并同步落盘。history 详情与主 diff 共用布局值。无配置文件/损坏/非法 layout 按默认值（统一、折叠、不勾选）。
 - **模型变更收尾**：扫描与 watch 合并落到 `applyChangedModel`——先重建派生（`changeByAbs` 决定「查看 diff」分流，`projects.rebuild` 重建项目卡改动计数并裁剪已消失仓库的状态），再让打开中的 diff 跟随模型（`reconcileOpenDiff`：同分区不动、分区改变 `adopt` 后重读、目录入口改动消失回落只读、否则关闭），最后重建侧栏行。`git.CollectChangesChecked` 返回读取失败的仓库，失败仓库沿用上一版条目，避免瞬态 git 错误被当成「改动消失」。
@@ -50,9 +52,9 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **通用模态**：`dialog.go` 的 `showDialog` 统一标题/副标题、分隔线、正文与底部动作；`dialogCard` 统一正文滚动卡片（Surface + 内边距，右侧留 14px 给覆盖式滚动条），错误弹窗与 fetch 进度模态共用。
 - **右栏项目卡 + 文件树**：工作区页 diff 列表（左）｜主区（中）｜右栏（项目卡上、文件树下的上下 Split）；历史页为提交列表/详情 + 同一右栏，右栏跨两页常驻。外层 Split 的 size 绑右栏宽度（默认 320），工作区页内层绑左栏；项目卡按 `ws.repos` 稳定排序，区域独立滚动，默认高 240、可拖。卡片第二行的远程操作徽标占用 upstream/跟踪计数位、改动总数常显；重名仓库回退完整路径；当前项目从扫描结果消失时自动切默认仓库并失效历史。项目区头行统计与 diff 面板共用 `panelStats`。卡片分支状态由 `repoPane` 独立加载/裁剪，`invalidateCommits` 不再清空；无上游/上游已删除/无分支禁用 pull，读取失败按未知处理。进入历史页自动把当前卡片滚入可视区；历史页点文件自动切回工作区再打开。
 - **分支状态刷新**：`repoPane.ensureStatuses` 在右栏渲染帧补读缺失/过期状态（headless 不自动发 git 读，测试显式触发）；扫描变化/切 tab 标记过期，手动刷新、焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。读取结果用 `ReadBranchStatusesChecked` 保留每仓库错误，区分「读取失败」与「确实无分支」。
-- **全局搜索浮层**：`searchOverlay` 声明窗口级快捷键 Ctrl+Shift+F（焦点在任何位置都能唤出）；`ui.Modal` 自带 Esc/点遮罩关闭并在 `Dismissed` 帧回调，宿主在该帧走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
+- **全局搜索浮层**：`searchOverlay` 用 `ui.Shortcut` 声明窗口级 Ctrl+Shift+F（焦点在任何位置都能唤出）；`ui.Dialog` 的开关是 signal，Esc/点遮罩关闭后由 Watch 走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
 
 ## 参考文档
 
 - MyGo 指南：<https://mygo.egoist.dev/llms.txt>（每页加 `.md` 是 Markdown 版）
-- MyGo 组件文档索引：[docs/context/mygo-ui-docs.md](context/mygo-ui-docs.md)
+- MyGo 组件文档索引（0.11 时代，已归档）：[docs/archive/mygo-ui-docs-0.11.md](archive/mygo-ui-docs-0.11.md)

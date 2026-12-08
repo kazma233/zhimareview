@@ -43,10 +43,39 @@ func changeAt(t *testing.T, ws *workspace, path string) git.Change {
 // scanWorkspace 让 ws 进入 root 工作区态并完成一次扫描。
 func scanWorkspace(t *testing.T, ws *workspace, root string) {
 	t.Helper()
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
+}
+
+// 统一/分栏切换必须重挂 DiffView；重挂后两侧内容仍要画出来。复用同一个
+// DiffState 会让旧 editor 的清理清空新挂载的 Context，新侧只剩空白。
+func TestDiffLayoutSwitchKeepsContent(t *testing.T) {
+	root := diffFixture(t)
+	ws := newWorkspace(nil)
+	scanWorkspace(t, ws, root)
+	ws.openDiff(changeAt(t, ws, "a.txt"))
+	waitDiffLoaded(t, ws)
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	assertDiffLinePainted(t, tt, "A")
+	assertNoUntracked(t, tt)
+
+	if err := tt.Click("分栏"); err != nil {
+		t.Fatalf("click 分栏: %v", err)
+	}
+	tt.Frame()
+	assertDiffLinePainted(t, tt, "A")
+	assertNoUntracked(t, tt)
+
+	if err := tt.Click("统一"); err != nil {
+		t.Fatalf("click 统一: %v", err)
+	}
+	tt.Frame()
+	assertDiffLinePainted(t, tt, "A")
+	assertNoUntracked(t, tt)
 }
 
 // 三个偏好都是全局的：显式切换即落盘；重启后打开任意文件都按同一份偏好。
@@ -140,12 +169,13 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 	userDir := t.TempDir()
 	a := newApplication(userDir)
 	ws := a.activeTab()
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.activeRepo = root
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.hist.all = commits
 	ws.hist.commits = commits
+	ws.setCommits()
 	ws.hist.allLoaded = true
 	ws.hist.done = true
 	ws.hist.sel = 0
@@ -160,6 +190,8 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 	if got := ws.hist.diffs[0].Layout; got != editor.DiffUnified {
 		t.Fatalf("initial history layout = %v, want unified", got)
 	}
+	assertDiffLinePainted(t, tt, "changed")
+	assertNoUntracked(t, tt)
 
 	// 历史页切换分栏：全局配置更新、落盘，详情渲染跟随
 	if err := tt.Click("分栏"); err != nil {
@@ -172,6 +204,8 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 	if got := ws.hist.diffs[0].Layout; got != editor.DiffSplit {
 		t.Errorf("history layout = %v, want split", got)
 	}
+	assertDiffLinePainted(t, tt, "changed")
+	assertNoUntracked(t, tt)
 	if cfg := store.LoadConfig(userDir); cfg.Diff.Layout != 1 {
 		t.Errorf("persisted layout = %d, want split", cfg.Diff.Layout)
 	}

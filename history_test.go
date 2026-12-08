@@ -71,14 +71,14 @@ func TestFetchRepoReloadsCommits(t *testing.T) {
 	pushCommit(t, origin, "remote.txt", "remote\n", "remote work")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = work
 	repos := git.FindRepos(work)
 	ws.applyScanState(work, repos, git.CollectChanges(repos))
 	if ws.activeRepo != work {
 		t.Fatalf("activeRepo = %q, want %q", ws.activeRepo, work)
 	}
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.loadCommits()
 	if len(ws.hist.commits) != 1 || ws.hist.commits[0].Subject != "init" {
 		t.Fatalf("commits = %+v, want only init before fetch", ws.hist.commits)
@@ -102,11 +102,11 @@ func TestPullRepoFastForwards(t *testing.T) {
 	pushCommit(t, origin, "remote.txt", "remote\n", "remote work")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = work
 	repos := git.FindRepos(work)
 	ws.applyScanState(work, repos, git.CollectChanges(repos))
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.loadCommits()
 
 	ws.pullRepo(ws.activeRepo, false)
@@ -137,11 +137,11 @@ func TestPullRepoFailureKeepsError(t *testing.T) {
 	pushCommit(t, origin, "remote.txt", "remote\n", "remote work")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = work
 	repos := git.FindRepos(work)
 	ws.applyScanState(work, repos, git.CollectChanges(repos))
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.loadCommits()
 
 	ws.pullRepo(ws.activeRepo, false)
@@ -168,11 +168,11 @@ func TestPullRepoRebase(t *testing.T) {
 	pushCommit(t, origin, "remote.txt", "remote\n", "remote work")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = work
 	repos := git.FindRepos(work)
 	ws.applyScanState(work, repos, git.CollectChanges(repos))
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.loadCommits()
 
 	ws.pullRepo(ws.activeRepo, true)
@@ -195,8 +195,8 @@ func TestPullRepoRebase(t *testing.T) {
 func TestCommitLoadGeneration(t *testing.T) {
 	repo := "/r/a"
 	ws := newWorkspace(nil)
-	ws.mode = "work"
-	ws.mainTab = 1
+	ws.setMode("work")
+	ws.setMainTab(1)
 	ws.activeRepo = repo
 	ws.hist.gen = 2
 	ws.hist.all = []git.CommitRow{{Hash: "fresh"}}
@@ -211,7 +211,7 @@ func TestCommitLoadGeneration(t *testing.T) {
 	ws.hist.gen = 3
 	ws.hist.loading = true
 	ws.hist.fetching = true
-	ws.mainTab = 0
+	ws.setMainTab(0)
 	ws.applyCommits(3, repo, nil, nil)
 	ws.applyCommitPage(3, repo, []git.CommitRow{{Hash: "late"}}, nil)
 	if ws.hist.loading || ws.hist.fetching {
@@ -225,9 +225,9 @@ func TestCommitLoadGeneration(t *testing.T) {
 // 历史页远程操作在右栏项目卡；历史左列不再有仓库下拉与 fetch/pull。
 func TestHistoryRemoteControls(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
 	ws.activeRepo = "D:/repos/a"
 	ws.projects.status = map[string]repoBranch{
@@ -236,7 +236,7 @@ func TestHistoryRemoteControls(t *testing.T) {
 	ws.rebuildDerived()
 	ws.hist.loading = true // 阻止渲染帧触发真实 git 读取
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	for _, label := range []string{"项目", "a", "fetch", "pull", "全部 fetch", "merge", "刷新", "main", "↑2 ↓3"} {
 		if !tt.HasText(label) {
 			t.Errorf("texts = %q, want %q", tt.Texts(), label)
@@ -247,10 +247,10 @@ func TestHistoryRemoteControls(t *testing.T) {
 			t.Errorf("history page must not have a repo combo: %+v", info)
 		}
 	}
-	if _, ok := tt.Access("pull 变体 a"); !ok {
+	if _, ok := tt.AccessNamed("pull 变体 a"); !ok {
 		t.Errorf("pull rebase caret missing: %v", tt.AccessAll())
 	}
-	if _, ok := tt.Access("搜索提交"); !ok {
+	if _, ok := tt.AccessNamed("搜索提交"); !ok {
 		t.Errorf("search field missing: %v", tt.AccessAll())
 	}
 }
@@ -299,10 +299,10 @@ func TestLoadAllCommitsForSearch(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.activeRepo = root
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	// 模拟只加载了第一页
 	ws.hist.all = []git.CommitRow{{Hash: "stale", Subject: "init"}}
 	ws.hist.query = "third"
@@ -323,10 +323,10 @@ func TestLoadAllCommitsForSearch(t *testing.T) {
 // 全量加载失败：保留已加载页、停止自动重试并反馈错误。
 func TestLoadAllCommitsFailure(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/missing"
 	ws.activeRepo = "D:/missing"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.hist.query = "fix"
 	ws.hist.all = []git.CommitRow{{Hash: "kept", Subject: "kept"}}
 
@@ -345,25 +345,26 @@ func TestLoadAllCommitsFailure(t *testing.T) {
 // 搜索框输入后列表按 message 过滤并显示匹配数。
 func TestHistorySearchFieldFilters(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = "D:/repos/a"
 	ws.hist.all = []git.CommitRow{
 		{Hash: "h1", ShortHash: "h1", Author: "Alice", Date: "2026-11-16", Subject: "fix parser"},
 		{Hash: "h2", ShortHash: "h2", Author: "Bob", Date: "2026-11-15", Subject: "docs update"},
 	}
 	ws.hist.commits = ws.hist.all
+	ws.setCommits()
 	ws.hist.allLoaded = true // 阻止搜索触发真实的全量加载
 	ws.hist.done = true
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	info, ok := tt.Access("搜索提交")
+	info, ok := tt.AccessNamed("搜索提交")
 	if !ok {
 		t.Fatalf("search field missing: %v", tt.AccessAll())
 	}
-	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: float32(info.Bounds.X + info.Bounds.W/2), Y: float32(info.Bounds.Y + info.Bounds.H/2)})
 	tt.Frame()
 	tt.Type("fix")
 	tt.Frame()
@@ -379,6 +380,38 @@ func TestHistorySearchFieldFilters(t *testing.T) {
 	}
 	if tt.HasText("docs update") {
 		t.Error("non-matching commit still visible")
+	}
+}
+
+// 搜索逐键过滤时必须保住搜索框焦点：详情重建前的落焦点只针对详情内的
+// 旧 editor，不能把正在输入的搜索框抢走。
+func TestHistorySearchKeepsFocus(t *testing.T) {
+	a := workApp("/tmp/repo")
+	ws := a.activeTab()
+	ws.setMainTab(1)
+	ws.activeRepo = "/tmp/repo"
+	ws.hist.all = []git.CommitRow{
+		{Hash: "h1", ShortHash: "h1", Author: "Alice", Date: "2026-11-16", Subject: "fix parser"},
+		{Hash: "h2", ShortHash: "h2", Author: "Bob", Date: "2026-11-15", Subject: "docs update"},
+	}
+	ws.hist.commits = ws.hist.all
+	ws.setCommits()
+	ws.hist.allLoaded = true
+	ws.hist.done = true
+
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	if err := tt.Focus("搜索提交"); err != nil {
+		t.Fatalf("focus search: %v", err)
+	}
+	tt.Frame()
+	tt.Type("f")
+	tt.Type("ix")
+	if ws.hist.query != "fix" {
+		t.Fatalf("query = %q, want fix (focus left the search field)", ws.hist.query)
+	}
+	if !tt.Focused("搜索提交") {
+		t.Fatal("search field lost focus while typing")
 	}
 }
 
@@ -408,7 +441,7 @@ func TestBranchStatusParts(t *testing.T) {
 // 项目卡：显示仓库名、分支/ahead-behind、改动数；点击切换当前仓库。
 func TestProjectCardsShowBranchAndSelect(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{
 		{Path: "D:/repos/demo-repo", Name: "demo-repo", Rel: "demo-repo"},
@@ -426,7 +459,7 @@ func TestProjectCardsShowBranchAndSelect(t *testing.T) {
 		"D:/repos/third-repo": {st: git.BranchStatus{Branch: "feature/login", Upstream: "origin/feature/login", Ahead: 3}, ok: true},
 	}
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	for _, want := range []string{"项目", "demo-repo", "other-repo", "third-repo",
 		"transfer_data_app_refresh", "↑1 ↓2", "main", "feature/login", "↑3", "1 处改动"} {
@@ -456,7 +489,7 @@ func TestProjectCardsShowBranchAndSelect(t *testing.T) {
 func TestProjectCardPullAvailability(t *testing.T) {
 	mk := func(statuses map[string]repoBranch) *ui.Tester {
 		ws := newWorkspace(nil)
-		ws.mode = "work"
+		ws.setMode("work")
 		ws.root = "D:/repos"
 		ws.repos = []git.Repo{
 			{Path: "D:/repos/ok", Name: "ok", Rel: "ok"},
@@ -468,7 +501,7 @@ func TestProjectCardPullAvailability(t *testing.T) {
 		ws.activeRepo = "D:/repos/ok"
 		ws.rebuildDerived()
 		ws.projects.status = statuses
-		return ui.NewTester(ws.view, 1180, 800)
+		return newWorkspaceTester(ws, 1180, 800)
 	}
 	tt := mk(map[string]repoBranch{
 		"D:/repos/ok":       {st: git.BranchStatus{Branch: "main", Upstream: "origin/main"}, ok: true},
@@ -479,7 +512,7 @@ func TestProjectCardPullAvailability(t *testing.T) {
 	})
 	pull := func(name string) ui.AccessInfo {
 		t.Helper()
-		info, ok := tt.Access("pull " + name)
+		info, ok := tt.AccessNamed("pull " + name)
 		if !ok {
 			t.Fatalf("pull button for %s missing: %v", name, tt.AccessAll())
 		}
@@ -509,17 +542,18 @@ func TestProjectCardPullAvailability(t *testing.T) {
 // 复制 hash：提交列表行右键写入完整哈希。
 func TestCopyCommitHash(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = "D:/repos/a"
 	ws.hist.all = []git.CommitRow{{Hash: "abcdef123456", ShortHash: "abcdef1", Author: "a", Date: "d", Subject: "s"}}
 	ws.hist.commits = ws.hist.all
+	ws.setCommits()
 	ws.hist.allLoaded = true
 	ws.hist.done = true
 	ws.hist.sel = 0
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("abcdef1"); err != nil {
 		t.Fatal(err)
@@ -530,5 +564,32 @@ func TestCopyCommitHash(t *testing.T) {
 	tt.Frame()
 	if got := tt.Clipboard(); got != "abcdef123456" {
 		t.Errorf("clipboard = %q, want full hash", got)
+	}
+}
+
+// 点提交行只应选中并加载详情，不能因选中 Watch 重建后重放初始值而自激。
+func TestCommitClickDoesNotLoop(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	ws.setMainTab(1)
+	ws.repos = []git.Repo{{Path: "D:/repos/group/ra", Name: "ra", Rel: "group/ra"}}
+	ws.activeRepo = "D:/repos/group/ra"
+	ws.rebuildDerived()
+	ws.hist.all = []git.CommitRow{{
+		Hash: "abc123def456", ShortHash: "abc123d", Author: "alice",
+		Date: "2026-11-16", Subject: "fix: sample subject",
+	}}
+	ws.hist.commits = ws.hist.all
+	ws.setCommits()
+	ws.hist.done = true
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	if err := tt.Click("abc123d"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ws.hist.sel != 0 || ws.hist.selSig.Peek() != "abc123def456" {
+		t.Fatalf("selection = %d %q, want first commit", ws.hist.sel, ws.hist.selSig.Peek())
 	}
 }

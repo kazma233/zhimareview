@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
@@ -29,6 +30,8 @@ type fetchRepoItem struct {
 // start/markStart/markDone/applyResults。模态关掉不取消后台 fetch，
 // 完成时再按模态是否仍打开决定错误落点。
 type fetchAllPane struct {
+	rev     *ui.Signal[int]
+	openSig *ui.Signal[bool]
 	open    bool
 	running bool
 	items   []fetchRepoItem
@@ -36,7 +39,23 @@ type fetchAllPane struct {
 	failed  int
 }
 
+// bump 让进度模态按仓库级回调增量重建，不依赖整页重建。
+func (f *fetchAllPane) bump() {
+	if f.rev == nil {
+		return
+	}
+	f.rev.Set(f.rev.Peek() + 1)
+}
+
 // start 重置为一次新的全量 fetch：打开模态，所有仓库先标为等待。
+// setOpen 同步浮层开合信号；进度重建只动 rev，不重建对话框壳。
+func (f *fetchAllPane) setOpen(open bool) {
+	f.open = open
+	if f.openSig != nil {
+		f.openSig.Set(open)
+	}
+}
+
 func (f *fetchAllPane) start(repos []git.Repo) {
 	f.open = true
 	f.running = true
@@ -46,6 +65,10 @@ func (f *fetchAllPane) start(repos []git.Repo) {
 	for i, repo := range repos {
 		f.items[i] = fetchRepoItem{repo: repo}
 	}
+	f.bump()
+	if f.openSig != nil {
+		f.openSig.Set(true)
+	}
 }
 
 // markStart 把仓库从等待改为进行中；重复回调不覆盖已落地状态。
@@ -53,6 +76,7 @@ func (f *fetchAllPane) markStart(repoPath string) {
 	for i := range f.items {
 		if f.items[i].repo.Path == repoPath && f.items[i].state == fetchWaiting {
 			f.items[i].state = fetchRunning
+			f.bump()
 			return
 		}
 	}
@@ -75,6 +99,7 @@ func (f *fetchAllPane) markDone(res git.FetchResult) {
 			f.failed++
 		}
 		f.done++
+		f.bump()
 		return
 	}
 }
@@ -92,6 +117,7 @@ func (f *fetchAllPane) applyResults(results []git.FetchResult) {
 		f.markDone(res)
 	}
 	f.running = false
+	f.bump()
 }
 
 // errorText 是失败仓库的完整错误（复制按钮用）。
@@ -117,7 +143,7 @@ func fetchFailureLine(repo *git.Repo, errText string) string {
 func (ws *workspace) fetchAllRepos() {
 	if ws.fetchAll.running {
 		// 运行中再次点击 = 重新打开进度模态，不重复发起 fetch
-		ws.fetchAll.open = true
+		ws.fetchAll.setOpen(true)
 		return
 	}
 	if ws.projects.anyBusy() || len(ws.repos) == 0 {
@@ -156,7 +182,7 @@ func (ws *workspace) fetchAllRepos() {
 func (ws *workspace) applyFetchAll(root string, results []git.FetchResult) {
 	if ws.root != root || ws.mode != "work" {
 		ws.fetchAll.running = false
-		ws.fetchAll.open = false
+		ws.fetchAll.setOpen(false)
 		ws.projects.fetchAllResults = false
 		return
 	}
@@ -196,72 +222,84 @@ func (ws *workspace) applyFetchAll(root string, results []git.FetchResult) {
 // fetchAllDialog 是「全部 fetch」的进度模态：总进度条 + 逐仓库状态，
 // 失败仓库直接展开完整错误正文。关闭按钮/背景/Esc 只收起模态，不取消
 // 后台 fetch；完成时若模态已关且失败，错误回落到错误弹窗。
-func fetchAllDialog(c *ui.Context, ws *workspace) {
+func fetchAllDialog(ws *workspace) {
+	c := ui.Current()
 	f := &ws.fetchAll
-	if !f.open {
-		return
-	}
-	tk := appTokens(c)
-	showDialog(c, &f.open, dialogOptions{
-		title:    "全部 fetch",
-		subtitle: fetchAllSubtitle(f),
-		tone:     tk.Text,
-		body: func() {
-			total := len(f.items)
-			color := tk.StatusAdd
-			switch {
-			case f.running:
-				color = tk.Accent
-			case f.failed > 0:
-				color = tk.Danger
+	ui.DynamicOn(f.openSig.Get, func(isOpen bool) {
+		if !isOpen {
+			return
+		}
+		tk := appTokens()
+		open := ui.NewSignal(true)
+		ui.Watch(open.Get, func(v, _ bool) {
+			if !v {
+				f.setOpen(false)
+				if ws.app != nil {
+					ws.app.bump()
+				}
 			}
-			ui.Column(c).FillWidth().Gap(tk.Space(2)).Children(func() {
-				ui.Row(c).FillWidth().Gap(tk.Space(2)).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(color).Shrink(0)
-					ui.Text(c, fmt.Sprintf("已处理 %d/%d", f.done, total)).
-						FontSize(tk.FontSM).TextColor(tk.Muted)
+		})
+		ui.DynamicOn(f.rev.Get, func(int) {
+			showDialog(open, dialogOptions{
+				title:    "全部 fetch",
+				subtitle: fetchAllSubtitle(f),
+				tone:     tk.Text,
+				body: func() {
+					total := len(f.items)
+					color := tk.StatusAdd
+					switch {
+					case f.running:
+						color = tk.Accent
+					case f.failed > 0:
+						color = tk.Danger
+					}
+					ui.Column().Style(style.Width(style.Fill), style.Gap(tk.Space(2))).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(color), style.NoShrink(true))
+							ui.Textf("已处理 %d/%d", f.done, total).
+								Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
+							if f.failed > 0 {
+								ui.Textf("%d 个失败", f.failed).
+									Style(style.FontSize(tk.FontSM), style.TextColor(tk.Danger))
+							}
+							ui.Spacer()
+							if f.running {
+								ui.Spinner().Style(style.TextColor(tk.Accent))
+							}
+						})
+						if total > 0 {
+							ui.ProgressBar(float64(f.done) / float64(total)).Style(style.TextColor(color))
+						}
+						// 仓库多或错误长时在框内滚动；卡片右侧内边距给覆盖式滚动条让位
+						dialogCard("fetch-all-list", 340, func() {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(tk.Space(2.5))).Children(func() {
+								for i := range f.items {
+									fetchItemView(tk, &f.items[i])
+								}
+							})
+						})
+					})
+				},
+				actions: func() {
 					if f.failed > 0 {
-						ui.Text(c, fmt.Sprintf("%d 个失败", f.failed)).
-							FontSize(tk.FontSM).TextColor(tk.Danger)
+						ui.Button("复制错误").OnClick(func() {
+							c.WriteClipboardThen(f.errorText(), func(err error) {
+								if err != nil {
+									c.Toast("复制失败")
+								} else {
+									c.Toast("已复制 fetch 错误")
+								}
+							})
+						})
 					}
-					ui.Spacer(c)
 					if f.running {
-						ui.Spinner(c).TextColor(tk.Accent)
+						ui.Button("隐藏").OnClick(func() { open.Set(false) })
+					} else {
+						ui.PrimaryButton("关闭").OnClick(func() { open.Set(false) })
 					}
-				})
-				if total > 0 {
-					ui.Progress(c, float64(f.done)/float64(total)).TextColor(color)
-				}
-				// 仓库多或错误长时在框内滚动；卡片右侧内边距给覆盖式滚动条让位
-				dialogCard(c, "fetch-all-list", 340, func() {
-					ui.Column(c).FillWidth().Gap(tk.Space(2.5)).Children(func() {
-						for i := range f.items {
-							fetchItemView(c, tk, &f.items[i])
-						}
-					})
-				})
+				},
 			})
-		},
-		actions: func() {
-			if f.failed > 0 {
-				if ui.Button(c, "复制错误").Clicked() {
-					c.WriteClipboardThen(f.errorText(), func(err error) {
-						if err != nil {
-							c.Toast("复制失败")
-						} else {
-							c.Toast("已复制 fetch 错误")
-						}
-					})
-				}
-			}
-			if f.running {
-				if ui.Button(c, "隐藏").Clicked() {
-					f.open = false
-				}
-			} else if ui.PrimaryButton(c, "关闭").Clicked() {
-				f.open = false
-			}
-		},
+		})
 	})
 }
 
@@ -278,7 +316,7 @@ func fetchAllSubtitle(f *fetchAllPane) string {
 }
 
 // fetchItemView 是一行仓库进度；失败时把 git 的多行提示原样展开。
-func fetchItemView(c *ui.Context, tk tokens, it *fetchRepoItem) {
+func fetchItemView(tk tokens, it *fetchRepoItem) {
 	label, color := "等待中", tk.Muted
 	switch it.state {
 	case fetchRunning:
@@ -288,21 +326,17 @@ func fetchItemView(c *ui.Context, tk tokens, it *fetchRepoItem) {
 	case fetchFailed:
 		label, color = "失败", tk.Danger
 	}
-	ui.Column(c).FillWidth().Gap(tk.Space(1.5)).Children(func() {
-		ui.Row(c).FillWidth().Gap(tk.Space(2)).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(color).Shrink(0)
-			ui.Text(c, repoDisplayName(&it.repo)).Font(monoFont()).FontSize(tk.FontMD).
-				Grow(1).SingleLine().TruncateMiddle().Tooltip(it.repo.Path)
-			ui.Text(c, label).FontSize(tk.FontXS).TextColor(color).
-				Background(color.Alpha(0.12)).Padding(2, 7).Radius(tk.BadgeRadius).Shrink(0)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(tk.Space(1.5))).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(color), style.NoShrink(true))
+			ui.Text(repoDisplayName(&it.repo)).Style(style.Font(monoFont()), style.FontSize(tk.FontMD), style.Grow(1), style.SingleLine(true)).TruncateMiddle().Tooltip(it.repo.Path)
+			ui.Text(label).Style(style.FontSize(tk.FontXS), style.TextColor(color), style.Background(color.Alpha(0.12)), style.Padding(2, 7), style.Radius(tk.BadgeRadius), style.NoShrink(true))
 		})
 		if it.err == "" {
 			return
 		}
-		ui.Column(c).FillWidth().Padding(tk.Space(2), tk.Space(2.5)).
-			Background(tk.Danger.Alpha(0.08)).Border(1, tk.Danger.Alpha(0.18)).
-			Radius(tk.BadgeRadius).Gap(2).Children(func() {
-			dialogMonoLines(c, it.err, tk.FontXS, tk.Danger)
+		ui.Column().Style(style.Width(style.Fill), style.Padding(tk.Space(2), tk.Space(2.5)), style.Background(tk.Danger.Alpha(0.08)), style.BorderWidth(1), style.BorderColor(tk.Danger.Alpha(0.18)), style.Radius(tk.BadgeRadius), style.Gap(2)).Children(func() {
+			dialogMonoLines(it.err, tk.FontXS, tk.Danger)
 		})
 	})
 }

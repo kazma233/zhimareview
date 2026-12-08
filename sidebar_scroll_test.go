@@ -19,7 +19,7 @@ import (
 func scrollWorkspace(t *testing.T, n int) *workspace {
 	t.Helper()
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
 	repos := []git.Repo{{Path: "D:/repos/demo", Name: "demo", Rel: ""}}
 	changes := make([]git.Change, 0, n)
@@ -36,7 +36,7 @@ func scrollWorkspace(t *testing.T, n int) *workspace {
 // wheelAtSidebar 在左栏内容区滚一格并等滚轮滑行动画落定。
 func wheelAtSidebar(t *testing.T, tt *ui.Tester, dy float32) {
 	t.Helper()
-	tt.Scroll(150, 400, 0, dy)
+	tt.Scroll(ui.Point{X: float32(150), Y: float32(400)}, 0, dy)
 	tt.Advance(300 * time.Millisecond)
 }
 
@@ -44,7 +44,7 @@ func wheelAtSidebar(t *testing.T, tt *ui.Tester, dy float32) {
 // 目录树在窗口末端，滚轮要落在它的视口里。
 func wheelAtDirPane(t *testing.T, tt *ui.Tester, dy float32) {
 	t.Helper()
-	tt.Scroll(960, 400, 0, dy)
+	tt.Scroll(ui.Point{X: float32(960), Y: float32(400)}, 0, dy)
 	tt.Advance(300 * time.Millisecond)
 }
 
@@ -72,7 +72,7 @@ func assertScrollCycleAt(t *testing.T, tt *ui.Tester, down, far string, wheel fu
 func TestSidebarScrollsChangesTree(t *testing.T) {
 	ws := scrollWorkspace(t, 120)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "f000.txt", "f040.txt", wheelAtSidebar)
 }
@@ -80,9 +80,9 @@ func TestSidebarScrollsChangesTree(t *testing.T) {
 // 改动列表布局：同一 List 模式的另一套拍平。
 func TestSidebarScrollsFlatList(t *testing.T) {
 	ws := scrollWorkspace(t, 120)
-	ws.tree.layout = true
+	ws.setTreeLayout(true)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "demo/f000.txt", "demo/f040.txt", wheelAtSidebar)
 }
@@ -96,7 +96,7 @@ func TestSidebarScrollsDirTree(t *testing.T) {
 		}
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = dir
 	// 目录模式状态（dirs.cache/dirs.loading）由 applyScanState 初始化，
 	// 这里空扫描只是走初始化分支，仓库发现为空不影响目录树
@@ -105,7 +105,7 @@ func TestSidebarScrollsDirTree(t *testing.T) {
 
 	// 窗口加宽到三栏：目录树在窗口末端，滚轮落点也跟着换（空扫描没有
 	// 改动行，左栏是空态，f000.txt 只在右栏）
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "f000.txt", "f040.txt", wheelAtDirPane)
 }
@@ -115,7 +115,7 @@ func TestSidebarScrollsDirTree(t *testing.T) {
 func TestSidebarScrollsModerateRows(t *testing.T) {
 	ws := scrollWorkspace(t, 40)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "f000.txt", "f030.txt", wheelAtSidebar)
 }

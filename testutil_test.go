@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
 
@@ -35,6 +36,42 @@ func waitFileLoaded(t *testing.T, ws *workspace) {
 	t.Helper()
 	waitFor(t, func() bool { return ws.dirs.file != nil && !ws.dirs.file.loading && ws.dirs.file.kind == "text" },
 		5*time.Second, "file not loaded")
+}
+
+// assertNoUntracked 断言视图构建没有在绑定外读窗口值（Theme/Preferences
+// 等）；dev 运行时 mygo 会把这类读取打成警告。
+func assertNoUntracked(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked window reads: %v", u)
+	}
+}
+
+// assertDiffLinePainted 断言 diff 里某一行真的画出了新增行底色。布局切换
+// 重挂编辑器时，若旧实例的清理清空了新挂载的 Context，行仍留在无障碍树里，
+// 但画布是空白——只查文本/节点发现不了。
+func assertDiffLinePainted(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	var bounds ui.Rect
+	found := false
+	for _, n := range tt.Access().Nodes {
+		if n.Label != label || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
+			continue
+		}
+		bounds = ui.Rect{X: float32(n.Bounds.X), Y: float32(n.Bounds.Y), W: float32(n.Bounds.W), H: float32(n.Bounds.H)}
+		found = true
+	}
+	if !found {
+		t.Fatalf("diff line %q missing from the accessibility tree", label)
+	}
+	img := tt.Image()
+	for x := int(bounds.X) + 2; x < int(bounds.X+bounds.W)-2; x += 8 {
+		c := img.RGBAAt(x, int(bounds.Y+bounds.H/2))
+		if c.G > c.R+8 && c.G > c.B+8 {
+			return
+		}
+	}
+	t.Errorf("diff line %q not painted (bounds %+v)", label, bounds)
 }
 
 // gitInit 在 dir 建带基线提交（base.txt）的仓库（main 包测试的本地夹具）。

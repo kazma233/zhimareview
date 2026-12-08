@@ -4,40 +4,39 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/store"
 )
 
 // pickView 是入口选择态：选目录按钮 + 最近目录列表（有序、超出高度滚动）。
-func (ws *workspace) pickView(c *ui.Context) {
-	tk := appTokens(c)
+func (ws *workspace) pickView() {
+	tk := appTokens()
 	// 交叉轴居中让标题与按钮水平居中；主轴从顶开始，剩余高度让给列表区
-	ui.Column(c).Fill().AlignItems(ui.Center).Gap(12).Padding(24).Children(func() {
-		ui.Text(c, "zhimareview").FontSize(tk.FontXL).Bold()
-		ui.Text(c, "选择一个目录，扫描其中所有 git 仓库").TextColor(tk.Muted)
-		if ui.PrimaryButton(c, "选择目录…").Clicked() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
+		ui.Text("zhimareview").Style(s.FontSize(tk.FontXL), s.FontWeight(s.Bold))
+		ui.Text("选择一个目录，扫描其中所有 git 仓库").Style(s.TextColor(tk.Muted))
+		ui.PrimaryButton("选择目录…").OnClick(func() {
 			ws.browse()
-		}
+		})
 
 		if len(ws.recent) > 0 {
 			// 列表区固定宽、Grow 占剩余高度：行数超出视口在 Scroll 里滚动，
 			// 上限（50 条）由 store 层保证
-			ui.Column(c).Width(640).Grow(1).PaddingY(12).Gap(6).Children(func() {
-				ui.Text(c, "最近使用").FontSize(tk.FontSM).FontWeight(600).TextColor(tk.Muted)
-				ui.Scroll(c.Key("recent-scroll")).Fill().Children(func() {
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Column().Style(s.Width(640), s.Grow(1), s.Padding(12, 0, 12, 0), s.Gap(6)).Children(func() {
+				ui.Text("最近使用").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
+				ui.ScrollView().Key("recent-scroll").Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 						for i, dir := range ws.recent {
-							row := ui.Button(c, "").FillWidth().Padding(8, 12).Radius(8).Background(tk.Surface).Border(1, tk.Border)
+							row := ui.Button("").Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border))
 							row.Children(func() {
 								// 有序列表：行首序号右对齐固定宽，两位数（≤50）也对齐
-								ui.Textf(c, "%d", i+1).Font(monoFont()).FontSize(tk.FontSM).
-									TextColor(tk.Muted).Width(24).TextAlign(ui.End)
-								ui.Text(c, dir).Font(monoFont()).FontSize(tk.FontMD).
-									SingleLine().ClipX().Grow(1)
+								ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.Width(24), s.TextAlign(s.End))
+								ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
 							})
-							if row.Clicked() {
+							row.OnClick(func() {
 								ws.chooseDir(dir)
-							}
+							})
 						}
 					})
 				})
@@ -67,7 +66,7 @@ func (ws *workspace) loadRecent() {
 // 帧内同步调用窗口 API（hop 主线程队列）会死锁，见 syncTitle。
 func (ws *workspace) chooseDir(dir string) {
 	ws.root = dir
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.clearErr()
 	ws.activeRepo = ""
 	ws.app.syncTitle()

@@ -46,14 +46,14 @@ func TestChangeListRowMenus(t *testing.T) {
 		{RepoPath: root + "/group/a", RepoRel: "group/a", Path: "loose.txt", Section: "untracked", Code: "?"},
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.repos = repos
 	ws.changes = changes
 	ws.activeRepo = repos[0].Path
 	ws.rebuildDerived()
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
 	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "复制路径", "复制名称")
@@ -87,7 +87,8 @@ func TestChangeListRowMenus(t *testing.T) {
 	}
 
 	// 平铺布局：行显示完整相对路径，复制名称仍是文件名
-	ws.tree.layout = true
+	ws.setTreeLayout(true)
+	bumpSig(&ws.tree.rev)
 	tt.Frame()
 	if err := tt.RightClick("group/a/src/app.go"); err != nil {
 		t.Fatal(err)
@@ -119,7 +120,7 @@ func TestDirListRowMenus(t *testing.T) {
 		{RepoPath: root + "/group/b", RepoRel: "group/b", Path: "main.go", Section: "unstaged", Code: "M"},
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.repos = repos
 	ws.changes = changes
@@ -138,7 +139,7 @@ func TestDirListRowMenus(t *testing.T) {
 	}
 	ws.dirs.rebuildRows(root, changes)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
 	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "复制路径", "复制名称")
@@ -159,12 +160,12 @@ func TestRevertFileFromRowMenu(t *testing.T) {
 	write(t, root+"/loose.txt", "loose\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.RightClick("loose.txt"); err != nil {
@@ -218,7 +219,7 @@ func TestRevertFileClosesOpenViews(t *testing.T) {
 	write(t, root+"/loose.txt", "loose\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -257,7 +258,7 @@ func TestStageDirFromRowMenu(t *testing.T) {
 	write(t, root+"/base.txt", "base\nchanged\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -266,7 +267,7 @@ func TestStageDirFromRowMenu(t *testing.T) {
 	base := *ws.changeForAbs(root + "/base.txt")
 	ws.openDiff(base)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("src"); err != nil {
 		t.Fatal(err)
@@ -310,14 +311,14 @@ func TestStageDirFlipsOpenDiff(t *testing.T) {
 	write(t, root+"/src/f.txt", "f\nchanged\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ch := *ws.changeForAbs(root + "/src/f.txt")
 	ws.openDiff(ch)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("src"); err != nil {
 		t.Fatal(err)
@@ -334,18 +335,19 @@ func TestStageDirFlipsOpenDiff(t *testing.T) {
 // 提交列表行右键：复制 hash 与 revert；合并提交 revert 禁用。
 func TestCommitRowMenu(t *testing.T) {
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = "D:/repos"
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = "D:/repos/a"
 	ws.hist.all = []git.CommitRow{
 		{Hash: "abcdef123456", ShortHash: "abcdef1", Author: "a", Date: "d", Subject: "s"},
 		{Hash: "fedcba654321", ShortHash: "fedcba6", Author: "a", Date: "d", Subject: "merge x", Merge: true},
 	}
 	ws.hist.commits = ws.hist.all
+	ws.setCommits()
 	ws.hist.done = true
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
 	wantMenu(t, menuLabels(t, tt, "abcdef1"), "复制 hash", "revert")
@@ -373,17 +375,18 @@ func TestRevertFromRowMenu(t *testing.T) {
 		t.Fatalf("log commits: %v (%d rows)", err, len(rows))
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
-	ws.mainTab = 1
+	ws.setMainTab(1)
 	ws.activeRepo = root
 	ws.repos = []git.Repo{{Path: root, Name: filepath.Base(root), Rel: ""}}
 	ws.hist.all = rows
 	ws.hist.commits = rows
+	ws.setCommits()
 	ws.hist.done = true
 	ws.hist.allLoaded = true
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick(rows[0].ShortHash); err != nil {
 		t.Fatal(err)

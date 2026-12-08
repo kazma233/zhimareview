@@ -75,11 +75,13 @@ func (ws *workspace) applyDir(abs string, res dirLoadResult) {
 		}
 		ws.dirs.fail[abs] = res.err.Error()
 		ws.dirs.rebuildRows(ws.root, ws.changes)
+		bumpSig(&ws.dirs.rev)
 		return
 	}
 	delete(ws.dirs.fail, abs)
 	ws.dirs.cache[abs] = res.entries
 	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.dirs.rev)
 }
 
 // toggleDir 展开/收起目录；无缓存先触发懒加载（到货后重建行）。
@@ -87,29 +89,33 @@ func (ws *workspace) toggleDir(abs string) {
 	if ws.dirs.expanded[abs] {
 		ws.dirs.expanded[abs] = false
 		ws.dirs.rebuildRows(ws.root, ws.changes)
+		bumpSig(&ws.dirs.rev)
 		return
 	}
 	ws.dirs.expanded[abs] = true
 	ws.loadDir(abs)
 	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.dirs.rev)
 }
 
 // dirPane 是目录侧栏与文件查看的状态。唯一写点：loadDir/applyDir/toggleDir
 // 的缓存与展开态、rebuildRows 的拍平行、openFile/applyFile 的文件态、
 // 渲染帧里的选区（selList 经 newSelList 构造，坑 11 的 -1 起步由 selList 承载）。
 type dirPane struct {
+	rev        *ui.Signal[int]
 	rootLoaded string
 	cache      map[string][]fsEntry
 	loading    map[string]bool
 	fail       map[string]string // abs → 最近一次读取错误；成功读取即删除
 	expanded   map[string]bool
 	rows       []sideRow
+	rowsSig    *ui.Signal[[]sideRow]
 	list       selList
 	file       *fileView
 	// 文件查看的聚焦 Handle 必须跨打开存活：Handle 绑定在窗口关闭前不会
 	// 从框架的 refs 移除，每次打开新建会随会话累积陈旧绑定
-	fileZoomHandle ui.Handle
-	fileEdHandle   ui.Handle
+	fileZoomHandle ui.Element
+	fileEdHandle   ui.Element
 }
 
 // rebuildRows 把目录缓存按展开态拍平成渲染行，并聚合各目录的改动状态。
@@ -170,6 +176,9 @@ func (d *dirPane) rebuildRows(root string, changes []git.Change) {
 		}
 	}
 	walk(root, 0)
+	if d.rowsSig != nil {
+		d.rowsSig.Set(slices.Clone(d.rows))
+	}
 }
 
 // dirAgg 是目录聚合的改动状态。
@@ -202,15 +211,23 @@ func (ws *workspace) reloadDirs(targets []string) {
 				ws.dirs.fail = map[string]string{}
 			}
 			ws.dirs.fail[target] = err.Error()
+			changed = true
 			continue
 		}
+		// 失败标记本身影响空态是否显示（见 renderDirPane 的 Show 条件）：
+		// 内容没变也要重建一次行，让错误空态随标记清除而退场。
+		_, hadFail := ws.dirs.fail[target]
 		delete(ws.dirs.fail, target)
 		if !slices.Equal(ws.dirs.cache[target], entries) {
 			ws.dirs.cache[target] = entries
 			changed = true
 		}
+		if hadFail {
+			changed = true
+		}
 	}
 	if changed {
 		ws.dirs.rebuildRows(ws.root, ws.changes)
+		bumpSig(&ws.dirs.rev)
 	}
 }

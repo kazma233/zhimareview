@@ -57,7 +57,7 @@ func TestHandleFsEventsReloadFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.openFile(root + "/note.txt")
 	if ws.dirs.file == nil || ws.dirs.file.content != "v1\n" {
@@ -81,7 +81,7 @@ func TestHandleFsEventsReloadFileKeepsState(t *testing.T) {
 	write(t, root+"/sub/a.md", "# 标题\n")
 	write(t, root+"/sub/b.md", "# 另一个\n")
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.openFile(root + "/sub/a.md")
 	ws.mdPreview = true
@@ -116,7 +116,7 @@ func TestHandleFsEventsReloadDiffKeepsState(t *testing.T) {
 	write(t, root+"/changed.txt", "v1\nv2\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -154,7 +154,7 @@ func TestHandleFsEventsReloadDiffAppliesChange(t *testing.T) {
 	write(t, root+"/changed.txt", "v1\nv2\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -185,7 +185,7 @@ func TestHandleFsEventsReloadDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
 	ws.loadDir(root)
@@ -216,7 +216,7 @@ func TestHandleFsEventsCollectDeepHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -245,7 +245,7 @@ func TestCollectChangesDedupsInFlight(t *testing.T) {
 	write(t, root+"/b.txt", "new\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
