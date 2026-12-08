@@ -60,10 +60,13 @@ type workspace struct {
 
 	// mode 是 tab 的两态：选目录（pick）或工作区（work）。
 	// pick 是初始态；选定目录后进入 work。
-	mode    string
-	root    string
-	recent  []string
-	tabMeta tabMeta
+	mode   string
+	root   string
+	recent []string
+	// recentRev 通知入口页最近目录已从磁盘落地：读盘是异步的，视图先于
+	// 结果构建，没有这个信号时列表要等下一次整页重建才出现。
+	recentRev *ui.Signal[int]
+	tabMeta   tabMeta
 	// err 是横切错误反馈：写点在各管线的失败分支（runWrite/各 apply），
 	// 成功路径清空；以弹窗呈现（errdialog.go），不占布局
 	err     *errInfo
@@ -121,6 +124,7 @@ func newWorkspace(app *application) *workspace {
 		app:          app,
 		mode:         "pick",
 		rev:          ui.NewSignal(0),
+		recentRev:    ui.NewSignal(0),
 		mainRev:      ui.NewSignal(0),
 		mainTabSig:   ui.NewSignal(0),
 		errRev:       ui.NewSignal(0),

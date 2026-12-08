@@ -29,6 +29,21 @@ func TestPickerView(t *testing.T) {
 	}
 }
 
+// 最近目录异步落地后入口页要自己补列表，不需要切走再切回。
+func TestPickerRecentLoadsIntoBuiltView(t *testing.T) {
+	ws := newWorkspace(nil)
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	if tt.HasText("最近使用") {
+		t.Fatalf("recent section shown before load: %q", tt.Texts())
+	}
+	ws.applyRecent([]string{"D:/repos", "D:/work"})
+	tt.Frame()
+	if !tt.HasText("最近使用") || !tt.HasText("D:/repos") || !tt.HasText("D:/work") {
+		t.Fatalf("texts = %q, want recent dirs after async load", tt.Texts())
+	}
+}
+
 // 最近目录条目数上限由 store 层保证；这里验证空数据不渲染区块。
 func TestPickerWithoutRecent(t *testing.T) {
 	ws := newWorkspace(nil)

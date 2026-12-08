@@ -11,6 +11,11 @@ import (
 
 // pickView 是入口选择态：选目录按钮 + 最近目录列表（有序、超出高度滚动）。
 func (ws *workspace) pickView() {
+	// 最近目录异步读盘，视图先于结果构建；订阅 rev 让结果落地后补列表。
+	ui.DynamicOn(ws.recentRev.Get, func(int) { ws.pickBody() })
+}
+
+func (ws *workspace) pickBody() {
 	tk := appTokens()
 	// 交叉轴居中让标题与按钮水平居中；主轴从顶开始，剩余高度让给列表区
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
@@ -54,11 +59,15 @@ func (ws *workspace) loadRecent() {
 	}
 	loadAsync(ws, func() []string {
 		return store.LoadRecent(userDataDir())
-	}, func(recent []string) {
-		if len(recent) > 0 {
-			ws.recent = recent
-		}
-	})
+	}, ws.applyRecent)
+}
+
+// applyRecent 落地最近目录并通知入口页重画。
+func (ws *workspace) applyRecent(recent []string) {
+	if len(recent) > 0 {
+		ws.recent = recent
+	}
+	bumpSig(&ws.recentRev)
 }
 
 // chooseDir 进入工作区：换根目录、写最近列表、重新扫描、会话跟随。
