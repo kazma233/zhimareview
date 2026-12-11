@@ -49,8 +49,8 @@ func scanWorkspace(t *testing.T, ws *workspace, root string) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 }
 
-// 统一/分栏切换必须重挂 DiffView；重挂后两侧内容仍要画出来。复用同一个
-// DiffState 会让旧 editor 的清理清空新挂载的 Context，新侧只剩空白。
+// 统一/分栏切换必须重挂 DiffView；beta.11 起同一 DiffState 可以复用，
+// 重挂后两侧内容仍要画出来（防旧清理清空新 Context 的回归）。
 func TestDiffLayoutSwitchKeepsContent(t *testing.T) {
 	root := diffFixture(t)
 	ws := newWorkspace(nil)

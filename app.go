@@ -289,26 +289,41 @@ func (a *application) closeActiveTab() {
 	a.closeTab(a.active)
 }
 
-// moveTab 把 from 放到 to 当前所在的位置。删除源后直接在目标的原下标
-// 插入：向右拖过目标落在目标右侧，向左拖过目标落在目标左侧（越过语义）。
-// active/lastActive 按 workspace 身份重新定位，保证选中的仍是同一个 tab。
-func (a *application) moveTab(fromWS, toWS *workspace) {
-	from := slices.Index(a.tabs, fromWS)
-	to := slices.Index(a.tabs, toWS)
-	if from < 0 || to < 0 || from == to {
+// moveTab 把 from 移到 to 之前（len(a.tabs) 为末尾），与 TabsBase.Reorder
+// 和 ui.MoveItems 的落点语义一致。Reorder 落地后会选中被拖动的 tab；这里
+// 提前按同一结果更新 active/activeSig，避免 Signal 的等值合并吞掉切换，
+// 也让真正换 tab 时照常走 blur/tabChanged。
+func (a *application) moveTab(from, to int) {
+	if from < 0 || from >= len(a.tabs) || to < 0 || to > len(a.tabs) || to == from || to == from+1 {
 		return
 	}
-	activeWS, lastWS := a.activeTab(), a.tabAt(a.lastActive)
-	moved := a.tabs[from]
-	a.tabs = append(a.tabs[:from], a.tabs[from+1:]...)
-	a.tabs = slices.Insert(a.tabs, to, moved)
-	if activeWS != nil {
-		a.active = slices.Index(a.tabs, activeWS)
+	oldIndex := a.active
+	oldActive := a.activeTab()
+	lastWS := a.tabAt(a.lastActive)
+	draggedWS := a.tabs[from]
+	a.tabs = ui.MoveItems(a.tabs, []int{from}, to)
+	dragged := slices.Index(a.tabs, draggedWS)
+	if oldActive != nil && draggedWS != oldActive {
+		// 拖动非激活 tab：Reorder 会把选中项切到被拖动的 tab。
+		// 下标没变但 workspace 换了时，等值 Set 不会唤醒内容绑定，
+		// 与 closeTab 的同下标换 workspace 一样显式 Notify。
+		a.blurContent()
+		a.lastActive = slices.Index(a.tabs, oldActive)
+		a.active = dragged
+		a.activeSig.Set(dragged)
+		if dragged == oldIndex {
+			a.activeSig.Notify()
+		}
+		a.tabChanged()
+		return
 	}
+	// 拖动激活 tab：只换顺序，active 跟着 workspace 换下标。
 	if lastWS != nil {
 		a.lastActive = slices.Index(a.tabs, lastWS)
 	}
-	a.setActive(a.active)
+	a.active = dragged
+	a.activeSig.Set(dragged)
+	a.saveSession()
 }
 
 // activeTab 返回激活 tab；越界防御（closeTab/newTab 之外没有写点）。

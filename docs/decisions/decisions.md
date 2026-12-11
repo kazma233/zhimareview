@@ -7,6 +7,12 @@
 > `docs/architecture.md` 为准。
 >
 > 2026-12-08：依赖升级到 MyGo 1.0.0-beta.6；beta.5/6 是稳定性修复，无 API 迁移。
+>
+> 2026-12-11：依赖升级到 MyGo 1.0.0-beta.11；beta.7–11 无本项目所用 API 的
+> 破坏性变更。tab 拖拽排序与关闭钮改用框架 `TabsBase.Reorder`/`OnClose`；
+> 统一/分栏切换复用同一 `DiffState`（beta.7 修复重挂绘制），内容变化仍换新
+> 状态以重置会话态。`go build`、`go vet`、`go tool mygo vet`、
+> `go test -race ./...` 与 `go tool mygo build` 均通过；窗口内渲染与交互需人工冒烟。
 
 ## 项目定位
 
@@ -270,7 +276,9 @@
   tab 上，删除源后直接在目标原下标插入（向右拖过目标落在其右，向左落在其
   左），拖动中画 2px Accent 插入线；重排按 `*workspace` 身份入队、帧末
   `flushTabOps` 在关闭/新建之后落地，`active`/`lastActive` 按身份重新定位。
-  已知边界：不做拖拽边缘自动滚动，超宽时需先滚到目标附近。重命名用标签内
+  已知边界：不做拖拽边缘自动滚动，超宽时需先滚到目标附近。（2026-12-11 起
+  拖拽排序与关闭钮改由 `TabsBase.Reorder`/`OnClose` 承担，落点语义同
+  `ui.MoveItems`，拖动的 tab 落地即为选中项。）重命名用标签内
   `TextInputBase`（`c.Key(ws)`），双击或右键菜单进入，首帧聚焦并全选；
   Enter/失焦提交（trim，空串或等于自动名时清空覆盖），Esc 取消；输入框按
   上一帧 tab 宽度定宽，减少布局跳动。悬停概况口径：work 态全路径 +

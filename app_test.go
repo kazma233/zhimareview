@@ -154,37 +154,42 @@ func TestNewTabReusesPick(t *testing.T) {
 	}
 }
 
-// 拖拽重排的落点语义：删除源后直接在目标原下标插入——向右拖过目标落在
-// 其右侧，向左拖过目标落在其左侧。
-func TestMoveTabAcrossTarget(t *testing.T) {
+// 重排落点与 TabsBase.Reorder / ui.MoveItems 一致：to 是「放到该下标之前」，
+// len(a.tabs) 为末尾。
+func TestMoveTabBeforeTarget(t *testing.T) {
 	a := workApp("/a", "/b", "/c", "/d")
 	a.active, a.lastActive = 0, 0
-	a.moveTab(a.tabs[0], a.tabs[2]) // /a 拖到 /c 上
-	if got := rootsOf(a); !slices.Equal(got, []string{"/b", "/c", "/a", "/d"}) {
-		t.Fatalf("rightward move = %v, want [/b /c /a /d]", got)
+	a.moveTab(0, 2) // /a 放到 /c 之前
+	if got := rootsOf(a); !slices.Equal(got, []string{"/b", "/a", "/c", "/d"}) {
+		t.Fatalf("move before = %v, want [/b /a /c /d]", got)
 	}
-	if a.active != 2 || a.tabs[a.active].root != "/a" || a.lastActive != 2 {
-		t.Fatalf("active = %d last = %d, want both on /a at 2", a.active, a.lastActive)
+	if a.active != 1 || a.tabs[a.active].root != "/a" || a.lastActive != 1 {
+		t.Fatalf("active = %d last = %d, want both on /a at 1", a.active, a.lastActive)
 	}
-	a.moveTab(a.tabs[3], a.tabs[0]) // /d 拖到 /b 上
+	a.moveTab(3, 0) // /d 放到 /b 之前
+	if got := rootsOf(a); !slices.Equal(got, []string{"/d", "/b", "/a", "/c"}) {
+		t.Fatalf("leftward move = %v, want [/d /b /a /c]", got)
+	}
+	a.moveTab(2, 4) // /a 放到末尾
 	if got := rootsOf(a); !slices.Equal(got, []string{"/d", "/b", "/c", "/a"}) {
-		t.Fatalf("leftward move = %v, want [/d /b /c /a]", got)
+		t.Fatalf("move to end = %v, want [/d /b /c /a]", got)
 	}
 	if a.active != 3 || a.tabs[a.active].root != "/a" {
 		t.Fatalf("active = %d root = %q, want /a at 3", a.active, a.tabs[a.active].root)
 	}
 }
 
-// 重排只换顺序、不换身份：active/lastActive 各自跟随原来的 workspace。
+// 重排只换顺序、不换身份：拖动激活 tab 时 active/lastActive 各自跟随
+// 原来的 workspace。
 func TestMoveTabKeepsDistinctSelections(t *testing.T) {
 	a := workApp("/a", "/b", "/c")
 	a.active, a.lastActive = 2, 0 // 正在 /c，上一个 /a
-	a.moveTab(a.tabs[0], a.tabs[2])
-	if a.active != 1 || a.tabs[a.active].root != "/c" {
-		t.Fatalf("active = %d, want /c at 1", a.active)
+	a.moveTab(2, 0)               // /c 放到 /a 之前
+	if a.active != 0 || a.tabs[a.active].root != "/c" {
+		t.Fatalf("active = %d, want /c at 0", a.active)
 	}
-	if a.lastActive != 2 || a.tabs[a.lastActive].root != "/a" {
-		t.Fatalf("lastActive = %d, want /a at 2", a.lastActive)
+	if a.lastActive != 1 || a.tabs[a.lastActive].root != "/a" {
+		t.Fatalf("lastActive = %d, want /a at 1", a.lastActive)
 	}
 }
 

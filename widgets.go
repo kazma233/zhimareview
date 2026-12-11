@@ -3,7 +3,6 @@ package main
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"zhimareview/internal/git"
 )
@@ -345,20 +344,16 @@ func (ws *workspace) diffLayoutSwitch() {
 		prefs.Layout = v
 		ws.app.saveConfig()
 		if ws.mainTab == 1 {
-			// 详情里每个 DiffView 都会随 detailRev 重挂：先换一批独立状态，
-			// 旧视图的清理才不会清空新挂载的编辑器（见 diffStateForLayout）
-			if len(ws.hist.diffs) > 0 {
-				next := make([]editor.DiffState, len(ws.hist.diffs))
-				for i := range ws.hist.diffs {
-					next[i] = *diffStateForLayout(&ws.hist.diffs[i], diffLayout(v))
-				}
-				ws.hist.diffs = next
+			// 详情里每个 DiffView 都会随 detailRev 重挂；框架负责同一
+			// DiffState 的重挂绘制，这里只落布局。
+			for i := range ws.hist.diffs {
+				ws.hist.diffs[i].Layout = diffLayout(v)
 			}
 			ws.bumpHistDetail()
 			return
 		}
 		if ws.diffv.ed != nil {
-			ws.diffv.ed = diffStateForLayout(ws.diffv.ed, diffLayout(v))
+			ws.diffv.ed.Layout = diffLayout(v)
 		}
 		ws.bumpMain()
 	})

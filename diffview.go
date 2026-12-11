@@ -260,9 +260,8 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	if sidesContentEqual(ws.diffv.sides, sides) {
 		return
 	}
-	// 每次内容变化换一个新的 DiffState：editor 的旧实例 cleanup 会把 c
-	// 置空，若与下一次 mount 复用同一个状态，旧 cleanup 可能晚于新 mount
-	// 执行，把仍挂载的编辑器 c 清空，下一次点击就空指针。
+	// 内容变化换一个新的 DiffState：滚动、展开、选区都属于旧内容，
+	// 新内容从默认态展示。框架已支持换缓冲复用状态，这里是要显式重置。
 	ws.diffv.ed = &editor.DiffState{HunkActions: v.Section != "staged"}
 	ws.diffv.sides = sides
 	ws.diffv.loading = false
@@ -327,52 +326,6 @@ func diffLayout(seg int) editor.DiffLayout {
 		return editor.DiffSplit
 	}
 	return editor.DiffUnified
-}
-
-// diffStateForLayout 复制一份只换布局的 DiffState。1.0 的 editor 在卸载时
-// 会清空自己持有的 Context，而布局切换必须重挂 DiffView；重挂是先建新元素、
-// 后清理旧元素，复用同一个 DiffState 时旧清理会把新挂载的编辑器 c 置空，
-// 新侧因此空白。内容变化时 applyDiffState 已按同一规则换新状态。
-// 只复制导出字段：运行时字段（Context、owner、信号等）必须归零；整体
-// 浅拷贝会让新旧两次挂载共享运行时状态，不能改成 `st := *old`。
-func diffStateForLayout(old *editor.DiffState, layout editor.DiffLayout) *editor.DiffState {
-	return &editor.DiffState{
-		Old:                 old.Old,
-		New:                 old.New,
-		Layout:              layout,
-		SplitPercent:        old.SplitPercent,
-		Editable:            old.Editable,
-		Inline:              old.Inline,
-		Indicators:          old.Indicators,
-		ContextLines:        old.ContextLines,
-		ExpansionLines:      old.ExpansionLines,
-		ExpandUnchanged:     old.ExpandUnchanged,
-		NoBackground:        old.NoBackground,
-		NoLineNumbers:       old.NoLineNumbers,
-		Wrap:                old.Wrap,
-		FitContent:          old.FitContent,
-		ScrollPastEnd:       old.ScrollPastEnd,
-		KeepScrollbars:      old.KeepScrollbars,
-		NoScrollbars:        old.NoScrollbars,
-		Font:                old.Font,
-		LineHeight:          old.LineHeight,
-		TabSize:             old.TabSize,
-		Theme:               old.Theme,
-		Bindings:            old.Bindings,
-		MultiCursorModifier: old.MultiCursorModifier,
-		HunkActions:         old.HunkActions,
-		LineSelection:       old.LineSelection,
-		OnLineSelection:     old.OnLineSelection,
-		OnGutterButton:      old.OnGutterButton,
-		Annotations:         old.Annotations,
-		RenderAnnotation:    old.RenderAnnotation,
-		OnView:              old.OnView,
-		RenderSeparator:     old.RenderSeparator,
-		RenderHunkActions:   old.RenderHunkActions,
-		RenderGutterButton:  old.RenderGutterButton,
-		RenderFindBar:       old.RenderFindBar,
-		RenderGoToLine:      old.RenderGoToLine,
-	}
 }
 
 // renderSeparator 官方分隔条的分步展开版：官方 DefaultSeparator 的「N

@@ -13,7 +13,7 @@ pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，h
 scan.go              扫描编排、派生重建、仓库/改动模型查询与按需刷新
 picker.go            选择态：最近目录 + 系统目录对话框 + 进入工作区
 remote.go            单仓库 fetch/pull 与全部 fetch 的编排、进度模态、卡片结果与错误聚合
-tabbar.go            自绘标题栏 tab 条（TabsBase + ×/＋ + 拖拽排序 + 颜色/重命名 + DragWindow）
+tabbar.go            自绘标题栏 tab 条（TabsBase 拖拽/关闭 + ＋ + 颜色/重命名 + DragWindow）
 tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级、config 清洗与有效颜色解析
 tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，即时落盘）
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭
@@ -36,7 +36,7 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 
 ## 关键实现说明
 
-- **渲染模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 `ui.Signal` 驱动局部重建。根视图只保留 `app.view` 的 `contentKey{workspace, rev}` 与 `ui.TabPanels`；文件/diff 的主区路由用 `mainRev` 单独重建，侧栏、项目和列表不跟着重挂，编辑器也不再套额外 `Dynamic`（多层重建会让 editor 量不到视口）。整页/详情重建前把焦点移到常驻 focus sink，避免旧 editor 卸载后仍被焦点链引用（1.0 editor 会在下一次 pointerDown 对空 context 调 Post）。侧栏/历史/搜索/项目卡各用自己的面板 signal 增量更新：改动树、目录树、提交列表的数据源是 `Signal[[]row]`，折叠/分页只更新 keyed rows，滚动位置保留；搜索/错误/fetch 覆盖层用独立 open signal，不再通过重挂主内容显示。输入框等高频状态不 bump 整页。列表空态与列表平级用 `ui.Show` 切换，不挂 `List.Children`：1.0 只在无行时把额外子元素当滚动内容流排版，`Height(Fill)` 在那里解析不出高度，空态会缩成顶部一条。统一/分栏切换重挂 `DiffView` 前换新的 `DiffState`：1.0 editor 的卸载清理会清空共享状态，复用同一状态会让新挂载的编辑器空白；面板头行统计用 `ui.Text` 绑定面板 rev，扫描开始/结束都 bump，避免「扫描中…」留在头行。
+- **渲染模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 `ui.Signal` 驱动局部重建。根视图只保留 `app.view` 的 `contentKey{workspace, rev}` 与 `ui.TabPanels`；文件/diff 的主区路由用 `mainRev` 单独重建，侧栏、项目和列表不跟着重挂，编辑器也不再套额外 `Dynamic`（多层重建会让 editor 量不到视口）。整页/详情重建前把焦点移到常驻 focus sink，避免旧 editor 卸载后仍被焦点链引用（1.0 editor 会在下一次 pointerDown 对空 context 调 Post）。侧栏/历史/搜索/项目卡各用自己的面板 signal 增量更新：改动树、目录树、提交列表的数据源是 `Signal[[]row]`，折叠/分页只更新 keyed rows，滚动位置保留；搜索/错误/fetch 覆盖层用独立 open signal，不再通过重挂主内容显示。输入框等高频状态不 bump 整页。列表空态与列表平级用 `ui.Show` 切换，不挂 `List.Children`：1.0 只在无行时把额外子元素当滚动内容流排版，`Height(Fill)` 在那里解析不出高度，空态会缩成顶部一条。统一/分栏切换重挂 `DiffView` 时复用同一 `DiffState`（beta.11 起框架负责重挂绘制），内容变化仍换新状态以重置滚动/展开等会话状态；面板头行统计用 `ui.Text` 绑定面板 rev，扫描开始/结束都 bump，避免「扫描中…」留在头行。
 - **剩余高度与滚动**：列内内容一律 `Grow(1)` 占剩余高度，不用 `Height(Fill)` 叠加头部；文件查看设置 `NoScrollPastEnd`（diff 的 `ScrollPastEnd` 默认关闭），滚轮到底停在最后一行贴底，避免「滚到底出现空白页」。
 - **线程模型**：窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程，落地后 bump 对应面板 signal；`App.Path` 只加锁读配置不 hop 队列，线程安全。
 - **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/还原/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。

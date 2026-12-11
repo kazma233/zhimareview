@@ -453,20 +453,20 @@ func TestTabBarRenameEmptyRestoresAuto(t *testing.T) {
 // active 与 lastsActive 跟着 workspace 走，会话顺序同步。
 func TestTabBarDragReorders(t *testing.T) {
 	a, tt := tabApp(t)
-	from, ok := tt.Find("projA")
+	from, ok := tt.Find("标签页 projA")
 	if !ok {
 		t.Fatalf("source tab not found")
 	}
-	to, ok := tt.Find("sandbox")
+	to, ok := tt.Find("标签页 sandbox")
 	if !ok {
 		t.Fatalf("target tab not found")
 	}
-	tt.Press(ui.Point{X: float32(from.X + from.W/2), Y: float32(from.Y + from.H/2)}, 0)
-	for k := 1; k <= 4; k++ {
-		f := float32(k) / 4
-		tt.MoveTo(ui.Point{X: from.X + (to.X-from.X)*f, Y: from.Y + (to.Y-from.Y)*f})
-	}
-	tt.Release(ui.Point{X: float32(to.X + to.W/2), Y: float32(to.Y + to.H/2)})
+	start := ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2}
+	end := ui.Point{X: to.X + to.W/2, Y: to.Y + to.H/2}
+	tt.Press(start, 0)
+	tt.MoveTo(ui.Point{X: start.X + 8, Y: start.Y + 8})
+	tt.MoveTo(end)
+	tt.Release(end)
 	tt.Frame()
 	tt.Frame()
 	if got := rootsOf(a); !slices.Equal(got, []string{"/tmp/sandbox", "/tmp/projA"}) {
@@ -477,6 +477,55 @@ func TestTabBarDragReorders(t *testing.T) {
 	}
 	if sess := a.sessionState(); sess.Active != 1 || sess.Tabs[0].Root != "/tmp/sandbox" {
 		t.Fatalf("session = %+v", sess)
+	}
+}
+
+// 拖拽排序由框架接管：拖动的 tab 落地后成为选中项（系统 tab 条语义）。
+func TestTabBarDragChoosesDragged(t *testing.T) {
+	a, tt := tabApp(t)
+	from, ok := tt.Find("标签页 sandbox")
+	if !ok {
+		t.Fatalf("dragged tab not found")
+	}
+	to, ok := tt.Find("标签页 projA")
+	if !ok {
+		t.Fatalf("target tab not found")
+	}
+	start := ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2}
+	// 落在 projA 左半侧：插到它之前，sandbox 成为第一项。
+	end := ui.Point{X: to.X + to.W/4, Y: to.Y + to.H/2}
+	tt.Press(start, 0)
+	tt.MoveTo(ui.Point{X: start.X + 8, Y: start.Y + 8})
+	tt.MoveTo(end)
+	tt.Release(end)
+	tt.Frame()
+	tt.Frame()
+	if got := rootsOf(a); !slices.Equal(got, []string{"/tmp/sandbox", "/tmp/projA"}) {
+		t.Fatalf("tabs = %v, want [/tmp/sandbox /tmp/projA]", got)
+	}
+	if a.active != 0 || a.tabs[a.active].root != "/tmp/sandbox" {
+		t.Fatalf("active = %d, want dragged sandbox at 0", a.active)
+	}
+	if !tt.HasText("/tmp/sandbox") {
+		t.Fatalf("content did not follow dragged tab")
+	}
+}
+
+// 框架 OnClose 接管的键盘路径：焦点在 tab 上按 Delete/Backspace 关闭。
+func TestTabBarCloseFocusedViaDelete(t *testing.T) {
+	a, tt := tabApp(t)
+	if err := tt.Focus("标签页 sandbox"); err != nil {
+		t.Fatalf("focus tab: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyDelete)
+	tt.Frame()
+	tt.Frame()
+	if len(a.tabs) != 1 || a.tabs[0].root != "/tmp/projA" || a.active != 0 {
+		t.Fatalf("after Delete: %d tabs active %d", len(a.tabs), a.active)
+	}
+	if !tt.Focused("标签页 projA") {
+		t.Fatalf("focus did not move to the tab chosen next")
 	}
 }
 

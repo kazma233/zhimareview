@@ -59,11 +59,29 @@ func (a *application) tabBarBody(bar ui.TitleBar) {
 				Scrollbars(false).
 				Children(func() {
 					tabs := ui.TabsBase(a.activeSig)
+					tabs.OnClose(a.closeTab)
 					tabs.List.Key("tab-tabs").Style(s.Gap(4)).Children(func() {
 						for i := range a.tabs {
 							tabView(a, tabs, i, h)
 						}
 					})
+					// 拖拽排序归框架：回调给的是「放到 to 之前」，
+					// 与 ui.MoveItems / TabsBase.Reorder 的落点语义一致。
+					// 重命名期间整体停用：输入框内的按压属于文本编辑，
+					// 不能被祖先的拖拽手势吃掉。
+					renaming := false
+					for _, ws := range a.tabs {
+						if ws.tabMeta.renaming {
+							renaming = true
+							break
+						}
+					}
+					if !renaming {
+						tabs.Reorder(func(from, to int) {
+							a.moveTab(from, to)
+							a.bump()
+						})
+					}
 				})
 			// 控制组靠右聚拢：左右滚动箭头成对相邻，＋ 同尺寸收尾
 			tabArrow(a, -1)
@@ -165,8 +183,8 @@ func tabColorLabel(key string) string {
 // tabView 渲染单个 tab：项目名 + 关闭钮。每个 tab 都有独立胶囊底做分割：
 // 激活态高对比底 + 字重 600，非激活态 subtle 底（hover 加深）；标签 ClipX
 // 放弃 min-content 地板，tab 多时收缩出省略号而不是把 ＋ 挤出条外。
-// × 是行内独立按钮，吃掉该点击不触发 tab 选择。tab 也是拖拽源与放置目标，
-// 右键菜单提供重命名与颜色；重命名时标题位置换成输入框。
+// 关闭钮与拖拽排序归框架的 TabsParts；右键菜单提供重命名与颜色，
+// 重命名时标题位置换成输入框。
 func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 	c := ui.Current()
 	tk := appTokens()
@@ -183,27 +201,6 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 				return s.Background(tk.Text.Alpha(0.05))
 			}),
 			s.Hover(s.Background(tk.Text.Alpha(0.1))))
-	// 重命名中不挂拖拽源：输入框内的按压属于文本编辑，不能被拖拽手势吃掉
-	if !ws.tabMeta.renaming {
-		tab.Drag(i)
-	}
-	dragSrc := ui.NewSignal(-1)
-	dragOver := ui.NewSignal(false)
-	tab.OnDragOver(func(from int, in bool) {
-		if in {
-			dragSrc.Set(from)
-			dragOver.Set(true)
-		} else {
-			dragOver.Set(false)
-		}
-		tab.Repaint()
-	})
-	tab.OnDrop(func(from int, _ ui.Point) {
-		if from >= 0 && from < len(a.tabs) && from != i {
-			a.moveTab(a.tabs[from], a.tabs[i])
-			a.bump()
-		}
-	})
 	tab.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Clicks == 2 && !ws.tabMeta.renaming {
 			a.activeSig.Set(i)
@@ -214,13 +211,6 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 		if color, hasColor := tk.tabColor(ws.effectiveTabColor()); hasColor && r.W > 20 {
 			h := float32(2)
 			p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + r.H - h - 1, W: r.W - 12, H: h}, color, h/2)
-		}
-		if dragOver.Peek() && dragSrc.Peek() != i {
-			x := r.X
-			if dragSrc.Peek() < i {
-				x = r.X + r.W - 2
-			}
-			p.Fill(ui.Rect{X: x, Y: r.Y + 3, W: 2, H: r.H - 6}, tk.Accent, 1)
 		}
 	})
 	// 内容必须在 Children 闭包内创建：节点在创建时挂到当前父容器，
@@ -275,11 +265,14 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 		if ws.err != nil && !ws.errSeen {
 			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tk.Danger), s.NoShrink(true))
 		}
-		ui.ButtonBase().Label("关闭标签页 "+ws.tabTitle()).
+		// 关闭钮走框架的 CloseButton：关闭后的选中跟随、焦点转移与
+		// Delete/Backspace 快捷键由 OnClose 统一处理。
+		tabs.CloseButton().Label("关闭标签页 "+ws.tabTitle()).
+			AccessHidden(false).
 			Style(s.Width(14), s.Height(14), s.Radius(3)).
 			Children(func() {
 				ui.Text("×").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-			}).OnClick(func() { a.closeTab(i) })
+			})
 	})
 	tab.ContextMenu(func(m *ui.Menu) {
 		m.Item("重命名").Disabled(ws.tabMeta.renaming).OnClick(func() {
