@@ -181,7 +181,11 @@ func (ws *workspace) historyView() {
 								if !fp.Binary {
 									// 布局是全局偏好，渲染帧统一落值
 									d.Layout = diffLayout(ws.diffPrefs().Layout)
-									editor.DiffView(d).Style(s.Width(s.Fill), s.Grow(1))
+									// DiffState.FitContent 让 diff 与行等高、由外层
+									// ScrollView 滚动；再叠加 Grow 可能与它冲突（见行下
+									// 大片空白）。框架尚不稳定，若上游修正该组合，这条
+									// 约束可重估
+									editor.DiffView(d).Style(s.Width(s.Fill))
 								}
 							}
 						})
