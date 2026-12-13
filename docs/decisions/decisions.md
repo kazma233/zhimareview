@@ -13,6 +13,12 @@
 > 统一/分栏切换复用同一 `DiffState`（beta.7 修复重挂绘制），内容变化仍换新
 > 状态以重置会话态。`go build`、`go vet`、`go tool mygo vet`、
 > `go test -race ./...` 与 `go tool mygo build` 均通过；窗口内渲染与交互需人工冒烟。
+>
+> 2026-12-13：依赖升级到 MyGo 1.0.0-beta.12；无本项目所用 API 的破坏性变更。
+> `go build`、`go tool mygo vet`、`go test ./...` 通过。全量测试暴露的 4 个
+> 失败经 beta.11 A/B 对照确认为既有 Windows 环境问题（夹具缺 autocrlf 钉死、
+> home 展开期望未归一、分页断言依赖视口行数），已一并修复，与升级无关。
+> 窗口内渲染与交互需人工冒烟。
 
 ## 项目定位
 
