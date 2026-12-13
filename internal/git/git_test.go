@@ -27,9 +27,11 @@ func initRepo(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	gitIn(t, dir, "init", "-b", "main")
-	// 仓库级身份：夹具的 commit 不依赖全局 git 配置
+	// 仓库级身份与换行转换：夹具不依赖全局/系统 git 配置；autocrlf=true
+	// 会让 restore 回写 CRLF，按字节断言的夹具要求工作区与提交字节一致
 	gitIn(t, dir, "config", "user.name", "t")
 	gitIn(t, dir, "config", "user.email", "t@t")
+	gitIn(t, dir, "config", "core.autocrlf", "false")
 	write(t, dir+"/base.txt", "base\n")
 	gitIn(t, dir, "add", ".")
 	gitIn(t, dir, "commit", "-m", "init")

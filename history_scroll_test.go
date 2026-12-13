@@ -295,10 +295,15 @@ func TestCommitsPagination(t *testing.T) {
 	if len(ws.hist.commits) != 100 {
 		t.Fatalf("visible commits on first screen = %d, want 100", len(ws.hist.commits))
 	}
+	// 追加落地即停止滚动：后续滚轮会越过新列表末尾被钳到最底，视口贴住
+	// 尾部，掩盖追加时滚动位置是否真的保持
 	for range 5 {
 		tt.Scroll(ui.Point{X: float32(200), Y: float32(400)}, 0, 600)
 		tt.Advance(300 * time.Millisecond)
 		tt.Frame()
+		if len(ws.hist.all) > 100 {
+			break
+		}
 	}
 	if len(ws.hist.all) != 103 { // init 1 + 空提交 102
 		t.Fatalf("allCommits after auto-append = %d, want 103", len(ws.hist.all))
@@ -309,10 +314,12 @@ func TestCommitsPagination(t *testing.T) {
 	if len(ws.hist.commits) != 103 {
 		t.Fatalf("visible commits = %d, want 103 (append keeps filter view in sync)", len(ws.hist.commits))
 	}
-	// 追加只更新 List 的数据源，不能重建列表把滚动位置打回顶部：
-	// 追加前停在 c032，追加后仍应看到它。
-	if !tt.HasText("c032") {
-		t.Fatalf("list scrolled back to top after append: texts=%q", tt.Texts())
+	// 追加只更新 List 的数据源，不能重建列表把滚动位置打回顶部。
+	// 触发追加时视口停在已加载末端，断言贴近末端的 c010 仍在视口内；
+	// 重置回顶部会只构建首页行（c101 起）。不选视口顶缘的行（如 c032），
+	// 断言不依赖视口能容纳多少行（行高随平台字体变化）。
+	if !tt.HasText("c010") {
+		t.Fatalf("viewport lost pre-append rows after append: texts=%q", tt.Texts())
 	}
 }
 

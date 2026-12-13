@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"zhimareview/internal/store"
@@ -24,7 +25,8 @@ func TestNormalizeTabGroupPattern(t *testing.T) {
 		{"trim and clean", " /Users/me//work/ ", "/Users/me/work", false},
 		{"windows separators", `D:\repos\a\`, "D:/repos/a", false},
 		{"drive root", "D:/", "D:/", false},
-		{"home", "~/work", home + "/work", false},
+		// Windows home 带反斜杠，期望须按契约归一成 /，不能直接拼接 home
+		{"home", "~/work", strings.ReplaceAll(home, `\`, "/") + "/work", false},
 		{"deep glob", "/Users/**/client", "/Users/**/client", false},
 		{"relative", "work/repo", "", true},
 		{"empty", " ", "", true},

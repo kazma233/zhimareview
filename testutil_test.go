@@ -87,6 +87,9 @@ func gitInit(t *testing.T, dir string) {
 		{"init", "-b", "main"},
 		{"config", "user.name", "t"},
 		{"config", "user.email", "t@t"},
+		// 钉死换行转换：系统级 core.autocrlf=true 时 restore/checkout 回写
+		// 会把 LF 转 CRLF，按字节断言的夹具要求工作区与提交字节一致
+		{"config", "core.autocrlf", "false"},
 		{"add", "."},
 		{"commit", "-m", "init"},
 	} {
