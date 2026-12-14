@@ -50,7 +50,7 @@ func newSelList() selList { return selList{sel: ui.NewSignal("")} }
 // 空态不挂进 List.Children：1.0 的 List 只在无行时把额外子元素当滚动
 // 内容排版，Height(Fill) 在那里没有可解析的高度，空态会缩成顶部一条。
 // 调用方用 ui.Show 在列表与空态之间切换（官方 list.md 的写法）。
-func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func() []sideRow, rowView func(sideRow, ui.ListRow), onOpen func(sideRow)) {
+func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func() []sideRow, rowView func(sideRow, ui.ListRow), onOpen func(sideRow)) *ui.ListElement[sideRow, string] {
 	lst := ui.List(rows, func(r sideRow) string { return r.id }, func(r sideRow, lr ui.ListRow) {
 		rowView(r, lr)
 		lr.Element().OnClick(func() {
@@ -81,6 +81,7 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func
 	})
 	lst.Style(s.Width(s.Fill), s.Height(s.Fill))
 	lst.Key(key)
+	return lst
 }
 
 // headerToggleLabel 是分区组标题箭头的无障碍名称：说动作，不占版面。

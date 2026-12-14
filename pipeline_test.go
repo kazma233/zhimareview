@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -81,6 +82,21 @@ func TestLoadAsyncLoadBeforeMarshal(t *testing.T) {
 		t.Fatal("load not finished when marshalled")
 	}
 	q.drain()
+}
+
+// 后台 load 的 panic 不退出进程：转成主线程上的错误弹窗，apply 不执行。
+func TestLoadAsyncPanicBecomesError(t *testing.T) {
+	q := &testQueue{}
+	ws := newWorkspace(nil)
+	ws.post = q.post
+	loadAsync(ws, func() string { panic("boom") }, func(string) {
+		t.Error("apply ran after the load panicked")
+	})
+	waitFor(t, func() bool { return q.pending() == 1 }, 5*time.Second, "panic not marshalled")
+	q.drain()
+	if ws.err == nil || ws.err.title != "后台任务崩溃" || !strings.Contains(ws.err.body, "boom") {
+		t.Fatalf("err = %+v, want background panic report", ws.err)
+	}
 }
 
 // 两条在途管线互不吞并：排干后各落地恰好一次。

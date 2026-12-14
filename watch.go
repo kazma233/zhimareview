@@ -279,13 +279,9 @@ func (ws *workspace) handleFsEvents(root string, paths []string) {
 // 建立不起来，每轮都走全量扫描的最贵路径。在途时不叠加新轮，受影响仓库
 // 并入待采集合，落地后统一补采一轮。
 func (ws *workspace) collectChanges(repos []git.Repo, root string) {
-	if ws.collectInFlight {
-		if ws.collectPending == nil {
-			ws.collectPending = map[string]bool{}
-		}
-		for _, r := range repos {
-			ws.collectPending[r.Path] = true
-		}
+	// 全量扫描拥有模型写入权：采集排在扫描之后，避免旧采集结果覆盖新扫描。
+	if ws.scanning || ws.collectInFlight {
+		ws.queueCollect(repos)
 		return
 	}
 	ws.collectInFlight = true
@@ -293,16 +289,51 @@ func (ws *workspace) collectChanges(repos []git.Repo, root string) {
 		func(r git.CollectChangesResult) { ws.applyCollectChanges(root, repos, r) })
 }
 
+// queueCollect 把仓库路径并入待采集合；采集或扫描结束后统一补采。
+func (ws *workspace) queueCollect(repos []git.Repo) {
+	if ws.collectPending == nil {
+		ws.collectPending = map[string]bool{}
+	}
+	for _, r := range repos {
+		ws.collectPending[r.Path] = true
+	}
+}
+
+// flushCollectPending 在扫描落地后补采扫描期间到达的 watch 提示。
+func (ws *workspace) flushCollectPending(root string) {
+	pending := ws.collectPending
+	ws.collectPending = nil
+	if len(pending) == 0 || ws.mode != "work" || ws.root != root {
+		return
+	}
+	var repos []git.Repo
+	for _, r := range ws.repos {
+		if pending[r.Path] {
+			repos = append(repos, r)
+		}
+	}
+	if len(repos) > 0 {
+		ws.collectChanges(repos, root)
+	}
+}
+
 // applyCollectChanges 结算一轮采集。在途标记先无条件复位（结果是否作废
 // 都不影响「采集已结束」），待采集合再按落定后的模型补采。
 func (ws *workspace) applyCollectChanges(root string, repos []git.Repo, r git.CollectChangesResult) {
 	ws.collectInFlight = false
-	pending := ws.collectPending
-	ws.collectPending = nil
-	// 期间已切走（回选择态/换目录）时作废
+	// 期间已切走（回选择态/换目录）时作废，旧根目录的待采也一并丢弃
 	if ws.mode != "work" || ws.root != root {
+		ws.collectPending = nil
 		return
 	}
+	// 扫描在途：本次采集结果可能早于扫描快照，不能落进模型；把仓库
+	// 记回待采，扫描落地后补采。
+	if ws.scanning {
+		ws.queueCollect(repos)
+		return
+	}
+	pending := ws.collectPending
+	ws.collectPending = nil
 	scoped := map[string]bool{}
 	for _, repo := range repos {
 		scoped[repo.Path] = true

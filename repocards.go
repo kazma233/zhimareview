@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -51,7 +52,13 @@ func (s repoChangeStat) breakdown() string {
 // 卡片滚动/分隔高度。唯一写点：load/apply 管线、远程操作编排与渲染帧里的
 // reveal 消费。文件树仍归 dirs，本分区只读它。
 type repoPane struct {
+	// rev 是卡片内容信号：状态/忙碌/统计/当前项目变化只更新卡片内绑定，
+	// 不重造卡片节点。
 	rev *ui.Signal[int]
+	// structureRev 只在仓库集合/顺序/展示名变化时前移，卡片列表按它重造。
+	structureRev *ui.Signal[int]
+	// order 是比较仓库结构是否变化的上一次快照（路径+展示名+相对路径）。
+	order []string
 	// splitSig 是项目卡区域高度（SplitVertical 第一格）；scroll 是卡片区
 	// 滚动位置，只在进程内保留
 	splitSig *ui.Signal[float32]
@@ -96,6 +103,16 @@ func (p *repoPane) rebuild(ws *workspace) {
 	}
 	p.stats = stats
 	p.names = cardNames(ws.repos)
+	// 卡片列表只在仓库集合/顺序/展示名变化时重造；统计、状态、忙碌与当前
+	// 项目都走卡片内绑定，避免一次次重造整列卡片。
+	order := make([]string, len(ws.repos))
+	for i := range ws.repos {
+		order[i] = ws.repos[i].Path + "\x00" + p.names[ws.repos[i].Path] + "\x00" + ws.repos[i].Rel
+	}
+	if !slices.Equal(p.order, order) {
+		p.order = order
+		bumpSig(&p.structureRev)
+	}
 
 	keep := make(map[string]bool, len(ws.repos))
 	for _, r := range ws.repos {

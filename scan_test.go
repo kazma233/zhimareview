@@ -76,6 +76,72 @@ func TestStatusFailureKeepsOpenDiff(t *testing.T) {
 	}
 }
 
+// 同一根目录的扫描可能重叠（手动刷新/焦点刷新/watch 兜底）：旧世代结果
+// 即使晚到也不能覆盖新世代。
+func TestApplyScanStateDropsStaleGeneration(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	oldRepos := []git.Repo{{Path: "D:/repos/old", Name: "old", Rel: "old"}}
+	newRepos := []git.Repo{{Path: "D:/repos/new", Name: "new", Rel: "new"}}
+
+	ws.scanSeq = 2
+	ws.applyScanStateSeq(1, ws.root, oldRepos, nil)
+	if len(ws.repos) != 0 {
+		t.Fatalf("stale scan applied: repos = %+v", ws.repos)
+	}
+	ws.applyScanStateSeq(2, ws.root, newRepos, nil)
+	if !slices.Equal(ws.repos, newRepos) {
+		t.Fatalf("newest scan not applied: repos = %+v, want %+v", ws.repos, newRepos)
+	}
+}
+
+// 全量扫描在途时 watch 采集不能落进模型：新采集排队，等扫描结束再补采；
+// 已在途的采集晚到也不覆盖扫描快照。
+func TestWatchCollectWaitsForScan(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	repo := git.Repo{Path: "D:/repos/a", Name: "a", Rel: "a"}
+	ws.repos = []git.Repo{repo}
+	ws.scanning = true
+
+	ws.collectChanges(ws.repos, ws.root)
+	if ws.collectInFlight || !ws.collectPending[repo.Path] {
+		t.Fatalf("collect during scan: inFlight=%v pending=%v", ws.collectInFlight, ws.collectPending)
+	}
+
+	fresh := []git.Change{{RepoPath: repo.Path, RepoRel: "a", Path: "new.txt", Section: "unstaged", Code: "M"}}
+	ws.applyCollectChanges(ws.root, ws.repos, git.CollectChangesResult{Changes: fresh})
+	if len(ws.changes) != 0 {
+		t.Fatalf("watch result applied during scan: changes = %+v", ws.changes)
+	}
+	if !ws.collectPending[repo.Path] {
+		t.Fatal("late watch result was not queued for after the scan")
+	}
+}
+
+// 扫描期间排队的 watch 提示在扫描落地后补采，不丢到下一轮。
+func TestScanFlushesPendingWatchCollect(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	write(t, root+"/base.txt", "base\nchanged\n")
+	repos := git.FindRepos(root)
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.scanning = true
+	ws.collectPending = map[string]bool{repos[0].Path: true}
+	ws.applyScanState(root, repos, nil)
+	if ws.collectPending != nil {
+		t.Fatalf("pending collect not flushed: %v", ws.collectPending)
+	}
+	if len(ws.changes) != 1 || ws.changes[0].Path != "base.txt" {
+		t.Fatalf("changes after deferred collect = %+v, want base.txt", ws.changes)
+	}
+}
+
 // 扫描结果应用：默认仓库落在第一个有改动的仓库；换目录后旧结果作废。
 func TestApplyScanState(t *testing.T) {
 	ws := newWorkspace(nil)

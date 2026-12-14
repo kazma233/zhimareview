@@ -78,6 +78,9 @@ type workspace struct {
 	// lastRefresh 是上次重扫时间：切 tab / 窗口获得焦点的重扫按它节流
 	lastRefresh time.Time
 	scanning    bool
+	// scanSeq 是扫描世代：同一根目录的手动刷新、焦点刷新与 watch 兜底可能
+	// 重叠，只有最新一轮的结果能落地。
+	scanSeq uint64
 	// fetchAll 是项目区头行「全部 fetch」的在途状态与进度模态：running 与
 	// 单仓库 fetch/pull 互斥，避免同一仓库的并发 git 写操作；展示细节见 remote.go
 	fetchAll fetchAllPane
@@ -134,8 +137,8 @@ func newWorkspace(app *application) *workspace {
 		tree:         changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
 		hist:         historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
 		dirs:         dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
-		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), selList: newSelList()},
-		projects:     repoPane{rev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
+		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
 		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
 	}
 }
@@ -156,6 +159,8 @@ func (ws *workspace) setMainTab(v int) {
 	if v == 1 {
 		ws.projects.reveal = true
 		bumpSig(&ws.projects.rev)
+		// 卡片列表按结构信号重造；reveal 需要现有卡片重新执行滚入视区。
+		bumpSig(&ws.projects.structureRev)
 	}
 }
 
@@ -534,12 +539,20 @@ func (ws *workspace) view() {
 		ws.rev = ui.NewSignal(0)
 	}
 	ui.Watch(ws.mainTabSig.Get, func(v, _ int) {
+		if v == 1 {
+			// 页面可能早已建好：切到历史页时再补一次触发；Post 让 headless
+			// 的同步加载发生在本次构建/事件之后。
+			if c := ui.Current(); c != nil {
+				c.Post(func() { ws.ensureHistoryLoaded() })
+			}
+		}
 		if v == ws.mainTab {
 			return
 		}
 		if v == 1 {
 			ws.projects.reveal = true
 			bumpSig(&ws.projects.rev)
+			bumpSig(&ws.projects.structureRev)
 		}
 		ws.mainTab = v
 	})

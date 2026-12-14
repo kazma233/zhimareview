@@ -36,15 +36,11 @@ func (ws *workspace) historyView() {
 		})
 		return
 	}
-	// 历史未加载时触发一次（切换 tab 或切仓库后）；工作区页不会走到这里
-	if ws.hist.all == nil && !ws.hist.loading {
-		ws.loadCommits()
-	}
-	// 搜索需要完整历史：首次输入搜索词后一次性加载当前仓库全部提交，
-	// 之后在本地过滤；失败由 allTried 阻止每轮重试
-	if ws.hist.query != "" && !ws.hist.allLoaded && !ws.hist.allTried &&
-		!ws.hist.allLoading && !ws.hist.loading {
-		ws.loadAllCommits()
+
+	// 历史页已建好后再触发首次加载；Post 让 headless 的同步加载发生在
+	// 组件构建之后，不在 view body 里写信号。
+	if c := ui.Current(); c != nil {
+		c.Post(func() { ws.ensureHistoryLoaded() })
 	}
 
 	// 占「剩余高度」用 Fill（坑 14 族）：页面已是外层 Split 的整格高度，
@@ -65,6 +61,7 @@ func (ws *workspace) historyView() {
 						ws.hist.restore = ""
 						ws.refilterCommits()
 						bumpSig(&ws.hist.rev)
+						ws.ensureHistoryLoaded()
 					})
 				search.Style(s.Grow(1)).Key("commit-search").Label("搜索提交")
 				ui.DynamicOn(ws.hist.rev.Get, func(int) {

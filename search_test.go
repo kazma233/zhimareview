@@ -598,6 +598,48 @@ func TestSearchOverlayDismissKeepsResults(t *testing.T) {
 	}
 }
 
+// 结果列表是稳定的 List：search.rev 变化只更新状态文案/行信号，不重造
+// 整个结果树（否则快速输入/内容搜索会触发框架 remake 预算）。
+func TestSearchResultListStableAcrossRev(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	repo := git.Repo{Path: "D:/repos/a", Name: "a", Rel: "a"}
+	ws.repos = []git.Repo{repo}
+	ws.activeRepo = repo.Path
+	ws.rebuildDerived()
+	for i := range 30 {
+		ws.search.hits = append(ws.search.hits, searchHit{
+			repoPath: repo.Path,
+			path:     fmt.Sprintf("f%02d.txt", i),
+			abs:      repo.Path + fmt.Sprintf("/f%02d.txt", i),
+			code:     "M",
+			section:  "unstaged",
+		})
+	}
+	ws.search.active = "f"
+	ws.search.nameDone = true
+	ws.refreshSearchRows()
+	ws.openSearch()
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	n := len(tt.Remakes())
+	for range 3 {
+		bumpSig(&ws.search.rev)
+		tt.Frame()
+	}
+	for _, r := range tt.Remakes()[n:] {
+		if r.Remade() && strings.Contains(r.At, "search.go") && r.Made > 50 {
+			t.Errorf("search list remade %d nodes at %s (%s)", r.Made, r.At, r.Cause)
+		}
+	}
+	if !tt.HasText("f00.txt") {
+		t.Fatalf("search rows missing: %q", tt.Texts())
+	}
+}
+
 // 历史页唤出浮层点中结果：打开的内容渲染在工作区页的主区，先切回工作区页
 // 再打开——否则浮层收起后用户停在历史页，看不到任何反馈。
 func TestSearchHitFromHistoryPageSwitchesBack(t *testing.T) {

@@ -114,7 +114,17 @@
   捕获（原 goroutine 内读 allCommits 是潜在竞态）。三个例外不迁：watch 的
   事件泵与兜底循环（长驻循环非管线）、chooseDir 的最近目录持久化
   （headless 故意跳过副作用，迁了测试会写真用户数据）、setTitle/
-  openNewWindow（窗口 API 调用非状态应用）。
+  openNewWindow（窗口 API 调用非状态应用）。**与 ui.Async 的边界
+  （2026-12-14）**：`ui.Async` 是视图生命周期内按 key 取值的 memo，source
+  变化或组件卸载即取消并丢弃结果；本项目的扫描/历史/搜索/文件/diff/状态
+  刷新归 workspace 持久状态，必须跨视图、跨 tab、跨模态开合存活（后台 tab
+  的 scan/watch/fetch 不因切走而停），作废条件也不是单一 key（选中漂移、
+  关闭、同路径内容变化、分区变化），故继续统一走 loadAsync + apply 守卫；
+  仅未来纯视图局部、可随组件丢弃的数据用 `ui.Async`。2026-12-14 补：后台
+  load 的 panic 在管线内转成主线程错误弹窗（apply 不执行），headless 同步
+  路径仍让 panic 直接失败，借 ui.Async 的 panic 语义但不改状态归属。历史页
+  首次/全量加载从 view body 移到切页 Watch、构建后 Post 与搜索 OnChange；
+  `TestHistoryFirstLoadOutsideViewBody` 守 Tester `OwnedWrites` 为空。
 - **workspace 按视图分区拆解（2026-11-17 七次决策）**：61 字段的共享状态球
   拆为根层 + 四个视图分区（值字段，永远在场）：根层留窗口/会话（win/post/
   mode/root/recent）、扫描模型（repos/changes/activeRepo——两条生产者写入，
@@ -337,7 +347,11 @@
   `TestReadStatusDoesNotRefreshIndex`（阴性对照证明夹具有效）、
   `TestHandleFsEventsFullHintSkipsCollect`、`TestCollectChangesDedupsInFlight`
   （手动排干队列模拟异步时序）三测试钉住。兜底扫描对已删除根目录停表
-  （os.Stat 失败即 return，root 在 startWatch 后不可变）。
+  （os.Stat 失败即 return，root 在 startWatch 后不可变）。**2026-12-14
+  修订**：全量扫描与 watch 采集是两条写入路径，扫描在途时采集结果不落
+  模型（仓库并入待采），扫描落地后补采；同根目录可能手动/焦点/兜底扫描
+  重叠，`scanSeq` 只让最新一轮落地。`TestWatchCollectWaitsForScan` 与
+  `TestApplyScanStateDropsStaleGeneration` 钉住两条顺序。
 
 - **tab 自动配色规则（2026-12-02 二十四次决策，2026-12-03 修订匹配语义）**：只做
   颜色标记，不改 tab 顺序/结构；入口是 tab 右键一级项「自动配色规则…」，
@@ -387,7 +401,9 @@
   右栏显示「无法读取目录」及原因，下一次扫描/watch 自动重试。全局搜索从侧栏
   内嵌改为居中 `ui.Modal` 浮层（Ctrl+Shift+F 或顶栏放大镜唤出）：输入框走
   `ui.SearchField`（Esc 先清词，空框再关闭），点结果只收起浮层、保留词与
-  结果，清空钮保留浮层并回焦输入框；内容命中打开文件时切回工作区页。七次决策
+  结果，清空钮保留浮层并回焦输入框；内容命中打开文件时切回工作区页。结果区
+  用稳定 List，行由 `rowsSig` 更新，`search.rev` 只驱动状态文案，避免快速
+  输入/内容搜索重造整棵结果树。七次决策
   横切字段中的 `sidebarTab`/`sidebarSize` 两项随之失效，`mainTab` 保留。
 
 - **右栏项目卡 + 文件树与仓库切换迁移（2026-12-07 二十七次决策）**：历史页
@@ -404,6 +420,10 @@
   文字。无分支、无上游、上游已删除禁用 pull（读取失败按未知处理），
   卡片显示「…」/「—」/「无分支」。分支状态从 historyPane 移入 repoPane，
   `invalidateCommits` 不再清空；扫描变化/切 tab 标记过期，渲染帧补读，
+  **2026-12-14 修订**：卡片列表的 DynamicOn 只按 `structureRev`（仓库集合/
+  顺序/展示名）重建，状态/忙碌/统计/当前项目在卡片内用绑定跟随 `rev`；
+  初始扫描、空态与 reveal 单独 bump 结构信号。避免状态到达时整列卡片
+  190 节点重造，触发框架 remake 预算诊断。
   手动/焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。扫描发现当前
   项目消失时自动切默认仓库并失效历史。单仓库远程操作
   按卡片仓库执行、不切当前项目，全局串行且与全部 fetch 互斥；失败在卡片

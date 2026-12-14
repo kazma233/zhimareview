@@ -66,6 +66,30 @@ func (ws *workspace) setCommits() {
 	ws.hist.commitsSig.Set(slices.Clone(ws.hist.commits))
 }
 
+// ensureHistoryLoaded 在历史页需要时启动首页/全量提交加载。调用点是
+// 切页 Watch、页面构建后的 Post、历史搜索框 OnChange 以及首页 apply；不在
+// view body 里直接启动，避免 headless 同步落地时在组件构建期写信号。
+func (ws *workspace) ensureHistoryLoaded() {
+	if ws.mainTab != 1 || ws.activeRepo == "" {
+		return
+	}
+	if ws.hist.all == nil && !ws.hist.loading {
+		if ws.hist.query != "" {
+			// 查询已在：直接走全量，避免先首页、再全量的两轮。
+			ws.loadAllCommits()
+		} else {
+			ws.loadCommits()
+		}
+		return
+	}
+	// 搜索需要完整历史：首次输入搜索词后一次性加载当前仓库全部提交，
+	// 之后在本地过滤；失败由 allTried 阻止每轮重试
+	if ws.hist.query != "" && !ws.hist.allLoaded && !ws.hist.allTried &&
+		!ws.hist.allLoading && !ws.hist.loading {
+		ws.loadAllCommits()
+	}
+}
+
 // loadCommits 加载当前仓库的第一页提交（只在提交历史页触发：页面渲染与
 // 切仓库都有 mainTab 守卫，工作区页不加载 git 历史）。commits 为 nil 表示
 // 未加载过。
@@ -207,6 +231,11 @@ func (ws *workspace) applyCommits(gen int, repo string, commits []git.CommitRow,
 	ws.hist.done = len(commits) < commitPageSize
 	ws.hist.allLoaded = ws.hist.done
 	ws.restoreSelection()
+	// 首页已就位且已有数据时才补全量；空列表不在这里重试，避免一次
+	// 无结果的首读形成自激加载。
+	if ws.hist.all != nil {
+		ws.ensureHistoryLoaded()
+	}
 }
 
 // refilterCommits 按 showMerges 与搜索词从全量提交重建展示列表；过滤条件

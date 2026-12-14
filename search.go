@@ -18,6 +18,7 @@ import (
 type searchPane struct {
 	rev     *ui.Signal[int]
 	openSig *ui.Signal[bool]
+	rowsSig *ui.Signal[[]sideRow]
 	open    bool    // 浮层开关：Ctrl+Shift+F / 顶栏放大镜唤出，Esc / 点遮罩关闭
 	query   string  // 输入框文本（含未提交的）
 	active  string  // 已生效的搜索词（空 = 没在搜索，浮层显示引导提示）
@@ -67,6 +68,7 @@ func (ws *workspace) onSearchQueryChanged() {
 	ws.search.contentDone = false
 	ws.search.contentRunning = false
 	ws.search.nameDone = false
+	ws.refreshSearchRows()
 	bumpSig(&ws.search.rev)
 	if ws.search.active == "" {
 		return
@@ -116,6 +118,7 @@ func (ws *workspace) applyNameSearch(seq int, byRepo map[string][]string, wordLo
 	sortHits(hits)
 	ws.search.hits = hits
 	ws.search.nameDone = true
+	ws.refreshSearchRows()
 }
 
 // runContentSearch 是回车回调：搜文件内容，范围整个工作区（全部仓库）。
@@ -129,6 +132,7 @@ func (ws *workspace) runContentSearch() {
 	ws.search.contentDone = true
 	ws.search.contentRunning = true
 	ws.search.contentHits = nil
+	ws.refreshSearchRows()
 	ws.app.invalidate()
 	loadAsync(ws, func() map[string][]git.ContentHit { return git.SearchContentsAll(repos, word) },
 		func(byRepo map[string][]git.ContentHit) { ws.applyContentSearch(seq, byRepo) })
@@ -156,6 +160,7 @@ func (ws *workspace) applyContentSearch(seq int, byRepo map[string][]git.Content
 	sortHits(hits)
 	ws.search.contentHits = hits
 	ws.search.contentRunning = false
+	ws.refreshSearchRows()
 }
 
 func sortHits(hits []searchHit) {
@@ -168,6 +173,76 @@ func sortHits(hits []searchHit) {
 		}
 		return hits[i].line < hits[j].line
 	})
+}
+
+// refreshSearchRows 把当前命中重新拍平成列表行，交给稳定的 List 更新；
+// 结果区不再因 search.rev 变化整体重造（remake 预算）。
+func (ws *workspace) refreshSearchRows() {
+	if ws.search.rowsSig == nil {
+		return
+	}
+	hits := append(append([]searchHit{}, ws.search.hits...), ws.search.contentHits...)
+	if ws.search.active == "" || len(hits) == 0 {
+		ws.search.rowsSig.Set(nil)
+		return
+	}
+	ws.search.rowsSig.Set(buildSearchRows(hits, ws.search.openDirs))
+}
+
+// searchStatus 是结果区在无列表可显示时的文案；返回 show=false 表示显示列表。
+func (ws *workspace) searchStatus() (title, hint string, show bool) {
+	hits := append(append([]searchHit{}, ws.search.hits...), ws.search.contentHits...)
+	switch {
+	case ws.search.active == "":
+		return "输入搜索文件与目录", "回车搜索文件内容", true
+	case len(hits) == 0 && !ws.search.contentDone:
+		if ws.search.nameDone {
+			return "没有文件名命中", "回车搜索文件内容", true
+		}
+		return "搜索中…", "", true
+	case ws.search.contentRunning:
+		return "搜索中…", "正在搜索文件内容", true
+	case len(hits) == 0:
+		return "没有匹配", "文件名 / 文件内容都未命中", true
+	}
+	return "", "", false
+}
+
+// searchHitForRow 按行 id 找命中：文件名/目录命中用 abs，内容行用 abs:line。
+func (ws *workspace) searchHitForRow(id string) (searchHit, bool) {
+	for _, h := range ws.search.hits {
+		if h.abs == id {
+			return h, true
+		}
+	}
+	for _, h := range ws.search.contentHits {
+		if h.abs == id || fmt.Sprintf("%s:%d", h.abs, h.line) == id {
+			return h, true
+		}
+	}
+	return searchHit{}, false
+}
+
+// openSearchRow 处理结果行：目录 branch 折叠，文件/内容命中打开并收起浮层。
+func (ws *workspace) openSearchRow(sr sideRow) {
+	if sr.branch {
+		if ws.search.openDirs == nil {
+			ws.search.openDirs = map[string]bool{}
+		}
+		prev, seen := ws.search.openDirs[sr.id]
+		ws.search.openDirs[sr.id] = seen && !prev
+		ws.refreshSearchRows()
+		bumpSig(&ws.search.rev)
+		return
+	}
+	h, ok := ws.searchHitForRow(sr.id)
+	if !ok {
+		return
+	}
+	// 浮层在哪个页都能唤出，打开的内容渲染在工作区页，先切回去。
+	ws.setMainTab(0)
+	ws.openFileAt(h.abs, h.line)
+	ws.closeSearchOverlay()
 }
 
 // searching 报告侧栏当前是否显示搜索结果。
@@ -197,6 +272,7 @@ func (ws *workspace) closeSearch() {
 	ws.search.nameDone = false
 	ws.search.openDirs = nil
 	ws.search.selList.sel.Set("")
+	ws.search.rowsSig.Set(nil)
 	ws.search.seq++
 	ws.search.openSig.Set(false)
 }
@@ -252,15 +328,9 @@ func (ws *workspace) searchOverlay() {
 					inp.Focus()
 				}
 				// 结果区定高：Modal 面板只由内容撑，不定高会被空态收扁、多结果
-				// 无限撑高；treeList 的 List 自己滚动
+				// 无限撑高；treeList 的 List 自己滚动。
 				ui.Column().Style(s.Width(s.Fill), s.Height(400)).Children(func() {
-					ui.DynamicOn(ws.search.rev.Get, func(int) {
-						if ws.searching() {
-							ws.renderSearchResults()
-						} else {
-							emptyState("输入搜索文件与目录", "回车搜索文件内容")
-						}
-					})
+					ws.renderSearchResults()
 				})
 			})
 		})
@@ -470,50 +540,19 @@ func appendBranch(id, label string, depth int, nameHit bool, open map[string]boo
 // 回车后内容搜索在途仍是「搜索中…」（结果没回来不能说「没有匹配」）；
 // 都完成才判「没有匹配」。
 func (ws *workspace) renderSearchResults() {
-	hits := append(append([]searchHit{}, ws.search.hits...), ws.search.contentHits...)
-	switch {
-	case ws.search.active == "":
-		return
-	case len(hits) == 0 && !ws.search.contentDone:
-		if ws.search.nameDone {
-			emptyState("没有文件名命中", "回车搜索文件内容")
-		} else {
-			emptyState("搜索中…", "")
+	// 状态文案只占一个小边界；列表本身稳定，由 rowsSig 更新行，避免每次
+	// search.rev 变化都把整个结果区重造一遍。
+	ui.DynamicOn(ws.search.rev.Get, func(int) {
+		if title, hint, show := ws.searchStatus(); show {
+			emptyState(title, hint)
 		}
-	case ws.search.contentRunning:
-		emptyState("搜索中…", "正在搜索文件内容")
-	case len(hits) == 0:
-		emptyState("没有匹配", "文件名 / 文件内容都未命中")
-	default:
-		rows := buildSearchRows(hits, ws.search.openDirs)
-		hitByID := map[string]searchHit{}
-		for i := range hits {
-			h := hits[i]
-			hitByID[h.abs] = h
-			if h.line > 0 {
-				hitByID[fmt.Sprintf("%s:%d", h.abs, h.line)] = h
-			}
-		}
-		openID := ws.openFileID()
-		treeList(&ws.search.selList, "search-list", rows, func() []sideRow { return rows }, func(sr sideRow, r ui.ListRow) {
-			sideRowView(r, sr, func() bool { return sr.id == openID }, func() {}, nil)
-		}, func(sr sideRow) {
-			if sr.branch {
-				// branch 点击：折叠/展开本树节点
-				if ws.search.openDirs == nil {
-					ws.search.openDirs = map[string]bool{}
-				}
-				prev, seen := ws.search.openDirs[sr.id]
-				ws.search.openDirs[sr.id] = seen && !prev
-				bumpSig(&ws.search.rev)
-			} else if h, hit := hitByID[sr.id]; hit {
-				// 内容命中带行号：打开文件并跳到该行；名字命中从头显示。
-				// 打开后浮层让位给主区（词与结果保留，Ctrl+Shift+F 可回来看）；
-				// 浮层在哪个页都能唤出，打开的内容渲染在工作区页，先切回去
-				ws.setMainTab(0)
-				ws.openFileAt(h.abs, h.line)
-				ws.closeSearchOverlay()
-			}
-		})
-	}
+	})
+	list := treeList(&ws.search.selList, "search-list", ws.search.rowsSig, ws.search.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
+		sideRowView(r, sr, func() bool { return sr.id == ws.openFileID() }, func() {}, nil)
+	}, func(sr sideRow) { ws.openSearchRow(sr) })
+	list.Hidden(func() bool {
+		ws.search.rev.Get()
+		_, _, show := ws.searchStatus()
+		return show
+	})
 }

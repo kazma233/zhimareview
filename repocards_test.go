@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,63 @@ func TestProjectCardPullSplitButton(t *testing.T) {
 		t.Errorf("caret menu = %v, want --rebase", tt.Menu())
 	}
 	tt.CloseMenu()
+}
+
+// 卡片内容随 projects.rev 更新，但只走绑定，不重造整列卡片（避免框架
+// remake 预算：状态/忙碌变化不再是 190 节点的结构重建）。
+func TestProjectCardContentUpdatesWithoutRemake(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
+	ws.activeRepo = "D:/repos/a"
+	ws.rebuildDerived()
+	ws.projects.status = map[string]repoBranch{
+		"D:/repos/a": {st: git.BranchStatus{Branch: "main", Upstream: "origin/main"}, ok: true},
+	}
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	n := len(tt.Remakes())
+
+	// 连续三组忙碌/空闲切换（3 次 rev 变化、同一 250ms 窗口），仍不应
+	// 触发卡片列表的结构重建。
+	for range 3 {
+		ws.projects.beginOp("D:/repos/a", "fetch")
+		tt.Frame()
+		ws.projects.finishOp("D:/repos/a", nil)
+		tt.Frame()
+	}
+
+	ws.projects.beginOp("D:/repos/a", "fetch")
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("fetch 中…") {
+		t.Fatalf("busy badge not shown: %q", tt.Texts())
+	}
+	for _, name := range []string{"fetch a", "pull a"} {
+		if info, ok := tt.AccessNamed(name); !ok || !info.Disabled {
+			t.Errorf("%q disabled = %v ok=%v, want disabled during busy", name, info.Disabled, ok)
+		}
+	}
+	for _, r := range tt.Remakes()[n:] {
+		if r.Remade() && strings.Contains(r.At, "repocardsview.go") && r.Made > 50 {
+			t.Errorf("card list remade %d nodes at %s (%s)", r.Made, r.At, r.Cause)
+		}
+	}
+
+	ws.projects.finishOp("D:/repos/a", nil)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("fetch 中…") {
+		t.Errorf("busy badge stuck after finish: %q", tt.Texts())
+	}
+	for _, name := range []string{"fetch a", "pull a"} {
+		if info, ok := tt.AccessNamed(name); !ok || info.Disabled {
+			t.Errorf("%q disabled = %v ok=%v, want enabled after finish", name, info.Disabled, ok)
+		}
+	}
 }
 
 // 历史页点右栏文件：切回工作区再打开，不在后台偷开。

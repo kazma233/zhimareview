@@ -383,6 +383,31 @@ func TestHistorySearchFieldFilters(t *testing.T) {
 	}
 }
 
+// 历史页首次加载由页面构建后的 Post/切页 Watch 触发，不在 view body 里
+// 直接启动；headless 下同步落地也不应在组件构建期写信号。
+func TestHistoryFirstLoadOutsideViewBody(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.setMainTab(1)
+	// 页面先选中、仓库后到位：首次加载由 historyView 构建后的 Post 补触发。
+	ws.activeRepo = root
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if len(ws.hist.commits) == 0 {
+		t.Fatalf("history not loaded: %+v", ws.hist)
+	}
+	if writes := tt.OwnedWrites(); len(writes) > 0 {
+		t.Errorf("signals written during view build: %v", writes)
+	}
+	assertNoUntracked(t, tt)
+}
+
 // 搜索逐键过滤时必须保住搜索框焦点：详情重建前的落焦点只针对详情内的
 // 旧 editor，不能把正在输入的搜索框抢走。
 func TestHistorySearchKeepsFocus(t *testing.T) {
