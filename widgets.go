@@ -97,8 +97,9 @@ func headerToggleLabel(row sideRow) string {
 // 跟随会话而不是点击，闭包在样式的绑定里求值，打开/关闭内容后能重画。
 // branch 行与组标题行的箭头是行内独立元素，点击只开合并吃掉该点击（不改变
 // 选中，Finder 披露三角语义），开合经 toggle 回到调用方；行本身的点击由
-// treeList 处理并在落地后清空选区。menu 为 nil 时不挂右键菜单。
-func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), menu func(m *ui.Menu)) {
+// treeList 处理并在落地后清空选区。menu 为 nil 时不挂右键菜单；hl 非 nil
+// 时给行主文本挂搜索高亮（List 行本身可点击，不能整行 HighlightText）。
+func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), menu func(m *ui.Menu), hl *ui.TextHighlight) {
 	tk := appTokens()
 	// 缩进是行首 spacer 而非行 padding：计数列才能固定贴右缘成对齐的一列
 	// （若随行 padding 内收，深层计数会逐级左移成锯齿）；label 加 ClipX 放弃
@@ -174,7 +175,12 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 			ui.Text(row.letter).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(color), s.Width(tk.LetterW))
 		}
 		// 无字母的文件行（目录列表里未改动的文件）不放占位：名字前移到箭头列位置
-		ui.Text(row.label).Style(s.FontSize(tk.FontLG), s.TextColor(color), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
+		label := ui.Text(row.label).Style(s.FontSize(tk.FontLG), s.TextColor(color), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
+		// 搜索结果的文本高亮按 Text 挂载：List 行可点击，整行作为控件时
+		// HighlightText 不会下探其文本。
+		if hl != nil {
+			label.HighlightText(hl)
+		}
 		if row.branch && row.count > 0 {
 			ui.Textf("%d", row.count).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 		}

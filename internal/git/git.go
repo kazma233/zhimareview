@@ -44,7 +44,13 @@ var gitPath = sync.OnceValue(func() string {
 // Run 执行 git 命令返回 stdout；非零退出与超时都返回错误，错误信息带 stderr 前 3 个参数。
 // core.quotePath=false 让非 ASCII 路径按 UTF-8 原样返回，不转八进制转义。
 func Run(dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	return RunContext(context.Background(), dir, args...)
+}
+
+// RunContext 是 Run 的可取消版本：搜索等可被新输入取代的后台读用它，
+// 用户改写查询时直接终止旧 git 进程，而不是等它扫完再丢弃结果。
+func RunContext(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gitPath(), append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = dir

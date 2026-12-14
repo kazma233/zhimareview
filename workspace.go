@@ -414,7 +414,7 @@ func (ws *workspace) renderDirPane() {
 		return !failed && len(rows) > 0
 	}, func() {
 		treeList(&ws.dirs.list, "dir-tree", ws.dirs.rowsSig, ws.dirs.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr))
+			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr), nil)
 		}, func(sr sideRow) {
 			if sr.branch {
 				ws.toggleDir(sr.id)
@@ -463,7 +463,7 @@ func (ws *workspace) renderDiffPane() {
 					if sr.header {
 						ws.toggleGroup(sr.id)
 					}
-				}, ws.rowMenu(sr))
+				}, ws.rowMenu(sr), nil)
 			}, func(sr sideRow) {
 				// 列表布局只有组标题与叶子行；文件行 id 与树文件行同 id（fileID），
 				// 经 tree.index 取改动，不依赖 flat 下标与行集对齐
@@ -483,7 +483,7 @@ func (ws *workspace) renderDiffPane() {
 					} else {
 						ws.toggleChange(sr.id)
 					}
-				}, ws.rowMenu(sr))
+				}, ws.rowMenu(sr), nil)
 			}, func(sr sideRow) {
 				switch {
 				case sr.header:

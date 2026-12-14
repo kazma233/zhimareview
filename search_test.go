@@ -640,6 +640,53 @@ func TestSearchResultListStableAcrossRev(t *testing.T) {
 	}
 }
 
+// 长内容行围绕首个匹配截取：匹配靠后也保留在可见区域，前后有省略号。
+func TestSearchSnippetKeepsMatchVisible(t *testing.T) {
+	text := strings.Repeat("prefix-", 12) + "ne" + "edle" + strings.Repeat("-suffix", 12)
+	got := searchSnippet(text, "needle")
+	if !strings.Contains(got, "needle") {
+		t.Fatalf("snippet = %q, want match kept", got)
+	}
+	if !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "…") {
+		t.Fatalf("snippet = %q, want ellipses on both sides", got)
+	}
+	short := searchSnippet("a needle b", "needle")
+	if short != "a needle b" {
+		t.Fatalf("short snippet = %q, want unchanged", short)
+	}
+	// 不分大小写，和搜索语义一致；原始大小写保留。
+	upper := searchSnippet(strings.Repeat("x", 30)+"WeakerAccess"+strings.Repeat("y", 30), "cc")
+	if !strings.Contains(upper, "cc") || !strings.Contains(upper, "WeakerAccess") {
+		t.Fatalf("snippet = %q, want match inside WeakerAccess", upper)
+	}
+}
+
+// 结果文本里的查询词用框架 TextHighlight 标出；active 变化后重算。
+func TestSearchHighlightsMatches(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	repo := git.Repo{Path: "D:/repos/a", Name: "a", Rel: "a"}
+	ws.repos = []git.Repo{repo}
+	ws.activeRepo = repo.Path
+	ws.rebuildDerived()
+	ws.search.hits = []searchHit{{repoPath: repo.Path, path: "needle.txt", abs: repo.Path + "/needle.txt"}}
+	ws.search.active = "needle"
+	ws.search.nameDone = true
+	ws.refreshSearchRows()
+	ws.openSearch()
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if ws.search.highlight == nil {
+		t.Fatal("search highlight not created")
+	}
+	if got := ws.search.highlight.Count(); got == 0 {
+		t.Fatalf("highlighted matches = %d, want > 0", got)
+	}
+}
+
 // 历史页唤出浮层点中结果：打开的内容渲染在工作区页的主区，先切回工作区页
 // 再打开——否则浮层收起后用户停在历史页，看不到任何反馈。
 func TestSearchHitFromHistoryPageSwitchesBack(t *testing.T) {

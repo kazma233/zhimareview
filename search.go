@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -19,12 +22,19 @@ type searchPane struct {
 	rev     *ui.Signal[int]
 	openSig *ui.Signal[bool]
 	rowsSig *ui.Signal[[]sideRow]
-	open    bool    // 浮层开关：Ctrl+Shift+F / 顶栏放大镜唤出，Esc / 点遮罩关闭
-	query   string  // 输入框文本（含未提交的）
-	active  string  // 已生效的搜索词（空 = 没在搜索，浮层显示引导提示）
-	selList selList // 结果列表的选区状态（sel 一律 -1 起步，坑 11）
-	seq     int     // 世代：输入连续变化时旧结果作废
-	hits    []searchHit
+	// highlight 标记结果文本里的查询词；随 active 变化重算。
+	highlight *ui.TextHighlight
+	// nameTimerCancel 是输入防抖计时器；nameCancel/contentCancel 取消
+	// 已被新输入取代的 git 搜索，避免旧进程继续扫大仓库吃 CPU。
+	nameTimerCancel func()
+	nameCancel      context.CancelFunc
+	contentCancel   context.CancelFunc
+	open            bool    // 浮层开关：Ctrl+Shift+F / 顶栏放大镜唤出，Esc / 点遮罩关闭
+	query           string  // 输入框文本（含未提交的）
+	active          string  // 已生效的搜索词（空 = 没在搜索，浮层显示引导提示）
+	selList         selList // 结果列表的选区状态（sel 一律 -1 起步，坑 11）
+	seq             int     // 世代：输入连续变化时旧结果作废
+	hits            []searchHit
 	// contentHits 是回车触发的内容命中（与名字命中合并成一棵结果树）
 	contentHits []searchHit
 	// contentDone 区分「还没回车搜过」与「搜了没结果」
@@ -50,16 +60,23 @@ type searchHit struct {
 	abs      string
 	line     int    // 内容命中行号；名字/目录命中为 0
 	text     string // 内容命中的行文本
-	dir      bool   // 目录名命中
-	code     string // git porcelain 状态码；未改动文件为空
-	section  string // unstaged / staged / untracked
+	// snippet 是围绕首个匹配截出的展示文本（前后加 …）；长行命中靠后时
+	// 行尾省略号不会把真正命中的高亮裁掉。
+	snippet string
+	dir     bool   // 目录名命中
+	code    string // git porcelain 状态码；未改动文件为空
+	section string // unstaged / staged / untracked
 }
 
 // onSearchQueryChanged 是输入框 Changed 回调：即时跑名字搜索，内容搜索
 // 等回车（贵，逐键触发会拖垮大仓库）。词被删空时浮层留在原地（输入框
 // 还聚焦着），结果区回到引导提示——退出浮层是 Esc / 点遮罩的事。
 func (ws *workspace) onSearchQueryChanged() {
+	// 先记住是否已有在途/待发搜索：连续键入要防抖，空闲后的首个输入
+	// 则立即出一轮结果。
+	hadWork := ws.search.nameCancel != nil || ws.search.nameTimerCancel != nil
 	ws.search.seq++
+	ws.cancelSearchWork()
 	ws.search.selList.sel.Set("")
 	ws.search.openDirs = nil
 	ws.search.active = strings.TrimSpace(ws.search.query)
@@ -73,7 +90,49 @@ func (ws *workspace) onSearchQueryChanged() {
 	if ws.search.active == "" {
 		return
 	}
-	ws.runNameSearch(ws.search.active)
+	ws.scheduleNameSearch(ws.search.active, !hadWork)
+}
+
+// searchDebounce 是输入搜索的防抖窗口：逐键启动 git ls-files 会在仓库多时
+// 叠出多轮进程；停止输入后再跑一轮。内容搜索仍由回车显式触发。
+const searchDebounce = 80 * time.Millisecond
+
+// scheduleNameSearch 在窗口内在 UI 时钟上防抖；headless 测试没有队列，
+// 保持同步立即搜，避免测试依赖计时器。
+func (ws *workspace) scheduleNameSearch(word string, leading bool) {
+	if ws.post != nil {
+		if c := ui.Current(); c != nil {
+			// 空闲后的首个输入立即跑；连续键入复用上一轮之后的防抖窗，
+			// 不每次按键都启动 git。
+			if leading {
+				ws.runNameSearch(word)
+				return
+			}
+			ws.search.nameTimerCancel = c.After(searchDebounce, func() {
+				ws.search.nameTimerCancel = nil
+				ws.runNameSearch(word)
+			})
+			return
+		}
+	}
+	ws.runNameSearch(word)
+}
+
+// cancelSearchWork 停掉防抖计时器与在途搜索；调用前查询世代已前移，旧
+// apply 会被守卫丢弃。完成后由新的查询再启动。
+func (ws *workspace) cancelSearchWork() {
+	if c := ws.search.nameTimerCancel; c != nil {
+		c()
+		ws.search.nameTimerCancel = nil
+	}
+	if c := ws.search.nameCancel; c != nil {
+		c()
+		ws.search.nameCancel = nil
+	}
+	if c := ws.search.contentCancel; c != nil {
+		c()
+		ws.search.contentCancel = nil
+	}
 }
 
 // runNameSearch 异步搜名字（文件 + 目录），范围整个工作区（全部仓库，
@@ -81,8 +140,16 @@ func (ws *workspace) onSearchQueryChanged() {
 func (ws *workspace) runNameSearch(word string) {
 	seq := ws.search.seq
 	repos := ws.repos
-	loadAsync(ws, func() map[string][]string { return git.SearchNamesAll(repos, word) },
-		func(byRepo map[string][]string) { ws.applyNameSearch(seq, byRepo, strings.ToLower(word)) })
+	ctx, cancel := context.WithCancel(context.Background())
+	ws.search.nameCancel = cancel
+	loadAsync(ws, func() map[string][]string { return git.SearchNamesAllContext(ctx, repos, word) },
+		func(byRepo map[string][]string) {
+			cancel()
+			if ws.search.seq == seq {
+				ws.search.nameCancel = nil
+			}
+			ws.applyNameSearch(seq, byRepo, strings.ToLower(word))
+		})
 }
 
 // applyNameSearch 应用名字命中（世代过期则丢弃）：文件命中之外，目录段
@@ -124,7 +191,7 @@ func (ws *workspace) applyNameSearch(seq int, byRepo map[string][]string, wordLo
 // runContentSearch 是回车回调：搜文件内容，范围整个工作区（全部仓库）。
 func (ws *workspace) runContentSearch() {
 	word := strings.TrimSpace(ws.search.active)
-	if word == "" {
+	if word == "" || ws.search.contentRunning {
 		return
 	}
 	seq := ws.search.seq
@@ -134,8 +201,16 @@ func (ws *workspace) runContentSearch() {
 	ws.search.contentHits = nil
 	ws.refreshSearchRows()
 	ws.app.invalidate()
-	loadAsync(ws, func() map[string][]git.ContentHit { return git.SearchContentsAll(repos, word) },
-		func(byRepo map[string][]git.ContentHit) { ws.applyContentSearch(seq, byRepo) })
+	ctx, cancel := context.WithCancel(context.Background())
+	ws.search.contentCancel = cancel
+	loadAsync(ws, func() map[string][]git.ContentHit { return git.SearchContentsAllContext(ctx, repos, word) },
+		func(byRepo map[string][]git.ContentHit) {
+			cancel()
+			if ws.search.seq == seq {
+				ws.search.contentCancel = nil
+			}
+			ws.applyContentSearch(seq, byRepo)
+		})
 }
 
 // applyContentSearch 应用内容命中（世代过期则丢弃）；命中文件恰有改动时
@@ -147,9 +222,10 @@ func (ws *workspace) applyContentSearch(seq int, byRepo map[string][]git.Content
 	var hits []searchHit
 	for _, r := range ws.repos {
 		for _, h := range byRepo[r.Path] {
+			text := strings.TrimSpace(h.Text)
 			hit := searchHit{
 				repoPath: r.Path, path: h.Path, abs: r.Path + "/" + h.Path,
-				line: h.Line, text: strings.TrimSpace(h.Text),
+				line: h.Line, text: text, snippet: searchSnippet(text, ws.search.active),
 			}
 			if c := ws.changeByAbs[hit.abs]; c != nil {
 				hit.code, hit.section = c.Code, c.Section
@@ -187,6 +263,69 @@ func (ws *workspace) refreshSearchRows() {
 		return
 	}
 	ws.search.rowsSig.Set(buildSearchRows(hits, ws.search.openDirs))
+}
+
+// searchSnippet 围绕首个匹配截取内容行：长行命中靠后时，行尾省略号会把
+// 命中位置裁掉，只看得到前半句。保留匹配前后各一段并加省略号，保证高亮
+// 落在可见区域内。按 rune 截取，避免切开多字节字符；匹配本身永不截断。
+func searchSnippet(text, term string) string {
+	text = strings.TrimSpace(text)
+	if text == "" || term == "" {
+		return text
+	}
+	hay, needle := lowerRunes(text), lowerRunes(term)
+	idx := indexRunes(hay, needle)
+	if idx < 0 {
+		return text
+	}
+	runes := []rune(text)
+	const maxRunes, before = 48, 14
+	if len(runes) <= maxRunes {
+		return text
+	}
+	start := max(0, idx-before)
+	end := min(len(runes), start+maxRunes)
+	if end < idx+len(needle) {
+		end = min(len(runes), idx+len(needle))
+	}
+	if end-start > maxRunes {
+		start = max(0, end-maxRunes)
+	}
+	out := string(runes[start:end])
+	if start > 0 {
+		out = "…" + out
+	}
+	if end < len(runes) {
+		out += "…"
+	}
+	return out
+}
+
+func lowerRunes(s string) []rune {
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		out = append(out, unicode.ToLower(r))
+	}
+	return out
+}
+
+func indexRunes(hay, needle []rune) int {
+	if len(needle) == 0 || len(hay) < len(needle) {
+		return -1
+	}
+	for i := 0; i+len(needle) <= len(hay); i++ {
+		ok := true
+		for j := range needle {
+			if hay[i+j] != needle[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return i
+		}
+	}
+	return -1
 }
 
 // searchStatus 是结果区在无列表可显示时的文案；返回 show=false 表示显示列表。
@@ -274,6 +413,7 @@ func (ws *workspace) closeSearch() {
 	ws.search.selList.sel.Set("")
 	ws.search.rowsSig.Set(nil)
 	ws.search.seq++
+	ws.cancelSearchWork()
 	ws.search.openSig.Set(false)
 }
 
@@ -511,9 +651,13 @@ func appendFileNode(f *searchTreeNode, depth int, open map[string]bool, rows *[]
 	}
 	appendBranch(f.abs, f.name, depth, false, open, rows, func() {
 		for _, h := range f.lines {
+			text := h.text
+			if h.snippet != "" {
+				text = h.snippet
+			}
 			*rows = append(*rows, sideRow{
 				id:    fmt.Sprintf("%s:%d", h.abs, h.line),
-				label: fmt.Sprintf("%d %s", h.line, h.text),
+				label: fmt.Sprintf("%d %s", h.line, text),
 				depth: depth + 1,
 			})
 		}
@@ -547,8 +691,18 @@ func (ws *workspace) renderSearchResults() {
 			emptyState(title, hint)
 		}
 	})
+	hl := &ui.TextHighlight{
+		Terms: func() []string {
+			ws.search.rev.Get()
+			if ws.search.active == "" {
+				return nil
+			}
+			return []string{ws.search.active}
+		},
+	}
+	ws.search.highlight = hl
 	list := treeList(&ws.search.selList, "search-list", ws.search.rowsSig, ws.search.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-		sideRowView(r, sr, func() bool { return sr.id == ws.openFileID() }, func() {}, nil)
+		sideRowView(r, sr, func() bool { return sr.id == ws.openFileID() }, func() {}, nil, hl)
 	}, func(sr sideRow) { ws.openSearchRow(sr) })
 	list.Hidden(func() bool {
 		ws.search.rev.Get()
