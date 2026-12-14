@@ -18,14 +18,14 @@ tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级
 tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，即时落盘）
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭
 dialog.go            通用模态骨架：标题/副标题、分隔线、正文与底部动作、默认宽度与间距
-widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Element.Ref 供打开请求聚焦）
+widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList（组标题走 List.Header，箭头按钮保键盘开合）、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Element.Ref 供打开请求聚焦）
 search.go            全局搜索浮层（Ctrl+Shift+F 唤出；工作区全范围文件名/目录名/内容，点中结果收起浮层保留结果）
 sidebar.go           改动树构建（分区组、跨仓库折叠、状态色继承）与列表排序
 diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还原）、图片两侧并排对比与写操作编排
 history.go           提交历史数据与管线（加载、分页、世代、筛选、详情、revert）
 historyview.go       提交历史页渲染（列表/表头/行/提交详情 diff）
 repocards.go         右栏项目卡数据：分支状态、远程操作在途/结果、改动计数与卡片展示名
-repocardsview.go     右栏项目卡渲染：卡片列表、项目区头行统计与全部 fetch 入口、文件树下半段
+repocardsview.go     右栏项目卡渲染：卡片列表、项目区头行统计与全部 fetch 入口、文件树下半段；pull 分裂按钮走 ui.SplitButton
 dirmode.go           目录树懒加载/拍平/聚合
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 theme.go             设计令牌：色调三层（主色/状态色/中性色）、字号阶梯、行度量
@@ -52,7 +52,7 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **通用模态**：`dialog.go` 的 `showDialog` 统一标题/副标题、分隔线、正文与底部动作；`dialogCard` 统一正文滚动卡片（Surface + 内边距，右侧留 14px 给覆盖式滚动条），错误弹窗与 fetch 进度模态共用。
 - **右栏项目卡 + 文件树**：工作区页 diff 列表（左）｜主区（中）｜右栏（项目卡上、文件树下的上下 Split）；历史页为提交列表/详情 + 同一右栏，右栏跨两页常驻。外层 Split 的 size 绑右栏宽度（默认 320），工作区页内层绑左栏；项目卡按 `ws.repos` 稳定排序，区域独立滚动，默认高 240、可拖。卡片第二行的远程操作徽标占用 upstream/跟踪计数位、改动总数常显；重名仓库回退完整路径；当前项目从扫描结果消失时自动切默认仓库并失效历史。项目区头行统计与 diff 面板共用 `panelStats`。卡片分支状态由 `repoPane` 独立加载/裁剪，`invalidateCommits` 不再清空；无上游/上游已删除/无分支禁用 pull，读取失败按未知处理。进入历史页自动把当前卡片滚入可视区；历史页点文件自动切回工作区再打开。
 - **分支状态刷新**：`repoPane.ensureStatuses` 在右栏渲染帧补读缺失/过期状态（headless 不自动发 git 读，测试显式触发）；扫描变化/切 tab 标记过期，手动刷新、焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。读取结果用 `ReadBranchStatusesChecked` 保留每仓库错误，区分「读取失败」与「确实无分支」。
-- **全局搜索浮层**：`searchOverlay` 用 `ui.Shortcut` 声明窗口级 Ctrl+Shift+F（焦点在任何位置都能唤出）；`ui.Dialog` 的开关是 signal，Esc/点遮罩关闭后由 Watch 走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
+- **全局搜索浮层**：`searchOverlay` 用 `ui.Shortcut` 声明窗口级 Ctrl+Shift+F（焦点在任何位置都能唤出）；输入框走 `ui.SearchField`，Esc 先清词、空框再按才关闭；`ui.Dialog` 的开关是 signal，关闭后由 Watch 走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
 
 ## 参考文档
 

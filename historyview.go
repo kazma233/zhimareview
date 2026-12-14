@@ -182,9 +182,9 @@ func (ws *workspace) historyView() {
 									// 布局是全局偏好，渲染帧统一落值
 									d.Layout = diffLayout(ws.diffPrefs().Layout)
 									// DiffState.FitContent 让 diff 与行等高、由外层
-									// ScrollView 滚动；再叠加 Grow 可能与它冲突（见行下
-									// 大片空白）。框架尚不稳定，若上游修正该组合，这条
-									// 约束可重估
+									// ScrollView 滚动；叠加 Grow 会覆盖内容高度（beta.13
+									// 实测小 diff 被撑到 3002，行下留白并传导给后续文件），
+									// 不要加
 									editor.DiffView(d).Style(s.Width(s.Fill))
 								}
 							}

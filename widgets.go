@@ -59,6 +59,9 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func
 			l.sel.Set("")
 		})
 	}).Select(l.sel).RowLabel(func(r sideRow) string { return r.label })
+	// 组标题钉在列表顶部；标题行不进键盘选区，开合入口由 sideRowView 的
+	// 可聚焦箭头按钮承担。
+	lst.Header(func(r sideRow) bool { return r.header })
 	// 回车单独处理，不挂 List.OnActivate：后者同时听双击，会和行点击
 	// 重复触发同一动作（目录行被开合两次）。
 	lst.OnKey(func(ev ui.KeyEvent) bool {
@@ -80,12 +83,20 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func
 	lst.Key(key)
 }
 
+// headerToggleLabel 是分区组标题箭头的无障碍名称：说动作，不占版面。
+func headerToggleLabel(row sideRow) string {
+	if row.open {
+		return "折叠 " + row.label
+	}
+	return "展开 " + row.label
+}
+
 // sideRowView 渲染侧栏树一行：缩进 + 箭头 + 字母列 + 名称 + 计数。
 // open 返回「该行是打开中的会话」（调用方按 diffv/dirs.file 求得）：高亮
 // 跟随会话而不是点击，闭包在样式的绑定里求值，打开/关闭内容后能重画。
-// branch 行的箭头是行内独立元素，点击只开合并吃掉该点击（不改变选中，
-// Finder 披露三角语义），开合经 toggle 回到调用方；行本身的点击由 treeList
-// 处理并在落地后清空选区。menu 为 nil 时不挂右键菜单。
+// branch 行与组标题行的箭头是行内独立元素，点击只开合并吃掉该点击（不改变
+// 选中，Finder 披露三角语义），开合经 toggle 回到调用方；行本身的点击由
+// treeList 处理并在落地后清空选区。menu 为 nil 时不挂右键菜单。
 func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), menu func(m *ui.Menu)) {
 	tk := appTokens()
 	// 缩进是行首 spacer 而非行 padding：计数列才能固定贴右缘成对齐的一列
@@ -121,18 +132,24 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 	line.Children(func() {
 		if row.header {
 			// 组标题：折叠箭头 + 组名 + 改动数。箭头矢量自绘（▾/▸ 文本
-			// 在 XS 字号下太小，实抓），盒子与目录图标列同宽保持对齐
-			caret := ui.Box().Style(s.Width(tk.LetterW), s.Height(tk.LetterW)).Style(s.NoShrink(true))
-			caret.Draw(func(p *ui.Painter, r ui.Rect) {
-				cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(5)
-				var path ui.Path
-				if row.open {
-					path.MoveTo(cx-d, cy-d/2).LineTo(cx, cy+d/2).LineTo(cx+d, cy-d/2)
-				} else {
-					path.MoveTo(cx-d/2, cy-d).LineTo(cx+d/2, cy).LineTo(cx-d/2, cy+d)
-				}
-				p.StrokePath(&path, 2, tk.Muted)
+			// 在 XS 字号下太小，实抓），盒子与目录图标列同宽保持对齐。
+			// List.Header 把标题行排除在键盘选区外，箭头改由可聚焦按钮承担，
+			// 键盘仍有开合入口；行点击仍由 treeList 分发。
+			caret := ui.ButtonBase().Label(headerToggleLabel(row)).
+				Style(s.Width(tk.LetterW), s.Height(tk.LetterW), s.NoShrink(true))
+			caret.Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+					cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(5)
+					var path ui.Path
+					if row.open {
+						path.MoveTo(cx-d, cy-d/2).LineTo(cx, cy+d/2).LineTo(cx+d, cy-d/2)
+					} else {
+						path.MoveTo(cx-d/2, cy-d).LineTo(cx+d/2, cy).LineTo(cx-d/2, cy+d)
+					}
+					p.StrokePath(&path, 2, tk.Muted)
+				})
 			})
+			caret.OnClick(toggle)
 			ui.Text(row.label).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
 			ui.Textf("%d", row.count).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 			return

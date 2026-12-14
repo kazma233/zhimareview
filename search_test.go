@@ -295,7 +295,8 @@ func TestSearchOpenFileHit(t *testing.T) {
 }
 
 // 搜索浮层交互：常态没有浮层；点顶栏放大镜或 Ctrl+Shift+F 唤出（输入框
-// 聚焦）；Esc 由 Dialog 关闭，open signal 的 Watch 清空全部搜索状态。
+// 聚焦）；SearchField 的 Esc 先清词，空框再按 Esc 由 Dialog 关闭，open
+// signal 的 Watch 清空全部搜索状态。
 func TestSearchOpenClose(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
 
@@ -316,15 +317,29 @@ func TestSearchOpenClose(t *testing.T) {
 	}
 
 	// 点顶栏放大镜同样唤出（已开时只是聚焦输入框，不破坏状态）
-	ws.search.query = "needle"
-	ws.onSearchQueryChanged()
+	tt.Type("needle")
 	tt.Frame()
 	tt.Frame()
 	if !ws.searching() {
 		t.Fatalf("results not shown after typing")
 	}
 
-	// Esc 关闭浮层：清空全部状态
+	// SearchField 的 Esc 先清词，浮层留在原地
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Frame()
+	if !ws.search.open {
+		t.Fatal("first Esc closed the overlay, want it to clear the query")
+	}
+	if ws.search.active != "" || ws.search.query != "" ||
+		len(ws.search.hits) != 0 || len(ws.search.contentHits) != 0 || ws.search.contentDone {
+		t.Fatalf("search state not cleared by first Esc: %+v", ws.search)
+	}
+	if !tt.HasText("输入搜索文件与目录") {
+		t.Fatalf("guide hint not restored after first Esc, texts=%v", tt.Texts())
+	}
+
+	// 空框再按 Esc 才关闭浮层
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	tt.Frame()
@@ -354,15 +369,15 @@ func TestSearchClearKeepsOverlayAndRefocuses(t *testing.T) {
 	tt.Key(ui.Ctrl|ui.Shift, ui.KeyF)
 	tt.Frame()
 	tt.Frame()
-	ws.search.query = "needle"
-	ws.onSearchQueryChanged()
+	tt.Type("needle")
 	tt.Frame()
 	tt.Frame()
 	if !ws.searching() {
 		t.Fatalf("results not shown before clear")
 	}
 
-	if err := tt.Click("清空搜索词"); err != nil {
+	// 框架 SearchField 的清空钮（有词时才出现）
+	if err := tt.Click("Clear"); err != nil {
 		t.Fatalf("click clear: %v", err)
 	}
 	tt.Frame()

@@ -176,33 +176,25 @@ func (ws *workspace) cardFetchButton(tk tokens, repo *git.Repo, name string, dis
 
 // cardPullButton 是 pull 分裂按钮：主体快进 pull，caret 弹 --rebase。
 // tip 说明禁用原因（无上游/上游已删除/有操作在途），悬停主体可见。
+// 分段、键盘焦点与无障碍语义归框架 SplitButton；这里只收窄尺寸以放进卡片。
 func (ws *workspace) cardPullButton(tk tokens, repo *git.Repo, name string, disabled bool, tip string) {
-	ui.Row().Style(s.Width(cardActionW), s.BorderWidth(1), s.BorderColor(tk.Border), s.Radius(4), s.Background(tk.Background), s.Gap(0), s.NoShrink(true)).Children(func() {
-		main := ui.ButtonBase().Label("pull "+name).Disabled(disabled).
-			Style(s.Grow(1), s.Height(20), s.Padding(0, 4), s.Hover(s.Background(tk.SurfaceHover))).
-			Key("project-pull:" + repo.Path).
-			Tooltip(tip)
-		color := tk.Text
-		if disabled {
-			color = tk.Muted.Alpha(0.4)
-		}
-		main.Children(func() {
-			ui.Text("pull").Style(s.FontSize(tk.FontXS), s.TextColor(color))
-		})
-		main.OnClick(func() {
-			ws.pullRepo(repo.Path, false)
-		})
-		ui.Box().Style(s.Width(1), s.Height(12), s.Background(tk.Border), s.NoShrink(true))
-		caret := ui.ButtonBase().Label("pull 变体 "+name).Disabled(disabled).
-			Style(s.Width(14), s.Height(20), s.Hover(s.Background(tk.SurfaceHover))).
-			Key("project-pull-caret:" + repo.Path).
-			Tooltip("--rebase：变基 pull；直接点 pull 只允许快进\n" + tip)
-		caret.Children(func() {
-			ui.Text("▾").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
-		})
-		caret.Menu(func(m *ui.Menu) {
-			m.Item("--rebase").OnClick(func() { ws.pullRepo(repo.Path, true) })
-		})
+	pull := ui.SplitButton("pull")
+	pull.Group.Style(s.Width(cardActionW), s.Height(22), s.NoShrink(true), s.Radius(4), s.Background(tk.Background), s.BorderColor(tk.Border)).
+		Disabled(disabled).
+		Key("project-pull-group:" + repo.Path)
+	pull.Button.Label("pull "+name).
+		Style(s.Grow(1), s.Padding(0, 4), s.FontSize(tk.FontXS)).
+		Key("project-pull:" + repo.Path).
+		Tooltip(tip)
+	pull.Button.OnClick(func() {
+		ws.pullRepo(repo.Path, false)
+	})
+	pull.Arrow.Label("pull 变体 "+name).
+		Style(s.Width(18), s.Padding(0)).
+		Key("project-pull-caret:" + repo.Path).
+		Tooltip("--rebase：变基 pull；直接点 pull 只允许快进\n" + tip)
+	pull.Arrow.Menu(func(m *ui.Menu) {
+		m.Item("--rebase").OnClick(func() { ws.pullRepo(repo.Path, true) })
 	})
 }
 

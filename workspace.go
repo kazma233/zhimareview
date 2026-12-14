@@ -454,7 +454,11 @@ func (ws *workspace) renderDiffPane() {
 	ui.Show(func() bool { return ws.tree.layoutSig.Get() }, func() {
 		ui.Show(func() bool { return len(ws.tree.flatRowsSig.Get()) > 0 }, func() {
 			treeList(&ws.tree.flatList, "flat-list", ws.tree.flatRowsSig, ws.tree.flatRowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() {}, ws.rowMenu(sr))
+				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() {
+					if sr.header {
+						ws.toggleGroup(sr.id)
+					}
+				}, ws.rowMenu(sr))
 			}, func(sr sideRow) {
 				// 列表布局只有组标题与叶子行；文件行 id 与树文件行同 id（fileID），
 				// 经 tree.index 取改动，不依赖 flat 下标与行集对齐
@@ -468,7 +472,13 @@ func (ws *workspace) renderDiffPane() {
 	}, func() {
 		ui.Show(func() bool { return len(ws.tree.rowsSig.Get()) > 0 }, func() {
 			treeList(&ws.tree.list, "changes-tree", ws.tree.rowsSig, ws.tree.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() { ws.toggleChange(sr.id) }, ws.rowMenu(sr))
+				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() {
+					if sr.header {
+						ws.toggleGroup(sr.id)
+					} else {
+						ws.toggleChange(sr.id)
+					}
+				}, ws.rowMenu(sr))
 			}, func(sr sideRow) {
 				switch {
 				case sr.header:

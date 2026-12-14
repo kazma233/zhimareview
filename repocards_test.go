@@ -91,6 +91,44 @@ func TestProjectCardBusySerial(t *testing.T) {
 	}
 }
 
+// pull 分裂按钮走框架 SplitButton：主体与 caret 是两个可访问段，caret 菜单
+// 仍提供 --rebase 变体（分段观感与键盘归框架，菜单绑定归本应用）。
+func TestProjectCardPullSplitButton(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
+	ws.activeRepo = "D:/repos/a"
+	ws.rebuildDerived()
+	ws.projects.status = map[string]repoBranch{
+		"D:/repos/a": {st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3}, ok: true},
+	}
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	pull, ok := tt.AccessNamed("pull a")
+	if !ok || pull.Role != ui.RoleButton || pull.Disabled {
+		t.Fatalf("pull button = %+v ok=%v, want enabled button", pull, ok)
+	}
+	caret, ok := tt.AccessNamed("pull 变体 a")
+	if !ok || caret.Role != ui.RoleMenuButton || caret.Disabled {
+		t.Fatalf("pull caret = %+v ok=%v, want enabled menu button", caret, ok)
+	}
+	clickAccess(t, tt, "pull 变体 a")
+	tt.Frame()
+	found := false
+	for _, item := range tt.Menu() {
+		if item == "--rebase" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("caret menu = %v, want --rebase", tt.Menu())
+	}
+	tt.CloseMenu()
+}
+
 // 历史页点右栏文件：切回工作区再打开，不在后台偷开。
 func TestHistoryFileClickLeavesHistory(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())

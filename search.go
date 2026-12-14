@@ -213,8 +213,9 @@ func (ws *workspace) closeSearchOverlay() {
 
 // searchOverlay 是顶部搜索浮层：输入框 + 下方定高结果区。窗口级快捷键
 // Ctrl+Shift+F 在这里声明（焦点在列表/内容区/编辑器都能唤出；编辑器自带
-// 的 Ctrl+F 不带 Shift，不冲突）。Esc / 点遮罩把 Dialog 的 open signal
-// 置 false，Watch 走 closeSearch 补齐清理——输入框内被吃掉的键不受影响。
+// 的 Ctrl+F 不带 Shift，不冲突）。SearchField 的 Esc 先清词，空框再按 Esc
+// 才把 Dialog 的 open signal 置 false；点遮罩直接关闭。Watch 走 closeSearch
+// 补齐清理——输入框内被吃掉的键不受影响。
 func (ws *workspace) searchOverlay() {
 	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyF, func() { ws.openSearch() })
 	ui.DynamicOn(ws.search.openSig.Get, func(open bool) {
@@ -231,46 +232,25 @@ func (ws *workspace) searchOverlay() {
 		ui.Dialog(dlg, func(panel ui.Element) {
 			panel.Style(s.MaxWidth(dialogPanelWidth(560)))
 			ui.Column().Style(s.Width(560), s.Gap(tk.Space(2))).Children(func() {
-				// 输入行：完全复刻框架 SearchField 的观感（主题同款内边距/圆角/
-				// 边框/放大镜/清空钮），但清空钮无条件渲染——框架版只在有词时
-				// 出现，鼠标清空路径就不完整
-				ui.Row().Style(s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Gap(tk.Space(1.5)), s.Padding(0, tk.Space(2.5)), s.Radius(tk.RowRadius), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border)).Label("全局搜索 搜索文件 / 目录，回车搜内容").
-					Children(func() {
-						ui.Box().Style(s.Width(tk.Space(3.75)), s.Height(tk.Space(3.75)), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-							drawSearchIcon(p, r, tk.Muted)
-						})
-						query := ui.NewSignal(ws.search.query)
-						inp := ui.TextInputBase(query)
-						inp.OnChange(func() {
-							ws.search.query = query.Peek()
-							ws.onSearchQueryChanged()
-						})
-						inp.OnSubmit(func() {
-							ws.runContentSearch()
-						})
-						if ws.search.focus {
-							ws.search.focus = false
-							inp.Focus()
-						}
-						inp.Style(s.Grow(1), s.MinWidth(tk.Space(15))).Key("global-search")
-						clear := ui.ButtonBase().Label("清空搜索词").
-							Style(s.Width(tk.Space(4)), s.Height(tk.Space(4)), s.Radius(tk.Space(2)), s.NoShrink(true), s.Background(tk.Muted.Alpha(0.5)))
-						clear.Draw(func(p *ui.Painter, r ui.Rect) {
-							k := r.W * 0.3
-							var x ui.Path
-							x.MoveTo(r.X+k, r.Y+k).LineTo(r.X+r.W-k, r.Y+r.H-k).
-								MoveTo(r.X+r.W-k, r.Y+k).LineTo(r.X+k, r.Y+r.H-k)
-							p.StrokePath(&x, 1.5, tk.Background)
-						})
-						clear.OnClick(func() {
-							query.Set("")
-							ws.search.query = ""
-							// 清空不退出浮层：结果区回引导提示，焦点请回输入框
-							// 继续输入（退出是 Esc / 点遮罩的事）
-							ws.onSearchQueryChanged()
-							inp.Focus()
-						})
-					})
+				// 输入行走框架 SearchField：放大镜、清空钮与 Esc 清词都由它提供。
+				// 清空钮只在有词时出现；Esc 先清词，空框再按 Esc 才交给 Dialog 关闭。
+				query := ui.NewSignal(ws.search.query)
+				inp := ui.SearchField(query)
+				inp.Placeholder("搜索文件 / 目录，回车搜内容")
+				inp.Label("全局搜索 搜索文件 / 目录，回车搜内容")
+				inp.Style(s.Width(s.Fill), s.Height(32))
+				inp.Key("global-search")
+				inp.OnChange(func() {
+					ws.search.query = query.Peek()
+					ws.onSearchQueryChanged()
+				})
+				inp.OnSubmit(func() {
+					ws.runContentSearch()
+				})
+				if ws.search.focus {
+					ws.search.focus = false
+					inp.Focus()
+				}
 				// 结果区定高：Modal 面板只由内容撑，不定高会被空态收扁、多结果
 				// 无限撑高；treeList 的 List 自己滚动
 				ui.Column().Style(s.Width(s.Fill), s.Height(400)).Children(func() {
