@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
 )
 
@@ -18,7 +19,13 @@ type fsEntry struct {
 	folder bool
 }
 
-// readDirEntries 读一层目录：跳过符号链接与 .git，目录在前文件在后，各自按名称排序。
+// visibleEntry 目录树与目录选择器共用的可见口径：symlink 不解析（防环），
+// .git 是仓库内部目录（worktree 里也可能是文件），浏览无意义，不展示。
+func visibleEntry(e fsx.Entry) bool {
+	return !e.Symlink && e.Name != ".git"
+}
+
+// readDirEntries 读一层目录：跳过 symlink 与 .git，目录在前文件在后，各自按名称排序。
 // 读不了（权限、消失中的目录）返回错误，由调用方决定展示与重试。
 func readDirEntries(dir string) ([]fsEntry, error) {
 	entries, err := os.ReadDir(dir)
@@ -27,15 +34,12 @@ func readDirEntries(dir string) ([]fsEntry, error) {
 	}
 	var folders, files []fsEntry
 	for _, e := range entries {
-		if e.Type()&fs.ModeSymlink != 0 {
-			continue
-		}
-		// .git 是仓库内部目录（worktree 里也可能是文件），浏览无意义，默认不展示
-		if e.Name() == ".git" {
+		fe := fsx.Entry{Name: e.Name(), IsDir: e.IsDir(), Symlink: e.Type()&fs.ModeSymlink != 0}
+		if !visibleEntry(fe) {
 			continue
 		}
 		abs := dir + "/" + e.Name()
-		if e.IsDir() {
+		if fe.IsDir {
 			folders = append(folders, fsEntry{e.Name(), abs, true})
 		} else {
 			files = append(files, fsEntry{e.Name(), abs, false})

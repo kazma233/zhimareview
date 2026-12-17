@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
 	"zhimareview/internal/store"
 )
@@ -117,6 +118,7 @@ type workspace struct {
 	dirs     dirPane
 	search   searchPane
 	projects repoPane
+	dirPick  dirPicker
 }
 
 // newWorkspace 构造初始 workspace（选择态）。侧栏选区经 newSelList
@@ -140,6 +142,7 @@ func newWorkspace(app *application) *workspace {
 		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
 		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
 		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
+		dirPick:      dirPicker{rev: ui.NewSignal(0), fs: fsx.NewLocal()},
 	}
 }
 
@@ -562,4 +565,7 @@ func (ws *workspace) view() {
 	default:
 		ws.pickView()
 	}
+	// 目录选择器挂在工作区视图旁：与内容同一重建层，测试复刻 app.content
+	// 的层数时自然可见
+	dirPickDialog(ws)
 }

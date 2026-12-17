@@ -57,7 +57,11 @@
   行内独立小按钮（吃掉该点击=不改变选中，Finder 披露三角语义）。行的可点动作
   一律走列表 Changed 回调，行内不放整行按钮。有状态控件构建前统一加 `c.Key`
   （Tabs/Segmented/Combobox/TextInput/Split/两棵树）。
-- **目录选择**：系统对话框（`mygo.Dialog.Open{Directory:true}`）。
+- **目录选择**（2026-12-17 修订，替代「系统对话框 `mygo.Dialog.Open{Directory:true}`」）：
+  应用内自定义选择器（dirpicker.go，模态走 showDialog 骨架），目录读取一律经
+  `internal/fsx` 传输抽象（本地实现包 `os.*`）——SSH 远程浏览换实现不动选择器，
+  是远程支持计划的第一片（BDD 见 docs/context/bdd-dirpicker.md）。可见口径与
+  目录树共用 `visibleEntry`（symlink 不解析、.git 不展示），不在选择器里另立规则。
 - **单文件持久化**：最近目录用 JSON（`App.Path(PathUserData)`），不引 SQLite。
 - **设计令牌层 theme.go**（2026-11-15 四次决策）：色调三层 + 字号阶梯 + 行度量收敛为
   `tokens` 结构——主色透传 MyGo `Accent`（观感不变）；状态色 4 个固定中调 hex

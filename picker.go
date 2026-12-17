@@ -1,9 +1,6 @@
 package main
 
 import (
-	"path/filepath"
-
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/store"
@@ -93,21 +90,8 @@ func (ws *workspace) chooseDir(dir string) {
 	}()
 }
 
-// browse 打开系统目录选择对话框；对话框同步阻塞，经管线离开主线程调用。
+// browse 打开应用内目录选择器（替代系统目录对话框；读取与浏览经
+// fsx.FS，远程实现进来后此处不变）。
 func (ws *workspace) browse() {
-	loadAsync(ws, func() string {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:     "选择工作区根目录",
-			Directory: true,
-		})
-		if err != nil || len(paths) == 0 {
-			return ""
-		}
-		// 应用内路径统一 `/` 分隔：与 git 输出一致，避免两套分隔符比较失效。
-		return filepath.ToSlash(paths[0])
-	}, func(dir string) {
-		if dir != "" {
-			ws.chooseDir(dir)
-		}
-	})
+	ws.openDirPicker()
 }

@@ -11,7 +11,8 @@ appmenu.go           应用菜单：Cmd/Ctrl+W 关标签页与非 mac 退出项�
 workspace.go         workspace 状态机（pick/work 两态）与顶栏/页面/右栏路由、面板头行、入场视图
 pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，headless 下整条同步（与视图生命周期的 ui.Async 分工见决策记录）
 scan.go              扫描编排、派生重建、仓库/改动模型查询与按需刷新
-picker.go            选择态：最近目录 + 系统目录对话框 + 进入工作区
+picker.go            选择态：最近目录列表 + 进入工作区（目录浏览由 dirpicker 承载）
+dirpicker.go         应用内目录选择器：模态浏览/跳转/选定，读取一律经 fsx.FS
 remote.go            单仓库 fetch/pull 与全部 fetch 的编排、进度模态、卡片结果与错误聚合
 tabbar.go            自绘标题栏 tab 条（TabsBase 拖拽/关闭 + ＋ + 颜色/重命名 + DragWindow）
 tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级、config 清洗与有效颜色解析
@@ -26,10 +27,11 @@ history.go           提交历史数据与管线（加载、分页、世代、�
 historyview.go       提交历史页渲染（列表/表头/行/提交详情 diff；首次加载由切页 Watch/构建后 Post 触发，不在 view body 启动）
 repocards.go         右栏项目卡数据：分支状态、远程操作在途/结果、改动计数与卡片展示名
 repocardsview.go     右栏项目卡渲染：卡片列表（structureRev 定结构，rev 走内容绑定）、项目区头行统计与全部 fetch 入口、文件树下半段；pull 分裂按钮走 ui.SplitButton
-dirmode.go           目录树懒加载/拍平/聚合
+dirmode.go           目录树懒加载/拍平/聚合；visibleEntry 目录可见口径（与选择器共用）
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 theme.go             设计令牌：色调三层（主色/状态色/中性色）、字号阶梯、行度量
 watch.go             WatchFiles 监听循环、按仓库合并刷新、结构兜底
+internal/fsx/        文件系统传输抽象：FS 接口（Roots/Home/Parent/ReadDir）+ 本地实现；SSH 远程实现进来后浏览组件不动
 internal/git/        git CLI 封装：仓库发现、porcelain 三区、对象读取、暂存/整文件还原/revert、log 解析、fetch/pull、分支跟踪状态、全局搜索
 internal/store/      最近目录、会话与全局配置 JSON 持久化（会话按 tab 记录根目录/名称/手动颜色；config.json 存 diff 查看偏好与自动配色规则）
 ```
@@ -53,6 +55,7 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **右栏项目卡 + 文件树**：工作区页 diff 列表（左）｜主区（中）｜右栏（项目卡上、文件树下的上下 Split）；历史页为提交列表/详情 + 同一右栏，右栏跨两页常驻。外层 Split 的 size 绑右栏宽度（默认 320），工作区页内层绑左栏；项目卡按 `ws.repos` 稳定排序，区域独立滚动，默认高 240、可拖。卡片第二行的远程操作徽标占用 upstream/跟踪计数位、改动总数常显；重名仓库回退完整路径；当前项目从扫描结果消失时自动切默认仓库并失效历史。项目区头行统计与 diff 面板共用 `panelStats`。卡片分支状态由 `repoPane` 独立加载/裁剪，`invalidateCommits` 不再清空；无上游/上游已删除/无分支禁用 pull，读取失败按未知处理。进入历史页自动把当前卡片滚入可视区；历史页点文件自动切回工作区再打开。
 - **分支状态刷新**：`repoPane.ensureStatuses` 在右栏渲染帧补读缺失/过期状态（headless 不自动发 git 读，测试显式触发）；扫描变化/切 tab 标记过期，手动刷新、焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。读取结果用 `ReadBranchStatusesChecked` 保留每仓库错误，区分「读取失败」与「确实无分支」。
 - **全局搜索浮层**：`searchOverlay` 用 `ui.Shortcut` 声明窗口级 Ctrl+Shift+F（焦点在任何位置都能唤出）；输入框走 `ui.SearchField`，Esc 先清词、空框再按才关闭；`ui.Dialog` 的开关是 signal，关闭后由 Watch 走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
+- **目录选择器**：应用内模态（`showDialog` 骨架，挂在工作区视图旁不套额外重建层），开关归 `dirPicker` 状态（errdialog 同款 open-signal 挂载 + Watch 回写）。单层浏览模型：点行进入、「上级」回退、顶层列根路径（Windows 盘符）、手输路径跳转（失败退回原位置、草稿保留），「选择此目录」落 `chooseDir` 语义。读取一律经 `fsx.FS`（首开位置=主目录，同 tab 再开记忆上次位置）；读取单飞，在途忽略新导航，远程实现进来后靠这条防乱序落地。BDD 场景见 docs/context/bdd-dirpicker.md。
 
 ## 参考文档
 
