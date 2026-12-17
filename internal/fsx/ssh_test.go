@@ -2,12 +2,15 @@ package fsx
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"zhimareview/internal/sshtest"
 
@@ -254,5 +257,52 @@ func TestSSHMissingKnownHostsUnknown(t *testing.T) {
 	var uhe *UnknownHostError
 	if !errors.As(err, &uhe) {
 		t.Fatalf("err = %v, want UnknownHostError", err)
+	}
+}
+
+// 服务器接受 TCP 但对握手不响应：失败必须在 sshDialTimeout 量级内返回，
+// 不能无限挂在连接模态的「连接中…」上。
+func TestSSHHandshakeTimeout(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var held []net.Conn
+	defer func() {
+		for _, c := range held {
+			c.Close()
+		}
+	}()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			held = append(held, c) // 只持有连接，不回任何字节
+		}
+	}()
+	host, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old := sshDialTimeout
+	sshDialTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { sshDialTimeout = old })
+
+	start := time.Now()
+	_, derr := Dial(&Remote{User: "u", Host: host, Port: portNum}, "pw", false, filepath.Join(t.TempDir(), "kh"))
+	if derr == nil {
+		t.Fatal("stalled handshake should fail")
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("dial took %v, want bounded by sshDialTimeout", el)
 	}
 }

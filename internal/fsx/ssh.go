@@ -18,9 +18,9 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// sshDialTimeout 覆盖 TCP 连接与 SSH 握手：GUI 里没有可交互终端，
-// 连不上的失败必须在这个量级内显式返回。
-const sshDialTimeout = 15 * time.Second
+// sshDialTimeout 覆盖 TCP 连接、SSH 握手与 SFTP 子系统初始化：GUI 里没有
+// 可交互终端，连不上的失败必须在这个量级内显式返回。变量供测试注入。
+var sshDialTimeout = 15 * time.Second
 
 // Remote 是一个 SSH 连接目标（不含凭据；密码只在连接时传入，不落任何状态）。
 type Remote struct {
@@ -212,6 +212,13 @@ func Dial(remote *Remote, password string, trust bool, knownHosts string) (*SSH,
 	if err != nil {
 		return nil, fmt.Errorf("连接 %s 失败: %w", remote.addr(), err)
 	}
+	// 绝对截止时间盖住握手（版本交换/kex/认证）与 SFTP 初始化：
+	// ClientConfig.Timeout 只管 TCP 拨号，服务器接受连接但不响应时
+	// 握手会无界等待。就绪后解除截止，长驻连接不受连接期超时影响。
+	if derr := conn.SetDeadline(time.Now().Add(sshDialTimeout)); derr != nil {
+		conn.Close()
+		return nil, fmt.Errorf("连接 %s 失败: %w", remote.addr(), derr)
+	}
 	c, chans, reqs, err := ssh.NewClientConn(conn, remote.addr(), cfg)
 	if err != nil {
 		conn.Close()
@@ -223,6 +230,7 @@ func Dial(remote *Remote, password string, trust bool, knownHosts string) (*SSH,
 		client.Close()
 		return nil, fmt.Errorf("SFTP 子系统不可用: %w", err)
 	}
+	conn.SetDeadline(time.Time{})
 	return &SSH{remote: *remote, client: client, sftp: s, hostKey: presented}, nil
 }
 
