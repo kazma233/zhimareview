@@ -8,9 +8,12 @@ git（状态/diff/历史）本轮不接远程，工作区显示明确空态。�
 
 - 做：连接管理（host/user/密码表单）、默认密钥与密码认证、未知主机指纹确认、
   远程目录浏览、远程文件只读查看、远程根的会话/最近列表持久化（`ssh://user@host[:port]/path` 编码）。
-- 不做（显式边界，后续切片）：远程 git（状态/diff/历史/搜索/写操作）、ssh-agent 认证
-  （Windows 管道需额外依赖）、加密私钥的口令输入（明确报错）、远程文件的实时变更感知
-  （无 watch，重开/重读手动触发）、远程 Markdown 内引用的图片（按本地路径加载必然失败）。
+- 切片 3/4 追加（2026-12-18）：远程 git 全面接入（仓库发现/status/diff/历史/
+  搜索按 ssh:// 前缀路由远程 exec）、远程写操作（暂存/撤销/整文件还原/git
+  checkout，index.lock 退避随写互斥生效）、轮询刷新（15s，无文件监听）。
+- 不做（显式边界，后续切片）：ssh-agent 认证
+  （Windows 管道需额外依赖）、加密私钥的口令输入（明确报错）、远程 Markdown
+  内引用的图片（按本地路径加载必然失败）。
 - 新增直接依赖：`github.com/pkg/sftp`（SFTP 客户端事实标准）；`golang.org/x/crypto`
   由间接转直接。
 
@@ -127,10 +130,26 @@ Then 工作态，根编码为 ssh://user@host/srv/proj，标题显示远程路�
 And 右栏文件树列出远程条目，点开远程文本文件显示内容
 ```
 
-#### Scenario: 远程下 git 为空态
+#### Scenario: 远程 git 状态与历史（切片 3）
 ```gherkin
-Given 工作区在远程根
-Then 改动树、项目卡、提交历史均为空态，无 git 操作入口，且不启动监听与扫描
+Given 远程根 /srv/proj 内有 git 仓库（经 ssh:// 前缀路由远程 exec）
+When 扫描落地
+Then 改动树/项目卡列出远程仓库与其改动（一条 find 发现，porcelain 解析同本地）
+And 提交历史、文件 diff（含远程对象与工作区文件读取）可用
+```
+
+#### Scenario: 远程写操作（切片 4）
+```gherkin
+Given 远程仓库有未暂存改动
+When 暂存/撤销暂存/还原此块/整文件还原
+Then 写命令经写互斥与 index.lock 退避在远程执行，落盘经 SFTP
+```
+
+#### Scenario: 轮询刷新（切片 4）
+```gherkin
+Given 工作区在远程根，watch 不启动
+When 每 15 秒一轮 pollRefresh
+Then 打开的 diff/文件重读、已加载目录重读、仓库改动重采集（内容没变不动）
 ```
 
 #### Scenario: 最近列表与会话恢复远程根
@@ -164,6 +183,10 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 连接目标解析 | `TestParseSshTarget` |
 | 连接失败留模态 | `TestConnectRemoteFailureStaysOpen` |
 | 选定远程根进工作区 | `TestRemoteRootEnterWorkMode` |
-| 远程 git 空态 | `TestRemoteWorkModeGitEmpty` |
+| 远程 git 空态 | `TestRemoteWorkModeGitEmpty`（fake 传输无注册连接时仓库为空） |
+| 远程 git 状态/历史 | `TestRemoteRunStatus` / WSL E2E `TestE2ERemoteGit*` |
+| 远程写操作 | `TestRemoteRunWrite` / `TestRemoteRestoreWrite` |
+| 轮询刷新 | `TestRemotePollRefresh` |
+| 最近列表与会话恢复远程根 | `TestRemoteRootRecentAndReconnect` |
 | 最近/会话编码与重连 | `TestRemoteRootRecentAndReconnect` |
 | 本地零变化 | 既有全部本地用例（回归网）+ spec 解析透传 `TestParseRootSpec` |
