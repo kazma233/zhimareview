@@ -3,6 +3,7 @@ package main
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/fsx"
 	"zhimareview/internal/store"
 )
 
@@ -18,8 +19,14 @@ func (ws *workspace) pickBody() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
 		ui.Text("zhimareview").Style(s.FontSize(tk.FontXL), s.FontWeight(s.Bold))
 		ui.Text("选择一个目录，扫描其中所有 git 仓库").Style(s.TextColor(tk.Muted))
-		ui.PrimaryButton("选择目录…").OnClick(func() {
-			ws.browse()
+		// 两个入口并排：连接远程先建连再浏览，选择目录直接浏览本地
+		ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Button("连接远程…").OnClick(func() {
+				ws.openConnect()
+			})
+			ui.PrimaryButton("选择目录…").OnClick(func() {
+				ws.browse()
+			})
 		})
 
 		if len(ws.recent) > 0 {
@@ -34,7 +41,13 @@ func (ws *workspace) pickBody() {
 							row.Children(func() {
 								// 有序列表：行首序号右对齐固定宽，两位数（≤50）也对齐
 								ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.Width(24), s.TextAlign(s.End))
-								ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+								// 远程项与本地同款目录行：路径是主体，行尾徽标标连接目标
+								if remote, path := parseRootSpec(dir); remote != nil {
+									ui.Text(path).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+									badge(remoteBadge(remote))
+								} else {
+									ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+								}
 							})
 							row.OnClick(func() {
 								ws.chooseDir(dir)
@@ -67,31 +80,12 @@ func (ws *workspace) applyRecent(recent []string) {
 	bumpSig(&ws.recentRev)
 }
 
-// chooseDir 进入工作区：换根目录、写最近列表、重新扫描、会话跟随。
-// 只做状态变更与异步副作用，供 view 帧内和 Update 回调里调用——
-// 帧内同步调用窗口 API（hop 主线程队列）会死锁，见 syncTitle。
-func (ws *workspace) chooseDir(dir string) {
-	ws.root = dir
-	ws.setMode("work")
-	ws.clearErr()
-	ws.activeRepo = ""
-	ws.app.syncTitle()
-	ws.startWatch()
-	ws.rescan(dir)
-	ws.app.saveSession()
-
-	go func() {
-		if ws.app == nil {
-			// headless 测试没有窗口，持久化行为由 store 层单测覆盖
-			return
-		}
-		recent := store.RememberRecent(userDataDir(), dir)
-		ws.post(func() { ws.recent = recent })
-	}()
-}
-
-// browse 打开应用内目录选择器（替代系统目录对话框；读取与浏览经
-// fsx.FS，远程实现进来后此处不变）。
+// browse 打开本地目录选择器（读取与浏览经 fsx.FS）。选择器可能上一次
+// 连的是远程：切回本地传输并回到本地主目录起步。
 func (ws *workspace) browse() {
+	p := &ws.dirPick
+	p.fs = fsx.NewLocal()
+	p.remote = nil
+	p.started = false
 	ws.openDirPicker()
 }

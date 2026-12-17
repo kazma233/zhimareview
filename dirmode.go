@@ -1,8 +1,6 @@
 package main
 
 import (
-	"io/fs"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -27,22 +25,21 @@ func visibleEntry(e fsx.Entry) bool {
 
 // readDirEntries 读一层目录：跳过 symlink 与 .git，目录在前文件在后，各自按名称排序。
 // 读不了（权限、消失中的目录）返回错误，由调用方决定展示与重试。
-func readDirEntries(dir string) ([]fsEntry, error) {
-	entries, err := os.ReadDir(dir)
+func readDirEntries(fs fsx.FS, dir string) ([]fsEntry, error) {
+	entries, err := fs.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	var folders, files []fsEntry
 	for _, e := range entries {
-		fe := fsx.Entry{Name: e.Name(), IsDir: e.IsDir(), Symlink: e.Type()&fs.ModeSymlink != 0}
-		if !visibleEntry(fe) {
+		if !visibleEntry(e) {
 			continue
 		}
-		abs := dir + "/" + e.Name()
-		if fe.IsDir {
-			folders = append(folders, fsEntry{e.Name(), abs, true})
+		abs := dir + "/" + e.Name
+		if e.IsDir {
+			folders = append(folders, fsEntry{e.Name, abs, true})
 		} else {
-			files = append(files, fsEntry{e.Name(), abs, false})
+			files = append(files, fsEntry{e.Name, abs, false})
 		}
 	}
 	sort.Slice(folders, func(i, j int) bool { return folders[i].name < folders[j].name })
@@ -59,13 +56,15 @@ type dirLoadResult struct {
 
 // loadDir 懒加载一个目录的直接子项；已有缓存或正在加载时不重复。上次读取
 // 失败的目录即使有旧缓存也重试：失败不覆盖缓存，但要让下一次扫描有机会恢复。
+// fs 在发起时捕获：后台 goroutine 不读 workspace 状态，连接切换不污染在途读取。
 func (ws *workspace) loadDir(abs string) {
 	if _, cached := ws.dirs.cache[abs]; (cached && ws.dirs.fail[abs] == "") || ws.dirs.loading[abs] {
 		return
 	}
 	ws.dirs.loading[abs] = true
+	fs := ws.fs
 	loadAsync(ws, func() dirLoadResult {
-		entries, err := readDirEntries(abs)
+		entries, err := readDirEntries(fs, abs)
 		return dirLoadResult{entries: entries, err: err}
 	}, func(res dirLoadResult) { ws.applyDir(abs, res) })
 }
@@ -208,7 +207,7 @@ func (ws *workspace) reloadDirs(targets []string) {
 		if _, cached := ws.dirs.cache[target]; !cached {
 			continue
 		}
-		entries, err := readDirEntries(target)
+		entries, err := readDirEntries(ws.fs, target)
 		if err != nil {
 			// 失败不覆盖缓存：保留上一版内容，同时记错误让根层报出来并重试
 			if ws.dirs.fail == nil {

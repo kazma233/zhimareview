@@ -17,9 +17,15 @@ import (
 // 字段唯一写点：openDirPicker/dirPickLoad/apply/dirPickConfirm/dirPickJump
 // 与渲染帧里的草稿回写（tabgroupdialog 的 draft 同款）。
 type dirPicker struct {
-	open    bool
-	rev     *ui.Signal[int]
+	open bool
+	rev  *ui.Signal[int]
+	// openRev 只在开合时 bump：模态外壳（标题/动作/挂载）跟它重建；
+	// rev 是数据信号（导航开始/落地），只重建正文——外壳跟数据重建
+	// 会让每次落地都整页闪一次（实测）
+	openRev *ui.Signal[int]
 	fs      fsx.FS
+	remote  *fsx.Remote // nil = 本地浏览；远程连接成功后由连接模态设置
+	roots   []string    // 顶层根集合：磁盘快跳行用（多于一个根才显示）
 	cur     string      // 当前位置；"" 是顶层（根列表）
 	draft   string      // 路径输入框草稿，跨重建保留
 	entries []fsx.Entry // cur 的可见子目录；顶层时是根路径
@@ -43,13 +49,14 @@ func (ws *workspace) openDirPicker() {
 	if p.fs == nil {
 		p.fs = fsx.NewLocal()
 	}
+	p.roots = p.fs.Roots()
 	if !p.started {
 		p.started = true
 		p.cur = p.fs.Home()
 		p.draft = p.cur
 	}
 	p.open = true
-	bumpSig(&p.rev)
+	bumpSig(&p.openRev)
 	ws.dirPickLoad(p.cur)
 }
 
@@ -110,7 +117,7 @@ func (ws *workspace) dirPickEnter(name string) {
 
 // dirPickUp 回上一层；已在顶层（无上级）停留并重读根列表。
 func (ws *workspace) dirPickUp() {
-	parent, ok := ws.dirPick.fs.Parent(ws.dirPick.cur)
+	parent, ok := fsx.Parent(ws.dirPick.cur)
 	if !ok {
 		ws.dirPickLoad("")
 		return
@@ -127,17 +134,36 @@ func (ws *workspace) dirPickJump(path string) {
 	ws.dirPickLoad(dir)
 }
 
-// dirPickConfirm 以当前位置为根进入工作态并关闭选择器；chooseDir 的
-// 语义（扫描、最近列表、会话落盘）与系统对话框路径一致。
+// driveRootOf 返回 cur 所在的顶层根（最长前缀匹配，根自带尾 `/` 即
+// 边界）；不在任何根下（如顶层空路径）返回空串。
+func driveRootOf(roots []string, cur string) string {
+	best := ""
+	for _, r := range roots {
+		if (cur == r || strings.HasPrefix(cur, r)) && len(r) > len(best) {
+			best = r
+		}
+	}
+	return best
+}
+
+// dirPickConfirm 以当前位置为根进入工作态并关闭选择器。本地根走
+// chooseDir（监听+扫描原语义）；远程根走 chooseDirConnected（复用浏览时
+// 已建立的连接，不重建）。
 func (ws *workspace) dirPickConfirm() {
 	p := &ws.dirPick
 	if p.cur == "" || p.loading {
 		return
 	}
-	dir := p.cur
+	spec := encodeRootSpec(p.remote, p.cur)
+	fs := p.fs
+	remote := p.remote
 	p.open = false
-	bumpSig(&p.rev)
-	ws.chooseDir(dir)
+	bumpSig(&p.openRev)
+	if remote == nil {
+		ws.chooseDir(spec)
+		return
+	}
+	ws.chooseDirConnected(spec, fs)
 }
 
 // normalizeDirPath 归一化手输路径：`/` 分隔、去空白、去多余的尾 `/`；
@@ -154,12 +180,13 @@ func normalizeDirPath(p string) string {
 	return p
 }
 
-// dirPickDialog 挂载选择器模态。开关归 dirPicker 状态：模态的 open
-// signal 每次重挂时按 open 重建，Esc/点遮罩的关闭经 Watch 回写 open
-// 并 bump 卸载（errdialog 同款）。挂在工作区视图旁，不套额外重建层。
+// dirPickDialog 挂载选择器模态。挂载只跟 openRev（开合）；正文内的列表
+// 区另跟 rev（导航开始/落地）增量重建，加载动画只落在列表区。模态的
+// open signal 每次重挂时按 open 重建，Esc/点遮罩的关闭经 Watch 回写
+// open 并 bump 卸载。挂在工作区视图旁，不套额外重建层。
 func dirPickDialog(ws *workspace) {
 	p := &ws.dirPick
-	ui.DynamicOn(p.rev.Get, func(int) {
+	ui.DynamicOn(p.openRev.Get, func(int) {
 		if !p.open {
 			return
 		}
@@ -167,7 +194,7 @@ func dirPickDialog(ws *workspace) {
 		ui.Watch(open.Get, func(v, _ bool) {
 			if !v {
 				ws.dirPick.open = false
-				bumpSig(&ws.dirPick.rev)
+				bumpSig(&ws.dirPick.openRev)
 			}
 		})
 		dirPickDialogBody(ws, open)
@@ -182,18 +209,58 @@ func dirPickDialogBody(ws *workspace, open *ui.Signal[bool]) {
 		subtitle: "浏览并选择一个目录，扫描其中所有 git 仓库",
 		width:    560,
 		body: func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(2))).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
-					ui.Button("上级").OnClick(func() { ws.dirPickUp() })
-					draft := ui.NewSignal(p.draft)
-					inp := ui.TextInputBase(draft).Placeholder("输入路径，如 D:/projects")
-					inp.OnChange(func() { p.draft = draft.Peek() })
-					inp.OnSubmit(func() { ws.dirPickJump(p.draft) })
-					inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Grow(1)).
-						Key("dir-pick-path").Label("路径")
-					ui.Button("跳转").OnClick(func() { ws.dirPickJump(p.draft) })
+			// 正文整体跟数据信号增量重建（路径行的草稿与磁盘跟随要落地
+			// 后刷新）；外壳标题/动作只在开合时挂载
+			ui.DynamicOn(p.rev.Get, func(int) {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(2))).Children(func() {
+					curRoot := driveRootOf(p.roots, p.cur)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+						// 上级是图标按钮：路径行要给输入框留宽度，文字按钮太占
+						// （Label 是无障碍名，点击匹配与外观无关）
+						atTop := p.cur == ""
+						iconButton(tk, "dir-pick-up", "上级", "返回上一层", atTop, toolbarIconInset, drawArrowUpIcon).OnClick(func() { ws.dirPickUp() })
+						// 磁盘下拉：多根传输（Windows 盘符）才显示，当前盘跟随
+						// 位置推导；顶层由根列表承担选择，不重复出现
+						if curRoot != "" && len(p.roots) > 1 {
+							drive := ui.NewSignal(curRoot)
+							sel := ui.SelectBase(drive)
+							sel.Trigger.Label("磁盘").
+								Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.NoShrink(true), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border)).
+								Children(func() {
+									ui.Text(curRoot).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Text))
+								})
+							sel.Popup(func(panel ui.Element) {
+								panel.Label("磁盘")
+								// 弹层面板要自带不透明底：Modal 层不会替它垫色，
+								// 透明会透出底下列表（实测）；样式取框架 menuStyle
+								// 的等价令牌
+								panel.Style(s.Padding(4), s.Radius(8), s.MinWidth(160), s.Overflow(s.Scroll),
+									s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border),
+									s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)}))
+								for _, root := range p.roots {
+									sel.Item(root).Label(root).Style(s.Padding(4, 8), s.MinHeight(24), s.Radius(5), s.Focused(s.Background(tk.SurfaceHover))).Children(func() {
+										ui.Text(root).Style(s.Font(monoFont()), s.FontSize(tk.FontSM))
+									})
+								}
+							})
+							ui.Watch(drive.Get, func(v, _ string) {
+								// Watch 首次按当前值触发：与位置推导一致时是重建
+								// 回放，不是用户选择
+								if v != "" && driveRootOf(p.roots, p.cur) != v {
+									ws.dirPickLoad(v)
+								}
+							})
+						}
+						draft := ui.NewSignal(p.draft)
+						inp := ui.TextInputBase(draft).Placeholder("输入路径，如 D:/projects")
+						inp.OnChange(func() { p.draft = draft.Peek() })
+						inp.OnSubmit(func() { ws.dirPickJump(p.draft) })
+						inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Grow(1)).
+							Key("dir-pick-path").Label("路径")
+						ui.Button("跳转").OnClick(func() { ws.dirPickJump(p.draft) })
+					})
+					dirPickList(ws, tk)
 				})
-				dirPickList(ws, tk)
 			})
 		},
 		actions: func() {
@@ -203,28 +270,70 @@ func dirPickDialogBody(ws *workspace, open *ui.Signal[bool]) {
 	})
 }
 
-// dirPickList 是当前层的目录列表：加载中、错误、空目录与行四种状态，
-// 错误不遮住位置信息（顶层与空目录的空态文案区分）。
+// 列表卡片高度的钳制边界与推导：窗口内容高的一半，矮窗保下限、
+// 大窗封上限（默认态比原固定值 320 高）。
+const (
+	dirPickListMinH = float32(280)
+	dirPickListMaxH = float32(560)
+)
+
+func dirPickListH(winH float32) float32 {
+	h := winH * 0.5
+	if h < dirPickListMinH {
+		return dirPickListMinH
+	}
+	if h > dirPickListMaxH {
+		return dirPickListMaxH
+	}
+	return h
+}
+
+// dirPickList 是当前层的目录列表：定高卡片内的加载中、错误、空目录与
+// 行四种状态，错误不遮住位置信息（顶层与空目录的空态文案区分）。
 func dirPickList(ws *workspace, tk tokens) {
 	p := &ws.dirPick
-	dialogCard("dir-pick-list", 320, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+	// 列表卡片高度按窗口内容高推导（50%，钳制 [280, 560]）：默认比固定
+	// 值高、小窗不挤大窗不吃满；随窗口缩放响应式更新，导航期间窗口尺寸
+	// 不变所以高度稳定。空态在卡片内垂直居中（ScrollView 里的
+	// Height(Fill) 解析不出，空态不进 ScrollView）。滚动键按目录区分：
+	// 换目录回顶部，不残留旧偏移。
+	centered := func(build func()) {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(build)
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Height(func() float32 {
+		// 响应式读取：框架在跟踪上下文里求值，窗口缩放即跟随
+		return dirPickListH(ui.Current().Size().Get().Height)
+	}), s.Padding(tk.Space(3), tk.Space(3.5)), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
+		Label("目录列表").
+		Children(func() {
 			switch {
 			case p.loading && len(p.entries) == 0:
-				ui.Text("加载中…").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-			case p.err != "":
-				ui.Text(p.err).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Danger))
-			case len(p.entries) == 0:
-				ui.Text("（空目录）").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-			default:
-				for _, e := range p.entries {
-					row := ui.Button("").Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border))
-					row.Children(func() {
-						ui.Text(e.Name).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+				centered(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Spinner().Style(s.Width(14), s.Height(14))
+						ui.Text("加载中…").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 					})
-					row.OnClick(func() { ws.dirPickEnter(e.Name) })
-				}
+				})
+			case p.err != "":
+				centered(func() {
+					ui.Text(p.err).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Danger))
+				})
+			case len(p.entries) == 0:
+				centered(func() {
+					ui.Text("（空目录）").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+				})
+			default:
+				ui.ScrollView().Key("dir-pick-list:"+p.cur).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						for _, e := range p.entries {
+							row := ui.Button("").Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border))
+							row.Children(func() {
+								ui.Text(e.Name).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+							})
+							row.OnClick(func() { ws.dirPickEnter(e.Name) })
+						}
+					})
+				})
 			}
 		})
-	})
 }

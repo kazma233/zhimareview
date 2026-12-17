@@ -138,16 +138,25 @@ func openAppWindow() {
 	win.OnClosed(func() {
 		for _, ws := range app.tabs {
 			ws.stopWatch()
+			ws.closeTransport()
 		}
 	})
 	for _, ws := range app.tabs {
-		if ws.mode == "work" {
+		if ws.mode != "work" {
+			ws.loadRecent()
+			continue
+		}
+		// 恢复入口按根规格分流：本地根走监听+扫描（原行为），远程根异步
+		// 建连（凭据不落盘，密码型远程失败回选择态）
+		remote, path := parseRootSpec(ws.root)
+		if remote == nil {
+			ws.root = path
 			ws.startWatch()
 			// 记下重扫时间：随后的「窗口获得焦点」不再重复扫一遍
 			ws.lastRefresh = time.Now()
-			ws.rescan(ws.root)
+			ws.rescan(path)
 		} else {
-			ws.loadRecent()
+			ws.dialAndEnter(remote, path, "")
 		}
 	}
 	// 窗口获得焦点时刷新当前 tab：外部 git 操作（commit / add / stash）
@@ -228,6 +237,7 @@ func (a *application) closeTab(i int) {
 	}
 	oldActive, oldWS := a.active, a.activeTab()
 	a.tabs[i].stopWatch()
+	a.tabs[i].closeTransport()
 	a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
 	target := oldActive
 	switch {
@@ -428,7 +438,8 @@ func (a *application) sessionState() store.Session {
 			active = len(tabs)
 		}
 		tabs = append(tabs, store.Tab{
-			Root:  ws.root,
+			// 远程根编码为 ssh:// 规格（纯路径恢复时会误当本地目录）
+			Root:  encodeRootSpec(ws.remote, ws.root),
 			Name:  ws.tabMeta.name,
 			Color: ws.tabMeta.color,
 		})

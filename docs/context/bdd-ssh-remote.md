@@ -1,0 +1,169 @@
+# BDD：SSH 远程只读浏览（fsx 传输第二实现）
+
+SSH 远程支持计划的第二片：连接 SSH 主机，经 SFTP 浏览远程目录树并只读查看远程文件。
+git（状态/diff/历史）本轮不接远程，工作区显示明确空态。第一片（选择器 + fsx 抽象）见
+[bdd-dirpicker.md](bdd-dirpicker.md)。
+
+## 范围与边界
+
+- 做：连接管理（host/user/密码表单）、默认密钥与密码认证、未知主机指纹确认、
+  远程目录浏览、远程文件只读查看、远程根的会话/最近列表持久化（`ssh://user@host[:port]/path` 编码）。
+- 不做（显式边界，后续切片）：远程 git（状态/diff/历史/搜索/写操作）、ssh-agent 认证
+  （Windows 管道需额外依赖）、加密私钥的口令输入（明确报错）、远程文件的实时变更感知
+  （无 watch，重开/重读手动触发）、远程 Markdown 内引用的图片（按本地路径加载必然失败）。
+- 新增直接依赖：`github.com/pkg/sftp`（SFTP 客户端事实标准）；`golang.org/x/crypto`
+  由间接转直接。
+
+## 交互契约
+
+- 入口页新增「连接远程…」：模态单个目标框（`user@host`，兼容 `ssh ` 前缀与
+  `ssh://` 写法及 `:端口`），密码可空（空则用 `~/.ssh` 默认密钥
+  id_ed25519/id_ecdsa/id_rsa 逐个尝试）。
+- 主机密钥：`known_hosts` 已有的主机自动校验；未知主机首次连接失败并显示 SHA256 指纹，
+  模态内勾选「信任并连接」后重连成功——信任仅本次连接生效，不写 `known_hosts`。
+  记录不符（服务器重装/换机导致的密钥轮换）走二次确认：模态正文固定五行——
+  错误提示（危险色短句）、标签「known_hosts 记录」、「旧：指纹」、「新：指纹」、
+  勾选「我已确认主机身份，更新 known_hosts 记录并连接」；确认后以该密钥重连并
+  更新记录文件（用户显式授权，绝不静默跳过校验）。
+- 连接成功 → 打开远程目录选择器（起始位置 = 远程主目录），选择器全部既有交互不变
+  （进入/上级/顶层根列表=`/`/跳转/错误口径）。
+- 选定远程目录 → 进入工作态：标题与最近列表为 `ssh://` 编码根；右栏文件树与文件查看
+  可用；改动树/项目卡/历史为空态（无仓库）。
+- 最近列表/会话里的远程根：显示与本地同款的目录行（路径为主体，行尾
+  `[ssh://user@host:port]` 徽标，默认端口省略）；点击/恢复时重新建连；
+  失败显示错误弹窗并留在选择态。
+
+  2026-12-17 修订：重连失败不再弹错误弹窗（死端）——回选择态并自动打开
+  连接模态（目标预填、错误行内显示），输入密码连接成功后直接进入目标根，
+  不绕浏览；模态里改过目标则回落浏览流程。
+- 远程下不启动文件监听与 git 扫描（本地 `os.*` 语义不适用）。
+
+## 场景
+
+### Feature: SSH 连接（fsx.SSH，经进程内 SSH+SFTP 服务器验证）
+
+#### Scenario: 密码认证成功连接
+```gherkin
+Given 进程内 SSH 服务器接受密码 pw
+When Dial(remote, password=pw)
+Then 连接成功，ReadDir/Home/ReadFile 可用
+```
+
+#### Scenario: 默认密钥认证
+```gherkin
+Given 服务器接受密钥认证，客户端默认密钥目录含对应私钥
+When Dial(remote, password="") 且 SSH_HOME 指向夹具目录
+Then 连接成功
+```
+
+#### Scenario: 认证失败在错误中可见
+```gherkin
+Given 服务器要求密码 pw，客户端给了错误密码且无可用密钥
+When Dial
+Then 返回错误，错误信息含认证失败原因
+```
+
+#### Scenario: 主机不可达
+```gherkin
+Given 目标端口无监听
+When Dial
+Then 返回连接错误
+```
+
+#### Scenario: 未知主机显示指纹，信任后可连
+```gherkin
+Given known_hosts 为空
+When Dial(remote, trust=false)
+Then 返回 UnknownHostError，Fingerprint 是服务器公钥的 SHA256
+When Dial(remote, trust=true)
+Then 连接成功
+```
+
+#### Scenario: known_hosts 已登记的主机自动通过
+```gherkin
+Given known_hosts 文件含服务器公钥行
+When Dial(remote, trust=false)
+Then 连接成功（不显示确认）
+```
+
+#### Scenario: 记录不符二次确认后更新并连接
+```gherkin
+Given known_hosts 里是另一把公钥（服务器重装过）
+When Dial(remote, trust=false)
+Then 返回 HostKeyMismatchError，携带旧记录指纹与本次出示指纹及新公钥本体
+When 模态并列展示新旧指纹，用户勾选更新并连接
+Then Dial 以信任态重连成功，known_hosts 该主机记录替换为新公钥
+```
+
+#### Scenario: SFTP 目录语义与本地实现一致
+```gherkin
+Given 服务器根目录下有子目录与文件
+When ReadDir
+Then Entry 带 Name/IsDir/Symlink，与 Local 语义一致（过滤排序归调用方）
+And ReadFile 返回字节内容
+```
+
+### Feature: 应用内连接与远程工作区
+
+#### Scenario: 连接远程入口
+```gherkin
+Given 入口选择态
+When 点击「连接远程…」并在目标框输入 root@example.com，连接成功
+Then 连接模态关闭，打开远程目录选择器，起始位置为远程主目录
+```
+
+#### Scenario: 连接失败留在连接模态
+```gherkin
+Given 连接模态已打开
+When 输入不可达主机并点连接
+Then 模态保持打开，错误显示在模态内
+```
+
+#### Scenario: 选定远程根进入工作区
+```gherkin
+Given 已连接远程，选择器在远程目录 /srv/proj
+When 点击「选择此目录」
+Then 工作态，根编码为 ssh://user@host/srv/proj，标题显示远程路径
+And 右栏文件树列出远程条目，点开远程文本文件显示内容
+```
+
+#### Scenario: 远程下 git 为空态
+```gherkin
+Given 工作区在远程根
+Then 改动树、项目卡、提交历史均为空态，无 git 操作入口，且不启动监听与扫描
+```
+
+#### Scenario: 最近列表与会话恢复远程根
+```gherkin
+Given 曾选定远程根
+Then 最近列表与 session.json 记录 ssh:// 编码根
+When 重启后点击该最近行
+Then 重新建连并进入工作区；建连失败时错误弹窗且留在选择态
+```
+
+#### Scenario: 本地行为零变化
+```gherkin
+Given 本地根（无 ssh:// 前缀）
+When 选择/进入/浏览
+Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
+```
+
+## 场景 → 测试映射
+
+| 场景 | 测试 |
+|---|---|
+| 密码认证成功连接 | `TestSSHPasswordAuth` |
+| 默认密钥认证 | `TestSSHKeyAuth` |
+| 认证失败 | `TestSSHAuthFailure` |
+| 主机不可达 | `TestSSHUnreachable` |
+| 未知主机指纹与信任 | `TestSSHUnknownHostFingerprint` / `TestSSHTrustUnknownHost` |
+| known_hosts 自动通过 | `TestSSHKnownHostsPass` |
+| 记录不符二次确认更新 | `TestSSHHostKeyMismatchFingerprints` / `TestUpdateKnownHosts` / `TestConnectRemoteMismatchConfirm` / `TestE2EHostKeyMismatchFlow` |
+| SFTP 目录语义 | `TestSSHReadDirAndReadFile` |
+| 连接远程入口 | `TestConnectRemoteOpensPicker` |
+| 连接目标解析 | `TestParseSshTarget` |
+| 连接失败留模态 | `TestConnectRemoteFailureStaysOpen` |
+| 选定远程根进工作区 | `TestRemoteRootEnterWorkMode` |
+| 远程 git 空态 | `TestRemoteWorkModeGitEmpty` |
+| 最近/会话编码与重连 | `TestRemoteRootRecentAndReconnect` |
+| 本地零变化 | 既有全部本地用例（回归网）+ spec 解析透传 `TestParseRootSpec` |

@@ -13,6 +13,8 @@ pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，h
 scan.go              扫描编排、派生重建、仓库/改动模型查询与按需刷新
 picker.go            选择态：最近目录列表 + 进入工作区（目录浏览由 dirpicker 承载）
 dirpicker.go         应用内目录选择器：模态浏览/跳转/选定，读取一律经 fsx.FS
+transport.go         根规格（本地路径 / ssh://user@host/path）与建连管线、远程工作区落地
+connectdialog.go     连接远程模态：host/user/密码表单、未知主机指纹确认、错误行
 remote.go            单仓库 fetch/pull 与全部 fetch 的编排、进度模态、卡片结果与错误聚合
 tabbar.go            自绘标题栏 tab 条（TabsBase 拖拽/关闭 + ＋ + 颜色/重命名 + DragWindow）
 tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级、config 清洗与有效颜色解析
@@ -31,7 +33,7 @@ dirmode.go           目录树懒加载/拍平/聚合；visibleEntry 目录可�
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 theme.go             设计令牌：色调三层（主色/状态色/中性色）、字号阶梯、行度量
 watch.go             WatchFiles 监听循环、按仓库合并刷新、结构兜底
-internal/fsx/        文件系统传输抽象：FS 接口（Roots/Home/Parent/ReadDir）+ 本地实现；SSH 远程实现进来后浏览组件不动
+internal/fsx/        文件系统传输抽象：FS 接口（Roots/Home/ReadDir/ReadFile）+ 本地实现与 SSH/SFTP 实现；浏览组件与传输解耦，SSH 远程支持计划的承接点
 internal/git/        git CLI 封装：仓库发现、porcelain 三区、对象读取、暂存/整文件还原/revert、log 解析、fetch/pull、分支跟踪状态、全局搜索
 internal/store/      最近目录、会话与全局配置 JSON 持久化（会话按 tab 记录根目录/名称/手动颜色；config.json 存 diff 查看偏好与自动配色规则）
 ```
@@ -56,6 +58,7 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **分支状态刷新**：`repoPane.ensureStatuses` 在右栏渲染帧补读缺失/过期状态（headless 不自动发 git 读，测试显式触发）；扫描变化/切 tab 标记过期，手动刷新、焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。读取结果用 `ReadBranchStatusesChecked` 保留每仓库错误，区分「读取失败」与「确实无分支」。
 - **全局搜索浮层**：`searchOverlay` 用 `ui.Shortcut` 声明窗口级 Ctrl+Shift+F（焦点在任何位置都能唤出）；输入框走 `ui.SearchField`，Esc 先清词、空框再按才关闭；`ui.Dialog` 的开关是 signal，关闭后由 Watch 走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
 - **目录选择器**：应用内模态（`showDialog` 骨架，挂在工作区视图旁不套额外重建层），开关归 `dirPicker` 状态（errdialog 同款 open-signal 挂载 + Watch 回写）。单层浏览模型：点行进入、「上级」回退、顶层列根路径（Windows 盘符）、手输路径跳转（失败退回原位置、草稿保留），「选择此目录」落 `chooseDir` 语义。读取一律经 `fsx.FS`（首开位置=主目录，同 tab 再开记忆上次位置）；读取单飞，在途忽略新导航，远程实现进来后靠这条防乱序落地。BDD 场景见 docs/context/bdd-dirpicker.md。
+- **SSH 远程只读浏览**：根规格在入口层编码（本地=纯路径，远程=`ssh://user@host[:port]/path`，见 `transport.go`），workspace 内部保存纯路径 `ws.root` + 连接目标 `ws.remote`，目录树（`loadDir`/`reloadDirs`）与文件查看（`openFileAt`/`reloadOpenFile`）一律经 `ws.fs`——本地 `Local`、远程 `SSH`（SFTP），管线发起时捕获 fs，连接切换不污染在途读取。远程下不启动监听与扫描（`dialAndEnter`/`applyRemoteRoot` 分流，恢复入口在 `openAppWindow` 按 spec 分流），git 面板按无仓库空态自然退化。连接模态的未知主机确认：`knownhosts.KeyError` 不带对端公钥，指纹在回调里自行捕获；「信任并连接」仅本次生效不写 known_hosts；记录不符（密钥轮换）走用户显式确认：模态并列展示新旧指纹，勾选后 `UpdateKnownHosts` 替换该主机记录（含 OpenSSH `|1|` 哈希行的 HMAC 比对）再连，绝不静默跳过校验；密码不落盘，密码型远程的重连走连接模态。建连经注入点 `ws.dialRemote`（测试替换），`SSH.Close` 必须先断 SSH 再收 sftp（pkg/sftp 的会话关闭等对端 EOF，顺序反了挂死）。BDD 场景见 docs/context/bdd-ssh-remote.md。
 
 ## 参考文档
 

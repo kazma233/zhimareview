@@ -119,6 +119,15 @@ type workspace struct {
 	search   searchPane
 	projects repoPane
 	dirPick  dirPicker
+	connect  connectPane
+
+	// 传输层：目录/文件读取一律经 fs（本地 Local 或远程 SSH）；remote
+	// 非 nil 即远程工作区（git 与文件监听全部跳过）。唯一写点：transport.go。
+	fs         fsx.FS
+	remote     *fsx.Remote
+	connecting bool
+	// dialRemote 可替换的建连函数（测试注入）；nil 用默认。
+	dialRemote func(*fsx.Remote, string, bool) (fsx.FS, error)
 }
 
 // newWorkspace 构造初始 workspace（选择态）。侧栏选区经 newSelList
@@ -142,7 +151,9 @@ func newWorkspace(app *application) *workspace {
 		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
 		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
 		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
-		dirPick:      dirPicker{rev: ui.NewSignal(0), fs: fsx.NewLocal()},
+		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal()},
+		connect:      connectPane{rev: ui.NewSignal(0)},
+		fs:           fsx.NewLocal(),
 	}
 }
 
@@ -433,6 +444,8 @@ func (ws *workspace) renderDirPane() {
 	}, func() {
 		ui.DynamicOn(ws.dirs.rev.Get, func(int) {
 			switch {
+			case ws.connecting:
+				emptyState("连接远程中…", "")
 			case ws.dirs.fail[ws.root] != "" && !ws.scanning:
 				emptyState("无法读取目录", ws.dirs.fail[ws.root])
 			case ws.scanning || ws.dirs.loading[ws.root]:
@@ -565,7 +578,8 @@ func (ws *workspace) view() {
 	default:
 		ws.pickView()
 	}
-	// 目录选择器挂在工作区视图旁：与内容同一重建层，测试复刻 app.content
-	// 的层数时自然可见
+	// 目录选择器与连接模态挂在工作区视图旁：与内容同一重建层，测试复刻
+	// app.content 的层数时自然可见
 	dirPickDialog(ws)
+	connectDialog(ws)
 }

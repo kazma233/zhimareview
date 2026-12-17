@@ -62,6 +62,17 @@
   `internal/fsx` 传输抽象（本地实现包 `os.*`）——SSH 远程浏览换实现不动选择器，
   是远程支持计划的第一片（BDD 见 docs/context/bdd-dirpicker.md）。可见口径与
   目录树共用 `visibleEntry`（symlink 不解析、.git 不展示），不在选择器里另立规则。
+- **SSH 远程只读浏览**（2026-12-17，远程支持计划第二片，BDD 见 docs/context/bdd-ssh-remote.md）：
+  目录/文件读取走 `fsx.SSH`（SFTP），新直接依赖 `github.com/pkg/sftp`（`x/crypto` 由
+  间接转直接）。边界钉死：认证只做密码 + 默认密钥（agent 因 Windows 管道需额外
+  依赖不做，加密私钥口令明确报错）；密码不落任何状态，密码型远程重连必须再过
+  连接模态（2026-12-17 修订：重连失败自动打开连接模态并预填目标，成功后直接
+  进入目标根，不落死端错误弹窗）；unknown-host 指纹确认的信任仅本次连接、
+  不写 known_hosts；主机密钥
+  记录不符（轮换）经用户显式确认后更新 known_hosts 记录并连接（2026-12-17 补充，
+  用户决策：二次确认后由用户决定，替换最初的「不匹配一律拒绝」）；远程下不启动
+  watch 与 git（状态/diff/历史/搜索按无仓库空态，后续切片接 git-over-SSH）。
+  会话/最近列表的远程根编码为 `ssh://` 规格，凭据永不编码在内。
 - **单文件持久化**：最近目录用 JSON（`App.Path(PathUserData)`），不引 SQLite。
 - **设计令牌层 theme.go**（2026-11-15 四次决策）：色调三层 + 字号阶梯 + 行度量收敛为
   `tokens` 结构——主色透传 MyGo `Accent`（观感不变）；状态色 4 个固定中调 hex

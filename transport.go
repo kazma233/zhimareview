@@ -1,0 +1,227 @@
+package main
+
+import (
+	"errors"
+	"net"
+	"strconv"
+	"strings"
+
+	"zhimareview/internal/fsx"
+	"zhimareview/internal/store"
+)
+
+// 根规格与远程工作区接线。spec 是入口层的根表示（最近列表、会话、选择器
+// 确认）：本地根是纯路径；远程根编码为 ssh://user@host[:port]/path。
+// workspace 内部始终保存纯路径（ws.root）与连接目标（ws.remote），目录与
+// 文件读取统一走 ws.fs（本地 Local 或远程 SSH）——远程下 git 与文件监听
+// 全部跳过，改动树/项目卡/历史按无仓库空态呈现。
+
+// parseRootSpec 拆根规格；非 ssh:// 的 spec 视为本地路径原样透传。
+func parseRootSpec(spec string) (*fsx.Remote, string) {
+	if r, path, ok := fsx.ParseRoot(spec); ok {
+		return r, path
+	}
+	return nil, spec
+}
+
+// encodeRootSpec 反向编码；nil remote 即本地路径。
+func encodeRootSpec(remote *fsx.Remote, path string) string {
+	if remote == nil {
+		return path
+	}
+	return remote.EncodeRoot(path)
+}
+
+// remoteBadge 远程根在最近列表里的徽标文本：ssh://user@host[:port]
+// （默认端口省略，与会话编码一致）。路径作为行主体，徽标只标连接目标。
+func remoteBadge(remote *fsx.Remote) string {
+	b := "ssh://" + remote.User + "@" + remote.Host
+	if remote.Port != 0 && remote.Port != 22 {
+		b += ":" + strconv.Itoa(remote.Port)
+	}
+	return b
+}
+
+// parseSshTarget 解析连接模态的目标输入：ssh://u@h[:p]、ssh u@h[:p] 与
+// 裸 u@h[:p] 三种写法都收（ssh:// 的路径部分忽略——选定在浏览时完成）。
+func parseSshTarget(s string) (*fsx.Remote, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, errors.New("需要连接目标，如 user@host")
+	}
+	if r, _, ok := fsx.ParseRoot(s); ok {
+		return r, nil
+	}
+	s = strings.TrimPrefix(s, "ssh://")
+	if rest, ok := strings.CutPrefix(s, "ssh"); ok && strings.HasPrefix(rest, " ") {
+		s = strings.TrimSpace(rest)
+	}
+	user, hostPort, hasUser := strings.Cut(s, "@")
+	if !hasUser || user == "" {
+		return nil, errors.New("格式：user@host（可带 :端口）")
+	}
+	host, port := hostPort, 0
+	if h, p, err := net.SplitHostPort(hostPort); err == nil {
+		host = h
+		if v, aerr := strconv.Atoi(p); aerr == nil {
+			port = v
+		}
+	}
+	if host == "" {
+		return nil, errors.New("格式：user@host（可带 :端口）")
+	}
+	return &fsx.Remote{User: user, Host: host, Port: port}, nil
+}
+
+// dialRemote 可替换的建连函数（测试注入假连接）；nil 时走默认 Dial。
+// trust 只来自用户看过指纹后的显式确认；重连路径永远不静默信任。
+var defaultDialRemote = func(remote *fsx.Remote, password string, trust bool) (fsx.FS, error) {
+	return fsx.Dial(remote, password, trust, "")
+}
+
+// dialResult 打包一次建连。
+type dialResult struct {
+	conn fsx.FS
+	err  error
+}
+
+// chooseDir 进入工作区：spec 是本地路径或 ssh:// 远程根。远程异步建连，
+// 失败错误弹窗并回选择态；本地行为不变（监听 + 扫描）。
+func (ws *workspace) chooseDir(spec string) {
+	remote, path := parseRootSpec(spec)
+	if remote == nil {
+		ws.enterLocalRoot(path)
+		return
+	}
+	ws.dialAndEnter(remote, path, "")
+}
+
+// chooseDirConnected 是选择器确认路径：连接已存在（浏览用的同一个），
+// 直接落地，不再建连。
+func (ws *workspace) chooseDirConnected(spec string, fs fsx.FS) {
+	remote, path := parseRootSpec(spec)
+	if remote == nil {
+		ws.enterLocalRoot(path)
+		return
+	}
+	if fs == nil {
+		return // 远程确认必带已连接的 FS；缺失是调用方 bug，静默不进
+	}
+	ws.applyRemoteRoot(remote, path, fs)
+}
+
+// enterLocalRoot 进入本地工作区根（原 chooseDir 本地行为）。
+func (ws *workspace) enterLocalRoot(path string) {
+	ws.fs = fsx.NewLocal()
+	ws.remote = nil
+	ws.connecting = false
+	ws.root = path
+	ws.setMode("work")
+	ws.clearErr()
+	ws.activeRepo = ""
+	ws.app.syncTitle()
+	ws.startWatch()
+	ws.rescan(path)
+	ws.app.saveSession()
+	ws.rememberRoot(path)
+}
+
+// dialAndEnter 异步建立远程连接后进入工作区。工作态先落地（root/标题/
+// 会话先立起来），连接期间目录树空态显示「连接远程中…」；失败回选择态。
+// 密码不持久化：这条路径只用于密钥可达的远程（重连），密码认证的远程
+// 走连接模态（凭据只在模态内存在）。
+func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password string) {
+	ws.root = path
+	ws.remote = remote
+	ws.connecting = true
+	ws.setMode("work")
+	ws.clearErr()
+	ws.activeRepo = ""
+	ws.app.syncTitle()
+	ws.app.saveSession()
+	dial := ws.dialRemote
+	if dial == nil {
+		dial = defaultDialRemote
+	}
+	loadAsync(ws, func() dialResult {
+		conn, err := dial(remote, password, false)
+		return dialResult{conn: conn, err: err}
+	}, func(r dialResult) {
+		ws.connecting = false
+		if r.err != nil {
+			// 重连失败不给死端错误弹窗：回选择态并直接开连接模态（目标
+			// 预填、错误行内显示），密码型远程输入密码即可直接进入目标根
+			ws.setMode("pick")
+			ws.retryRemoteConnect(remote, path, r.err)
+			return
+		}
+		ws.applyRemoteRoot(remote, path, r.conn)
+	})
+}
+
+// applyRemoteRoot 落地远程连接并进工作态。远程无本地 git/watch 语义：
+// 不启动监听与扫描，清掉本地遗留的仓库/改动模型（同一 tab 本地→远程切换
+// 时的残留），git 面板按无仓库空态呈现，右栏文件树按需加载远程条目。
+func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.FS) {
+	ws.fs = conn
+	ws.remote = remote
+	ws.connecting = false
+	ws.root = path
+	ws.setMode("work")
+	ws.clearErr()
+	ws.activeRepo = ""
+	ws.stopWatch()
+	ws.app.syncTitle()
+	ws.repos = nil
+	ws.changes = nil
+	ws.scanning = false
+	ws.applyChangedModel()
+	ws.app.saveSession()
+	ws.rememberRoot(encodeRootSpec(remote, path))
+	// 换根重置目录树会话状态（同 applyScanState 的根变化口径）
+	ws.dirs.cache = map[string][]fsEntry{}
+	ws.dirs.loading = map[string]bool{}
+	ws.dirs.fail = map[string]string{}
+	ws.dirs.expanded = map[string]bool{}
+	ws.dirs.rootLoaded = path
+	ws.loadDir(path)
+}
+
+// retryRemoteConnect 重连失败转连接模态：目标按远程预填，错误行内显示，
+// pendingRoot 记住目标根——连接成功后直接进入，不再绕浏览。
+func (ws *workspace) retryRemoteConnect(remote *fsx.Remote, path string, dialErr error) {
+	p := &ws.connect
+	p.open, p.target = true, remote.User+"@"+remote.Host
+	if remote.Port != 0 && remote.Port != 22 {
+		p.target += ":" + strconv.Itoa(remote.Port)
+	}
+	p.pass, p.trust, p.err, p.fpr, p.khPath = "", false, dialErr.Error(), "", fsx.DefaultKnownHostsPath()
+	p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
+	p.pendingRoot = remote.EncodeRoot(path)
+	bumpSig(&p.rev)
+}
+
+// sameRemote 判断两个连接目标是否同一 user@host:port（pendingRoot 归属
+// 校验：模态里改过目标就不能再套旧根）。
+func sameRemote(a, b *fsx.Remote) bool {
+	return a != nil && b != nil && a.User == b.User && a.Host == b.Host && a.Port == b.Port
+}
+
+// rememberRoot 写最近列表（异步；headless 测试由 store 层单测覆盖）。
+func (ws *workspace) rememberRoot(spec string) {
+	if ws.app == nil {
+		return
+	}
+	go func() {
+		recent := store.RememberRecent(userDataDir(), spec)
+		ws.post(func() { ws.recent = recent })
+	}()
+}
+
+// closeTransport 关闭远程连接（窗口关闭 / 标签页关闭时调用）。本地实现
+// 没有连接可关；连接关闭后在途读取会得到错误并按读失败呈现。
+func (ws *workspace) closeTransport() {
+	if sshFS, ok := ws.fs.(*fsx.SSH); ok {
+		_ = sshFS.Close()
+	}
+}

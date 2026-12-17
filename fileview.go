@@ -111,13 +111,15 @@ func fileExists(abs string) bool {
 // ——重新打开会换全新的 fileView（loading 闪断、滚回顶部、Markdown 预览
 // 被踢回源码），而这些状态属于已打开的会话；内容是否真的变化由 applyFile
 // 判定，相同直接丢弃。路由（「查看 diff」）只属于打开请求，重读不重路由。
+// fs 在发起时捕获（连接可能已切换）。
 func (ws *workspace) reloadOpenFile() {
 	if ws.dirs.file == nil {
 		return
 	}
 	abs := ws.dirs.file.abs
+	fs := ws.fs
 	loadAsyncView(ws, func() fileResult {
-		content, err := os.ReadFile(abs)
+		content, err := fs.ReadFile(abs)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
 }
@@ -146,8 +148,9 @@ func (ws *workspace) openFileAt(abs string, line int) {
 	ws.dirs.file = &fileView{abs: abs, loading: true, line: line, focusPending: true}
 	bumpSig(&ws.dirs.rev)
 	ws.bumpMain()
+	fs := ws.fs
 	loadAsyncView(ws, func() fileResult {
-		content, err := os.ReadFile(abs)
+		content, err := fs.ReadFile(abs)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
 }

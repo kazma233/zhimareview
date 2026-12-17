@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
 )
 
@@ -22,7 +23,7 @@ func TestReadDirEntries(t *testing.T) {
 		t.Cleanup(func() { os.Remove(root + "/broken-link") })
 	}
 
-	entries, err := readDirEntries(root)
+	entries, err := readDirEntries(fsx.NewLocal(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestReadDirEntries(t *testing.T) {
 		}
 	}
 	// 嵌套层的 .git 同样过滤
-	nested, err := readDirEntries(root + "/nested")
+	nested, err := readDirEntries(fsx.NewLocal(), root + "/nested")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestReadDirEntries(t *testing.T) {
 		}
 	}
 	// 读不了返回错误：由调用方展示并重试，不再伪装成空目录
-	if _, err := readDirEntries(root + "/missing"); err == nil {
+	if _, err := readDirEntries(fsx.NewLocal(), root+"/missing"); err == nil {
 		t.Error("missing dir should return an error")
 	}
 }
@@ -63,7 +64,7 @@ func TestReadDirEntries(t *testing.T) {
 // mustReadDir 是测试侧的读目录夹具：真实读取失败直接终止用例。
 func mustReadDir(t *testing.T, dir string) []fsEntry {
 	t.Helper()
-	entries, err := readDirEntries(dir)
+	entries, err := readDirEntries(fsx.NewLocal(), dir)
 	if err != nil {
 		t.Fatalf("read %s: %v", dir, err)
 	}

@@ -52,7 +52,6 @@ func TestFSLocalReadDir(t *testing.T) {
 }
 
 func TestFSLocalParent(t *testing.T) {
-	f := NewLocal()
 	cases := []struct {
 		in    string
 		out   string
@@ -68,7 +67,7 @@ func TestFSLocalParent(t *testing.T) {
 		{"", "", false},
 	}
 	for _, c := range cases {
-		out, up := f.Parent(c.in)
+		out, up := Parent(c.in)
 		if up != c.hasUp || out != c.out {
 			t.Errorf("Parent(%q) = %q,%v; want %q,%v", c.in, out, up, c.out, c.hasUp)
 		}
@@ -106,6 +105,21 @@ func TestFSLocalHome(t *testing.T) {
 	}
 	if _, err := os.Stat(home); err != nil {
 		t.Errorf("home %q not statable: %v", home, err)
+	}
+}
+
+// ReadFile 返回文件字节；不存在的路径报错。
+func TestFSLocalReadFile(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	if err := os.WriteFile(root+"/a.txt", []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data, err := NewLocal().ReadFile(root + "/a.txt")
+	if err != nil || string(data) != "hello" {
+		t.Errorf("ReadFile = %q, %v; want hello", data, err)
+	}
+	if _, err := NewLocal().ReadFile(root + "/missing"); err == nil {
+		t.Error("missing file should error")
 	}
 }
 

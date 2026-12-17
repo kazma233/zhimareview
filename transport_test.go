@@ -1,0 +1,492 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+	"zhimareview/internal/fsx"
+)
+
+// 根规格解析：本地路径原样透传，ssh:// 编码可往返。
+func TestParseRootSpec(t *testing.T) {
+	cases := []struct {
+		spec     string
+		user     string
+		host     string
+		port     int
+		path     string
+		isRemote bool
+	}{
+		{"D:/projects", "", "", 0, "D:/projects", false},
+		{"ssh://root@example.com/srv/proj", "root", "example.com", 0, "/srv/proj", true},
+		{"ssh://u@h:2222/x", "u", "h", 2222, "/x", true},
+		{"ssh://u@h:22/x", "u", "h", 22, "/x", true}, // 默认端口显式给出也解析
+		{"ssh://u@h", "u", "h", 0, "/", true},        // 无路径落到根
+		{"ssh://h/x", "", "", 0, "ssh://h/x", false}, // 缺用户名不当作远程
+	}
+	for _, c := range cases {
+		remote, path := parseRootSpec(c.spec)
+		if (remote != nil) != c.isRemote {
+			t.Errorf("parseRootSpec(%q) remote = %v, want %v", c.spec, remote != nil, c.isRemote)
+			continue
+		}
+		if path != c.path {
+			t.Errorf("parseRootSpec(%q) path = %q, want %q", c.spec, path, c.path)
+		}
+		if remote != nil {
+			if remote.User != c.user || remote.Host != c.host || remote.Port != c.port {
+				t.Errorf("parseRootSpec(%q) = %+v, want user=%q host=%q port=%d", c.spec, remote, c.user, c.host, c.port)
+			}
+			if back := encodeRootSpec(remote, path); back != remote.EncodeRoot(path) {
+				t.Errorf("encode round-trip %q != %q", back, remote.EncodeRoot(path))
+			}
+		}
+	}
+	// 默认端口在编码里省略：显式 :22 与省略编码到同一规格
+	r, _ := parseRootSpec("ssh://u@h:22/x")
+	if got := encodeRootSpec(r, "/x"); got != "ssh://u@h/x" {
+		t.Errorf("encode = %q, want ssh://u@h/x", got)
+	}
+}
+
+// 连接目标解析：ssh:// 前缀、"ssh " 命令前缀与裸 user@host 三种写法。
+func TestParseSshTarget(t *testing.T) {
+	cases := []struct {
+		in      string
+		user    string
+		host    string
+		port    int
+		wantErr bool
+	}{
+		{"root@10.0.0.5", "root", "10.0.0.5", 0, false},
+		{"root@10.0.0.5:2222", "root", "10.0.0.5", 2222, false},
+		{"ssh root@10.0.0.5:2222", "root", "10.0.0.5", 2222, false},
+		{"ssh://root@10.0.0.5:2222/some/path", "root", "10.0.0.5", 2222, false},
+		{"ssh://u@h", "u", "h", 0, false},
+		{"ssh@example.com", "ssh", "example.com", 0, false}, // 无空格不算 ssh 命令前缀
+		{"  root@example.com  ", "root", "example.com", 0, false},
+		{"h", "", "", 0, true},
+		{"@h", "", "", 0, true},
+		{"", "", "", 0, true},
+	}
+	for _, c := range cases {
+		r, err := parseSshTarget(c.in)
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("parseSshTarget(%q) = %+v, want error", c.in, r)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("parseSshTarget(%q): %v", c.in, err)
+			continue
+		}
+		if r.User != c.user || r.Host != c.host || r.Port != c.port {
+			t.Errorf("parseSshTarget(%q) = %+v, want user=%q host=%q port=%d", c.in, r, c.user, c.host, c.port)
+		}
+	}
+}
+
+// 选定远程根进入工作态：根是纯路径、连接目标记录在案、目录树经注入的
+// 传输加载、远程文件可只读查看。
+func TestRemoteRootEnterWorkMode(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/srv/proj":     {fdir("src")},
+			"/srv/proj/src": {fdir("main")},
+		},
+		files: map[string][]byte{
+			"/srv/proj/README.md": []byte("# hello\n"),
+		},
+	}
+	ws.chooseDirConnected("ssh://u@h/srv/proj", f)
+
+	if ws.mode != "work" || ws.root != "/srv/proj" {
+		t.Fatalf("mode = %q root = %q, want work at /srv/proj", ws.mode, ws.root)
+	}
+	if ws.remote == nil || ws.remote.Host != "h" || ws.remote.User != "u" {
+		t.Fatalf("remote = %+v, want u@h", ws.remote)
+	}
+	if entries := ws.dirs.cache["/srv/proj"]; len(entries) != 1 || entries[0].name != "src" {
+		t.Errorf("dir cache = %+v, want remote listing", entries)
+	}
+
+	ws.openFile("/srv/proj/README.md")
+	if ws.dirs.file == nil || ws.dirs.file.kind != "text" {
+		t.Fatalf("file kind = %+v, want text from remote ReadFile", ws.dirs.file)
+	}
+}
+
+// 远程下 git 全部空态：无仓库、无改动、不启动监听与扫描。
+func TestRemoteWorkModeGitEmpty(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}},
+	}
+	ws.chooseDirConnected("ssh://u@h/srv/proj", f)
+
+	if len(ws.repos) != 0 || len(ws.changes) != 0 {
+		t.Errorf("repos = %v changes = %v, want empty", ws.repos, ws.changes)
+	}
+	if ws.watchCancel != nil {
+		t.Error("watch should not start on remote root")
+	}
+	if ws.scanning {
+		t.Error("scan should not start on remote root")
+	}
+	if rows := ws.tree.rowsSig.Peek(); len(rows) != 0 {
+		t.Errorf("sidebar rows = %v, want empty", rows)
+	}
+}
+
+// 最近列表里的远程根：点击重连成功进入工作区；建连失败错误弹窗并回选择态。
+func TestRemoteRootRecentAndReconnect(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}},
+	}
+	var dialed *fsx.Remote
+	var dialedTrust bool
+	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		dialed = r
+		dialedTrust = trust
+		return f, nil
+	}
+	ws.chooseDir("ssh://u@h:2222/srv/proj")
+
+	if dialed == nil || dialed.Port != 2222 || dialed.Host != "h" {
+		t.Fatalf("dialed = %+v, want u@h:2222", dialed)
+	}
+	if dialedTrust {
+		t.Error("reconnect must not trust silently")
+	}
+	if ws.mode != "work" || ws.root != "/srv/proj" {
+		t.Fatalf("mode = %q root = %q, want work", ws.mode, ws.root)
+	}
+
+	// 建连失败：不留死端错误弹窗，直接开连接模态（目标预填、错误行内
+	// 显示、pendingRoot 记住目标根）
+	bad := newWorkspace(nil)
+	bad.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		return nil, errors.New("connection refused")
+	}
+	bad.chooseDir("ssh://u@h:2222/srv/proj")
+	if bad.mode != "pick" {
+		t.Errorf("mode = %q, want pick after dial failure", bad.mode)
+	}
+	if bad.errOpen {
+		t.Error("error dialog should not open; connect modal takes over")
+	}
+	if !bad.connect.open {
+		t.Fatal("connect modal should open for retry")
+	}
+	if bad.connect.target != "u@h:2222" {
+		t.Errorf("target = %q, want prefilled from failed remote", bad.connect.target)
+	}
+	if bad.connect.pendingRoot != "ssh://u@h:2222/srv/proj" {
+		t.Errorf("pendingRoot = %q, want the failed root", bad.connect.pendingRoot)
+	}
+	if bad.connect.err != "connection refused" {
+		t.Errorf("err = %q, want dial error inline", bad.connect.err)
+	}
+}
+
+// 连接模态：表单连接成功后关闭并打开远程目录选择器（起始在远程主目录）。
+func TestConnectRemoteOpensPicker(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":      {fdir("proj")},
+			"/home/u/proj": {fdir("src")},
+		},
+	}
+	var dialedPass string
+	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		dialedPass = pass
+		return f, nil
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	if err := tt.Click("连接远程…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("连接远程") {
+		t.Fatalf("texts = %q, want connect dialog", tt.Texts())
+	}
+	if err := tt.Focus("目标"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("root@example.com")
+	if err := tt.Focus("密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("pw")
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if dialedPass != "pw" {
+		t.Errorf("pass = %q, want typed password", dialedPass)
+	}
+	if !ws.dirPick.open {
+		t.Fatal("remote picker should open after connect")
+	}
+	if ws.dirPick.remote == nil || ws.dirPick.remote.Host != "example.com" || ws.dirPick.remote.User != "root" {
+		t.Errorf("picker remote = %+v, want root@example.com", ws.dirPick.remote)
+	}
+	if ws.dirPick.cur != "/home/u" || !tt.HasText("proj") {
+		t.Errorf("cur = %q texts = %q, want remote home listing", ws.dirPick.cur, tt.Texts())
+	}
+}
+
+// 连接失败：模态保持打开，错误显示在模态内。
+func TestConnectRemoteFailureStaysOpen(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		return nil, errors.New("connection refused")
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	if err := tt.Click("连接远程…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Focus("目标"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("root@example.com")
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !ws.connect.open {
+		t.Fatal("connect dialog should stay open on failure")
+	}
+	if !tt.HasText("connection refused") {
+		t.Errorf("texts = %q, want error in dialog", tt.Texts())
+	}
+	if ws.dirPick.open {
+		t.Error("picker should not open on failure")
+	}
+}
+
+// 未知主机：先显示指纹要求确认；勾选信任后以信任态重连成功。
+func TestConnectRemoteUnknownHost(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("proj")}}}
+	calls := 0
+	var dialedTrust bool
+	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		calls++
+		if trust {
+			dialedTrust = true
+			return f, nil
+		}
+		return nil, &fsx.UnknownHostError{Fingerprint: "SHA256:testfp"}
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	if err := tt.Click("连接远程…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Focus("目标"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("root@example.com")
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("SHA256:testfp") {
+		t.Fatalf("texts = %q, want fingerprint shown", tt.Texts())
+	}
+	if ws.dirPick.open {
+		t.Fatal("picker should not open before trust confirm")
+	}
+
+	if err := tt.Click("本次连接信任此主机，不写入 known_hosts"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("信任并连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !dialedTrust {
+		t.Errorf("trust = %v, want second dial with trust", dialedTrust)
+	}
+	if calls != 2 {
+		t.Errorf("dial calls = %d, want 2", calls)
+	}
+	if !ws.dirPick.open {
+		t.Fatal("picker should open after trusted connect")
+	}
+}
+
+// 记录不符（密钥轮换）：模态展示新旧指纹要求确认，勾选更新后以信任态
+// 重连并把新记录写进 known_hosts（旧记录被移除）。
+func TestConnectRemoteMismatchConfirm(t *testing.T) {
+	newKey := ed25519PubMain(t)
+	oldKey := ed25519PubMain(t)
+	ws := newWorkspace(nil)
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("proj")}}}
+	calls := 0
+	var dialedTrust bool
+	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		calls++
+		dialedTrust = trust
+		if calls == 1 {
+			return nil, &fsx.HostKeyMismatchError{
+				Recorded:    ssh.FingerprintSHA256(oldKey),
+				Fingerprint: ssh.FingerprintSHA256(newKey),
+				Key:         newKey,
+			}
+		}
+		return f, nil
+	}
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(kh, []byte("[127.0.0.1]:2222 "+oldKey.Type()+" "+base64.StdEncoding.EncodeToString(oldKey.Marshal())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := fsx.DefaultKnownHostsPath
+	fsx.DefaultKnownHostsPath = func() string { return kh }
+	t.Cleanup(func() { fsx.DefaultKnownHostsPath = oldPath })
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	if err := tt.Click("连接远程…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Focus("目标"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("root@127.0.0.1:2222")
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !tt.HasText(ssh.FingerprintSHA256(oldKey)) || !tt.HasText(ssh.FingerprintSHA256(newKey)) {
+		t.Fatalf("texts = %q, want both fingerprints shown", tt.Texts())
+	}
+	if ws.dirPick.open {
+		t.Fatal("picker should not open before mismatch confirm")
+	}
+
+	if err := tt.Click("我已确认主机身份，更新 known_hosts 记录并连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("更新并连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !dialedTrust {
+		t.Error("second dial should carry user-granted trust")
+	}
+	if !ws.dirPick.open {
+		t.Fatal("picker should open after confirmed update")
+	}
+	data, err := os.ReadFile(kh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lineHasKeyMain(string(data), oldKey) {
+		t.Errorf("stale record should be removed:\n%s", data)
+	}
+	if !lineHasKeyMain(string(data), newKey) {
+		t.Errorf("new record missing:\n%s", data)
+	}
+}
+
+// ed25519PubMain 是主包测试用的临时公钥生成。
+func ed25519PubMain(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer.PublicKey()
+}
+
+// lineHasKeyMain 判断文本各行是否携带指定公钥。
+func lineHasKeyMain(text string, key ssh.PublicKey) bool {
+	want := string(key.Marshal())
+	for _, line := range strings.Split(text, "\n") {
+		for _, f := range strings.Fields(line) {
+			if blob, err := base64.StdEncoding.DecodeString(f); err == nil && string(blob) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// 重连失败的转模态重试：目标已预填，输入密码连接成功后直接进入目标根
+// （不绕浏览，选择器不打开）。
+func TestReconnectRetryWithPassword(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{
+		home: "/home/tester",
+		dirs: map[string][]fsx.Entry{"/home/tester": {}},
+	}
+	calls := 0
+	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("ssh: unable to authenticate")
+		}
+		if pass != "e2etestpw" {
+			t.Errorf("retry pass = %q, want typed password", pass)
+		}
+		return f, nil
+	}
+	// 第一次重连失败 → 模态
+	ws.chooseDir("ssh://tester@127.0.0.1:2222/home/tester")
+	if !ws.connect.open {
+		t.Fatal("connect modal should open after failed reconnect")
+	}
+	// 模态内输入密码重连 → 直接进入目标根
+	ws.connect.pass = "e2etestpw"
+	ws.connectRemote()
+
+	if ws.mode != "work" || ws.root != "/home/tester" {
+		t.Fatalf("mode = %q root = %q, want pending root entered directly", ws.mode, ws.root)
+	}
+	if ws.connect.open {
+		t.Error("modal should close after successful retry")
+	}
+	if ws.dirPick.open {
+		t.Error("picker should not open on pending-root retry")
+	}
+	if ws.remote == nil || ws.remote.Host != "127.0.0.1" {
+		t.Errorf("remote = %+v, want reconnected target", ws.remote)
+	}
+}
