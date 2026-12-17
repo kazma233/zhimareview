@@ -24,9 +24,11 @@ func visibleEntry(e fsx.Entry) bool {
 }
 
 // readDirEntries 读一层目录：跳过 symlink 与 .git，目录在前文件在后，各自按名称排序。
-// 读不了（权限、消失中的目录）返回错误，由调用方决定展示与重试。
-func readDirEntries(fs fsx.FS, dir string) ([]fsEntry, error) {
-	entries, err := fs.ReadDir(dir)
+// dir 是模型路径（远程为 ssh:// 规格，条目 abs 由它派生以对齐改动聚合），
+// readPath 是传输读取路径（fsPath 剥过前缀）。读不了（权限、消失中的目录）
+// 返回错误，由调用方决定展示与重试。
+func readDirEntries(fs fsx.FS, dir, readPath string) ([]fsEntry, error) {
+	entries, err := fs.ReadDir(readPath)
 	if err != nil {
 		return nil, err
 	}
@@ -63,8 +65,9 @@ func (ws *workspace) loadDir(abs string) {
 	}
 	ws.dirs.loading[abs] = true
 	fs := ws.fs
+	readPath := ws.fsPath(abs)
 	loadAsync(ws, func() dirLoadResult {
-		entries, err := readDirEntries(fs, abs)
+		entries, err := readDirEntries(fs, abs, readPath)
 		return dirLoadResult{entries: entries, err: err}
 	}, func(res dirLoadResult) { ws.applyDir(abs, res) })
 }
@@ -207,7 +210,7 @@ func (ws *workspace) reloadDirs(targets []string) {
 		if _, cached := ws.dirs.cache[target]; !cached {
 			continue
 		}
-		entries, err := readDirEntries(ws.fs, target)
+		entries, err := readDirEntries(ws.fs, target, ws.fsPath(target))
 		if err != nil {
 			// 失败不覆盖缓存：保留上一版内容，同时记错误让根层报出来并重试
 			if ws.dirs.fail == nil {

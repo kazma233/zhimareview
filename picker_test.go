@@ -81,7 +81,7 @@ func TestPickerRemoteRecentRow(t *testing.T) {
 	if err := tt.Click("/home/tester"); err != nil {
 		t.Fatal(err)
 	}
-	if ws.mode != "work" || ws.root != "/home/tester" {
+	if ws.mode != "work" || ws.root != "ssh://tester@127.0.0.1:2222/home/tester" {
 		t.Errorf("mode = %q root = %q, want work via remote row", ws.mode, ws.root)
 	}
 }

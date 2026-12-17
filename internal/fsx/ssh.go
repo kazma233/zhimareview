@@ -1,6 +1,7 @@
 package fsx
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -69,10 +71,16 @@ func ParseRoot(spec string) (*Remote, string, bool) {
 	if host == "" {
 		return nil, spec, false
 	}
-	if !strings.HasPrefix(path, "/") {
+	if !strings.HasPrefix(path, "/") && !drivePath(path) {
 		path = "/" + path
 	}
 	return &Remote{User: user, Host: host, Port: port}, path, true
+}
+
+// drivePath 识别 Windows 盘符路径（C:/…）：SSH 到 Windows 主机时这是
+// 合法远程绝对路径，不能按 POSIX 语义补首斜杠。
+func drivePath(p string) bool {
+	return len(p) >= 3 && p[1] == ':' && (p[2] == '/' || p[2] == '\\') && p[0] >= 'A' && p[0] <= 'z' && !(p[0] > 'Z' && p[0] < 'a')
 }
 
 // UnknownHostError 是服务器公钥不在 known_hosts 里的失败：Fingerprint
@@ -306,4 +314,151 @@ func (s *SSH) ReadFile(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	return io.ReadAll(f)
+}
+
+// Stat 读文件元信息（sftp 客户端原生返回 os.FileInfo）。
+func (s *SSH) Stat(path string) (os.FileInfo, error) { return s.sftp.Stat(path) }
+
+// WriteFile 覆盖写文件（逐 hunk 还原的远程落盘通道）。
+func (s *SSH) WriteFile(path string, data []byte) error {
+	f, err := s.sftp.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(data)
+	return err
+}
+
+// Remove 删文件；不存在视为已删（pkg/sftp 把 NoSuchFile 规范化为
+// os.ErrNotExist，与本地 os.Remove 口径一致）。
+func (s *SSH) Remove(path string) error {
+	err := s.sftp.Remove(path)
+	if err != nil && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// remoteExecTimeout 是远程命令执行的超时：与本地 git Run 同量级。
+const remoteExecTimeout = 2 * time.Minute
+
+// Output 在远程经用户 shell 执行一条命令（先 cd 到 dir），stdout/stderr
+// 分离返回。非零退出与超时都返回错误，错误信息带 stderr 前 3 段——与
+// 本地 git.Run 的错误口径一致，上层解析不区分两端。客户端产物是受限
+// 形状（cd 'dir' && env 'K=V'… 'cmd' 'arg'…，全部单引号），真实 shell
+// 与测试夹具按同一规则解包。
+func (s *SSH) Output(dir string, env []string, name string, args ...string) (stdout, stderr string, err error) {
+	session, err := s.client.NewSession()
+	if err != nil {
+		return "", "", err
+	}
+	defer session.Close()
+	var out, errBuf bytes.Buffer
+	session.Stdout = &out
+	session.Stderr = &errBuf
+	done := make(chan error, 1)
+	if err := session.Start(remoteCommand(dir, env, name, args)); err != nil {
+		return "", "", err
+	}
+	go func() { done <- session.Wait() }()
+	select {
+	case err = <-done:
+	case <-time.After(remoteExecTimeout):
+		session.Close()
+		return out.String(), errBuf.String(), errors.New("远程命令超时")
+	}
+	if err == nil {
+		return out.String(), errBuf.String(), nil
+	}
+	return out.String(), errBuf.String(), wrapRemoteErr(name, args, err, errBuf.String())
+}
+
+// wrapRemoteErr 把非零退出包成本地 Run 同款错误（含 stderr 前 3 段）。
+func wrapRemoteErr(name string, args []string, err error, stderr string) error {
+	head := append([]string{name}, args...)
+	if len(head) > 3 {
+		head = head[:3]
+	}
+	reason := strings.TrimSpace(stderr)
+	if reason == "" {
+		var ee *ssh.ExitError
+		if errors.As(err, &ee) {
+			reason = fmt.Sprintf("exit status %d", ee.ExitStatus())
+		} else {
+			reason = err.Error()
+		}
+	}
+	return fmt.Errorf("%s %s — %s", name, strings.Join(head[1:], " "), reason)
+}
+
+// remoteCommand 组装远程 shell 命令串：全部令牌单引号（shQuote），
+// 形状受限以便夹具与真实 shell 同一解包。
+func remoteCommand(dir string, env []string, name string, args []string) string {
+	if dir != "" {
+		dir = "cd " + shQuote(dir) + " && "
+	}
+	parts := make([]string, 0, len(env)+len(args)+2)
+	for _, kv := range env {
+		parts = append(parts, shQuote(kv))
+	}
+	if len(env) > 0 {
+		parts = append([]string{"env"}, parts...)
+	}
+	parts = append(parts, shQuote(name))
+	for _, a := range args {
+		parts = append(parts, shQuote(a))
+	}
+	return dir + strings.Join(parts, " ")
+}
+
+// shQuote 是 POSIX sh 单引号包裹： '\” 终止引号并续接转义引号。
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// 连接注册表：git 层只拿到路径字符串，连接由应用层注册到这里按目标
+// 查找。同目标多 tab 各持连接（后注册的生效），按指针注销——只摘除
+// 自己那条，不影响后来者。
+var remoteMu sync.Mutex
+var remoteConns []*SSH
+
+// RegisterRemote 注册一条远程连接。
+func RegisterRemote(c *SSH) {
+	if c == nil {
+		return
+	}
+	remoteMu.Lock()
+	defer remoteMu.Unlock()
+	remoteConns = append(remoteConns, c)
+}
+
+// UnregisterRemote 按连接指针注销。
+func UnregisterRemote(c *SSH) {
+	if c == nil {
+		return
+	}
+	remoteMu.Lock()
+	defer remoteMu.Unlock()
+	for i, e := range remoteConns {
+		if e == c {
+			remoteConns = append(remoteConns[:i], remoteConns[i+1:]...)
+			return
+		}
+	}
+}
+
+// RemoteConn 返回目标的生效连接（最后注册的）；未注册返回 nil。
+func RemoteConn(r *Remote) *SSH {
+	if r == nil {
+		return nil
+	}
+	remoteMu.Lock()
+	defer remoteMu.Unlock()
+	for i := len(remoteConns) - 1; i >= 0; i-- {
+		if remoteConns[i].remote == *r {
+			return remoteConns[i]
+		}
+	}
+	return nil
 }

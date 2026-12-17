@@ -110,17 +110,17 @@ func TestRemoteRootEnterWorkMode(t *testing.T) {
 	}
 	ws.chooseDirConnected("ssh://u@h/srv/proj", f)
 
-	if ws.mode != "work" || ws.root != "/srv/proj" {
-		t.Fatalf("mode = %q root = %q, want work at /srv/proj", ws.mode, ws.root)
+	if ws.mode != "work" || ws.root != "ssh://u@h/srv/proj" {
+		t.Fatalf("mode = %q root = %q, want work at ssh://u@h/srv/proj", ws.mode, ws.root)
 	}
 	if ws.remote == nil || ws.remote.Host != "h" || ws.remote.User != "u" {
 		t.Fatalf("remote = %+v, want u@h", ws.remote)
 	}
-	if entries := ws.dirs.cache["/srv/proj"]; len(entries) != 1 || entries[0].name != "src" {
-		t.Errorf("dir cache = %+v, want remote listing", entries)
+	if entries := ws.dirs.cache["ssh://u@h/srv/proj"]; len(entries) != 1 || entries[0].name != "src" {
+		t.Errorf("dir cache = %+v, want remote listing keyed by spec", entries)
 	}
 
-	ws.openFile("/srv/proj/README.md")
+	ws.openFile("ssh://u@h/srv/proj/README.md")
 	if ws.dirs.file == nil || ws.dirs.file.kind != "text" {
 		t.Fatalf("file kind = %+v, want text from remote ReadFile", ws.dirs.file)
 	}
@@ -171,7 +171,7 @@ func TestRemoteRootRecentAndReconnect(t *testing.T) {
 	if dialedTrust {
 		t.Error("reconnect must not trust silently")
 	}
-	if ws.mode != "work" || ws.root != "/srv/proj" {
+	if ws.mode != "work" || ws.root != "ssh://u@h:2222/srv/proj" {
 		t.Fatalf("mode = %q root = %q, want work", ws.mode, ws.root)
 	}
 
@@ -477,7 +477,7 @@ func TestReconnectRetryWithPassword(t *testing.T) {
 	ws.connect.pass = "e2etestpw"
 	ws.connectRemote()
 
-	if ws.mode != "work" || ws.root != "/home/tester" {
+	if ws.mode != "work" || ws.root != "ssh://tester@127.0.0.1:2222/home/tester" {
 		t.Fatalf("mode = %q root = %q, want pending root entered directly", ws.mode, ws.root)
 	}
 	if ws.connect.open {

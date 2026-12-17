@@ -1,0 +1,227 @@
+package git
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"zhimareview/internal/fsx"
+	"zhimareview/internal/sshtest"
+)
+
+// remoteGitEnv 起进程内 SSH 服务器（密码认证），建一条连接注册进
+// 注册表；spec 把纯路径包成 ssh:// 规格。连接随测试结束注销并关闭。
+func remoteGitEnv(t *testing.T) (spec func(p string) string) {
+	t.Helper()
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	conn, err := fsx.Dial(&fsx.Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsx.RegisterRemote(conn)
+	t.Cleanup(func() {
+		fsx.UnregisterRemote(conn)
+		conn.Close()
+	})
+	return func(p string) string {
+		// 首斜杠必须补：Windows 盘符路径（C:/...）不补会和端口粘连
+		// （…:PORTC:/Users），ParseRoot 解析即错
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		return fmt.Sprintf("ssh://u@%s:%d%s", host, port, p)
+	}
+}
+
+// gitInitAt 在 dir 建一个带提交的仓库（git 层测试的本地夹具）。
+func gitInitAt(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "t"},
+		{"config", "user.email", "t@t"},
+		{"config", "core.autocrlf", "false"},
+		{"add", "."},
+		{"commit", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
+
+// Run 路由：ssh:// 规格目录在远程执行，porcelain 输出与本地一致；
+// 未注册连接给出可读错误。
+func TestRemoteRunStatus(t *testing.T) {
+	spec := remoteGitEnv(t)
+	repo := filepath.ToSlash(t.TempDir())
+	gitInitAt(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "mod.txt"), []byte("mod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := ReadStatus(spec(repo))
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	if st.Branch != "main" {
+		t.Errorf("branch = %q, want main", st.Branch)
+	}
+	found := false
+	for _, f := range st.Untracked {
+		if f.Path == "mod.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("untracked = %+v, want mod.txt", st.Untracked)
+	}
+}
+
+// 未注册连接：错误可读（不带堆栈噪声）。
+func TestRemoteRunNoConn(t *testing.T) {
+	_, err := Run("ssh://u@missing.example:22/x", "status")
+	if err == nil || !strings.Contains(err.Error(), "远程未连接") {
+		t.Errorf("err = %v, want 未连接 error", err)
+	}
+}
+
+// 注册表命中调试：注册后按规格查连接应命中（RemoteConn 语义回归）。
+func TestRegistryLookupAfterDial(t *testing.T) {
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	conn, err := fsx.Dial(&fsx.Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	fsx.RegisterRemote(conn)
+	r, _, ok := fsx.ParseRoot(fmt.Sprintf("ssh://u@%s:%d/x", host, port))
+	if !ok {
+		t.Fatal("spec should parse")
+	}
+	t.Logf("r=%+v conn=%p", r, conn)
+	got := fsx.RemoteConn(r)
+	if got == nil {
+		t.Fatal("RemoteConn should find the registered conn")
+	}
+	if got != conn {
+		t.Fatal("RemoteConn should return the same conn")
+	}
+}
+
+// 仓库发现的纯逻辑：find 输出解析与就近仓库祖先过滤（真实 find 执行
+// 由 WSL E2E 覆盖，Windows 夹具没有 POSIX find）。
+func TestFindReposPure(t *testing.T) {
+	out := strings.Join([]string{
+		"./.git",
+		"./.gitignore",
+		"./sub/.git",
+		"./sub/deep/.git",
+		"./node_modules/pkg/.git",
+		"./.hidden/x/.git",
+	}, "\n") + "\n"
+	got := parseFindCandidates(out)
+	// .gitignore 不是 .git 条目；node_modules/.hidden 的候选仍然出现在
+	// 解析结果里（剪枝在 find 侧做，解析只认 .git 条目）
+	want := []string{"", "sub", "sub/deep", "node_modules/pkg", ".hidden/x"}
+	if !slices.Equal(got, want) {
+		t.Errorf("parseFindCandidates = %v, want %v", got, want)
+	}
+
+	// 就近仓库祖先过滤：根仓库不挡后代，非根仓库挡住其内部
+	kept := keepTopRels([]string{"", "sub", "sub/deep", "child"})
+	if !slices.Equal(kept, []string{"", "sub", "child"}) {
+		t.Errorf("keepTopRels = %v, want [\"\", sub, child]", kept)
+	}
+	// 剪枝表达式包含点目录与依赖目录，根目录不被点名
+	args := findPruneArgs()
+	if !slices.Contains(args, "-mindepth") || !slices.Contains(args, "-name") || slices.Contains(args, "mindepth") {
+		t.Errorf("findPruneArgs = %v", args)
+	}
+	if !slices.Contains(args, "-name") || args[len(args)-1] != "-print" {
+		t.Errorf("findPruneArgs tail = %v", args[len(args)-4:])
+	}
+}
+
+// 工作区文件读写走远程 SFTP：读存在/缺失、写回、删除、重复删除。
+func TestRemoteWorktreeFileOps(t *testing.T) {
+	spec := remoteGitEnv(t)
+	repo := filepath.ToSlash(t.TempDir())
+	gitInitAt(t, repo)
+
+	if data, ok, err := ReadWorktreeFile(spec(repo), "base.txt"); err != nil || !ok || data != "base\n" {
+		t.Errorf("ReadWorktreeFile = %q,%v,%v; want base", data, ok, err)
+	}
+	if _, ok, err := ReadWorktreeFile(spec(repo), "missing.txt"); ok || err != nil {
+		t.Errorf("missing: ok=%v err=%v, want false,nil", ok, err)
+	}
+
+	if err := WriteWorktreeFile(spec(repo), "new.txt", "written\n"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(repo, "new.txt")); err != nil || string(data) != "written\n" {
+		t.Errorf("local read = %q, %v", data, err)
+	}
+	if err := RemoveWorktreeFile(spec(repo), "new.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "new.txt")); !os.IsNotExist(err) {
+		t.Error("file should be removed")
+	}
+	if err := RemoveWorktreeFile(spec(repo), "already-gone.txt"); err != nil {
+		t.Errorf("remove missing = %v, want nil", err)
+	}
+}
+
+// 远程写命令经写互斥与退避（runWriteGit）：staging 后 porcelain 进入
+// staged 区。
+func TestRemoteRunWrite(t *testing.T) {
+	spec := remoteGitEnv(t)
+	repo := filepath.ToSlash(t.TempDir())
+	gitInitAt(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "mod.txt"), []byte("mod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runWriteGit(spec(repo), "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ReadStatus(spec(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Staged) == 0 || st.Staged[0].Path != "mod.txt" {
+		t.Errorf("staged = %+v, want mod.txt", st.Staged)
+	}
+}
+
+// SFTP NoSuchFile 等价本地 NotExist：直接对夹具验证一次（ReadWorktreeFile
+// 的 not-exist 分支依赖它）。
+func TestSftpNoSuchFile(t *testing.T) {
+	// 构造：通过 fsx.Dial 的连接读一个不存在的文件
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	conn, err := fsx.Dial(&fsx.Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = conn.ReadFile(filepath.ToSlash(t.TempDir()) + "/missing")
+	if !isNoSuchFile(err) {
+		t.Errorf("err = %v (%T), want no-such-file", err, err)
+	}
+}

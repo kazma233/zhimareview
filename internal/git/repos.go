@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"zhimareview/internal/fsx"
 )
 
 // Repo 是仓库发现结果。
@@ -38,6 +40,9 @@ func SkipDir(name string) bool {
 // 根仓库本身继续扫描子目录。单个目录读取失败按空目录处理。
 func FindRepos(root string) []Repo {
 	root = filepath.ToSlash(root)
+	if r, pure, ok := fsx.ParseRoot(root); ok {
+		return findReposRemote(r, pure)
+	}
 	type item struct{ path, rel string }
 	var repos []Repo
 	frontier := []item{{path: root, rel: ""}}

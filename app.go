@@ -418,7 +418,8 @@ func (a *application) syncTitle() {
 		case ws.tabMeta.name != "":
 			title = ws.tabMeta.name
 		case ws.mode == "work":
-			title = filepath.Base(ws.root)
+			// 远程根剥 ssh:// 前缀：用户看远程路径，不是连接规格
+			title = filepath.Base(ws.pureRoot())
 		}
 	}
 	go a.win.SetTitle(title)
@@ -438,8 +439,8 @@ func (a *application) sessionState() store.Session {
 			active = len(tabs)
 		}
 		tabs = append(tabs, store.Tab{
-			// 远程根编码为 ssh:// 规格（纯路径恢复时会误当本地目录）
-			Root:  encodeRootSpec(ws.remote, ws.root),
+			// ws.root 对远程工作区已是 ssh:// 规格，本地是纯路径
+			Root:  ws.root,
 			Name:  ws.tabMeta.name,
 			Color: ws.tabMeta.color,
 		})

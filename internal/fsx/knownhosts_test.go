@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"zhimareview/internal/sshtest"
+
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -35,13 +37,13 @@ func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 // （连接模态的二次确认与更新流程都靠这三个值）。
 func TestSSHHostKeyMismatchFingerprints(t *testing.T) {
 	setSSHDir(t, t.TempDir())
-	addr, hostKey := startTestSSHServer(t, "pw", nil)
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
 	kh := filepath.Join(t.TempDir(), "known_hosts")
-	oldPub := genClientKey(t, t.TempDir(), "id_ed25519")
+	oldPub := sshtest.ClientKey(t, t.TempDir(), "id_ed25519")
 	if err := os.WriteFile(kh, []byte(knownhosts.Line([]string{addr}, oldPub)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host, port := parseHostPort(t, addr)
+	host, port := sshtest.SplitHostPort(t, addr)
 
 	_, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, kh)
 	var hme *HostKeyMismatchError

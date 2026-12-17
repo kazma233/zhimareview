@@ -1,0 +1,130 @@
+package git
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"zhimareview/internal/fsx"
+)
+
+// 远程 git 路由：目录路径以 ssh:// 规格开头即走 SSH exec。porcelain
+// 是纯文本协议，两端输出一致——解析层零改动，只有执行端分流。连接由
+// 应用层注册进 fsx 的注册表（workspace 持有，关闭时注销）。
+
+// runRemote 经注册连接在远程执行 git 命令。错误口径与本地 Run 一致：
+// 「git <前 3 段> — <stderr>」，非零退出/超时都返回错误。
+func runRemote(r *fsx.Remote, dir string, args []string) (string, error) {
+	conn := fsx.RemoteConn(r)
+	if conn == nil {
+		head := args
+		if len(head) > 3 {
+			head = head[:3]
+		}
+		return "", fmt.Errorf("git %s — 远程未连接", strings.Join(head, " "))
+	}
+	// 本地 Run 的两个环境约束等价成 -c 传参：ssh exec 不经环境注入，
+	// core.optionalLocks 是 GIT_OPTIONAL_LOCKS 的配置口径
+	full := append([]string{"-c", "core.quotePath=false", "-c", "core.optionalLocks=false"}, args...)
+	stdout, _, err := conn.Output(dir, []string{"GIT_TERMINAL_PROMPT=0"}, "git", full...)
+	if err != nil {
+		return "", err
+	}
+	return stdout, nil
+}
+
+// findReposRemote 用一条 find 命令镜像本地 BFS 的可达性口径：点目录与
+// 依赖目录整枝剪掉（find 不下探被剪目录，与本地「点目录不下探」同义），
+// 输出的 .git 条目（目录与 worktree 指针文件都是）反推候选，再经
+// rev-parse 并发校验。一条命令换回整棵树，远程逐目录 RTT 不可承受。
+func findReposRemote(r *fsx.Remote, root string) []Repo {
+	conn := fsx.RemoteConn(r)
+	if conn == nil {
+		return nil
+	}
+	out, _, err := conn.Output(root, []string{"LC_ALL=C"}, "find", findPruneArgs()...)
+	if err != nil {
+		return nil
+	}
+	candidates := parseFindCandidates(out)
+
+	// 并发校验（8）：空/损坏 .git 会被 git 忽略，仅凭名字登记会让父仓库
+	// 的同一批改动按子仓库再报一遍——与本地同口径
+	valid := make([]bool, len(candidates))
+	for k, ok := range mapLimit(candidates, 8, func(rel string) bool {
+		return isWorkTreeRoot(root + "/" + rel)
+	}) {
+		valid[k] = ok
+	}
+	var validRels []string
+	for k, rel := range candidates {
+		if valid[k] {
+			validRels = append(validRels, rel)
+		}
+	}
+	kept := keepTopRels(validRels)
+	var repos []Repo
+	for _, rel := range kept {
+		name := repoName(struct{ path, rel string }{root + "/" + rel, rel})
+		repos = append(repos, Repo{Path: root + "/" + rel, Name: name, Rel: rel})
+	}
+	sort.Slice(repos, func(i, j int) bool { return repos[i].Rel < repos[j].Rel })
+	return repos
+}
+
+// findPruneArgs 构造 find 的剪枝表达式：mindepth 1 让根目录不被点名剪掉
+// （点目录/依赖目录整枝不下探，与本地 BFS 的 SkipDir 口径同一份）。
+func findPruneArgs() []string {
+	args := []string{"find", ".", "-mindepth", "1", "(", "-name", ".*"}
+	for name := range skipDirs {
+		args = append(args, "-o", "-name", name)
+	}
+	return append(args, ")", "-prune", "-print")
+}
+
+// parseFindCandidates 把 find 输出解析成候选仓库的相对路径：每个 .git
+// 条目（目录或 worktree 指针文件）指向其父目录；"./.git" 即根仓库（rel
+// 为空）。
+func parseFindCandidates(out string) []string {
+	seen := map[string]bool{}
+	var out2 []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		line = strings.TrimPrefix(line, "./")
+		if line == "" {
+			continue
+		}
+		rel := ""
+		if line != ".git" {
+			if !strings.HasSuffix(line, "/.git") {
+				continue
+			}
+			rel = strings.TrimSuffix(line, "/.git")
+		}
+		if !seen[rel] {
+			seen[rel] = true
+			out2 = append(out2, rel)
+		}
+	}
+	return out2
+}
+
+// keepTopRels 按就近有效仓库祖先过滤：祖先是非根仓库的候选不再登记
+// （本地 BFS 下探时仓库内部不再走）；根仓库（rel 为空）不挡后代。
+// 输入须按路径排序（父先于子）。
+func keepTopRels(validRels []string) []string {
+	var kept []string
+	for _, rel := range validRels {
+		blocked := false
+		for _, a := range kept {
+			if a != "" && strings.HasPrefix(rel, a+"/") {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			kept = append(kept, rel)
+		}
+	}
+	return kept
+}

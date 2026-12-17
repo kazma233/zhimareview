@@ -131,7 +131,7 @@ func (ws *workspace) enterLocalRoot(path string) {
 // 密码不持久化：这条路径只用于密钥可达的远程（重连），密码认证的远程
 // 走连接模态（凭据只在模态内存在）。
 func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password string) {
-	ws.root = path
+	ws.root = remote.EncodeRoot(path)
 	ws.remote = remote
 	ws.connecting = true
 	ws.setMode("work")
@@ -159,32 +159,54 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 	})
 }
 
-// applyRemoteRoot 落地远程连接并进工作态。远程无本地 git/watch 语义：
-// 不启动监听与扫描，清掉本地遗留的仓库/改动模型（同一 tab 本地→远程切换
-// 时的残留），git 面板按无仓库空态呈现，右栏文件树按需加载远程条目。
+// applyRemoteRoot 落地远程连接并进工作态。模型路径统一 ssh:// 规格
+// （git 层按前缀路由、会话/最近直接复用），fs 调用点经 fsPath 剥前缀；
+// 远程 git 已接入（rescan 走远程发现），watch 不启动（刷新靠轮询），
+// 本地遗留的仓库/改动模型清掉（同 tab 本地→远程切换的残留）。
 func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.FS) {
 	ws.fs = conn
 	ws.remote = remote
 	ws.connecting = false
-	ws.root = path
+	ws.root = remote.EncodeRoot(path)
 	ws.setMode("work")
 	ws.clearErr()
 	ws.activeRepo = ""
 	ws.stopWatch()
+	if s, ok := conn.(*fsx.SSH); ok {
+		fsx.RegisterRemote(s)
+	}
 	ws.app.syncTitle()
 	ws.repos = nil
 	ws.changes = nil
 	ws.scanning = false
 	ws.applyChangedModel()
 	ws.app.saveSession()
-	ws.rememberRoot(encodeRootSpec(remote, path))
+	ws.rememberRoot(ws.root)
 	// 换根重置目录树会话状态（同 applyScanState 的根变化口径）
 	ws.dirs.cache = map[string][]fsEntry{}
 	ws.dirs.loading = map[string]bool{}
 	ws.dirs.fail = map[string]string{}
 	ws.dirs.expanded = map[string]bool{}
-	ws.dirs.rootLoaded = path
-	ws.loadDir(path)
+	ws.dirs.rootLoaded = ws.root
+	ws.loadDir(ws.root)
+	ws.rescan(ws.root)
+}
+
+// fsPath 把模型路径转成传输路径：远程规格剥 ssh:// 前缀（ws.fs 绑定本
+// 工作区），本地原样。主线程读取 ws.remote 后同步使用。
+func (ws *workspace) fsPath(p string) string {
+	if ws.remote != nil {
+		if _, pure, ok := fsx.ParseRoot(p); ok {
+			return pure
+		}
+	}
+	return p
+}
+
+// pureRoot 是根路径的显示与规则口径（窗口标题、tab 配色规则匹配）：
+// 远程剥 ssh:// 前缀，用户按远程路径写规则。
+func (ws *workspace) pureRoot() string {
+	return ws.fsPath(ws.root)
 }
 
 // retryRemoteConnect 重连失败转连接模态：目标按远程预填，错误行内显示，
@@ -222,6 +244,7 @@ func (ws *workspace) rememberRoot(spec string) {
 // 没有连接可关；连接关闭后在途读取会得到错误并按读失败呈现。
 func (ws *workspace) closeTransport() {
 	if sshFS, ok := ws.fs.(*fsx.SSH); ok {
+		fsx.UnregisterRemote(sshFS)
 		_ = sshFS.Close()
 	}
 }

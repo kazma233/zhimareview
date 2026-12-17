@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	_ "golang.org/x/image/bmp"  // ui.DecodeBitmap 解码 BMP
 	_ "golang.org/x/image/webp" // ui.DecodeBitmap 解码 WebP
+	"zhimareview/internal/fsx"
 )
 
 // fileView 是主区打开的工作区文件（只读查看）。
@@ -101,8 +102,16 @@ func (ws *workspace) openFile(abs string) {
 }
 
 // fileExists 判断路径是否仍是可读取的普通文件：目录入口的 diff 改动
-// 消失后据此决定回落只读查看还是回到空态。
+// 消失后据此决定回落只读查看还是回到空态。远程规格走注册连接的 Stat。
 func fileExists(abs string) bool {
+	if r, pure, ok := fsx.ParseRoot(abs); ok {
+		conn := fsx.RemoteConn(r)
+		if conn == nil {
+			return false
+		}
+		fi, err := conn.Stat(pure)
+		return err == nil && !fi.IsDir()
+	}
 	info, err := os.Stat(abs)
 	return err == nil && !info.IsDir()
 }
@@ -118,8 +127,9 @@ func (ws *workspace) reloadOpenFile() {
 	}
 	abs := ws.dirs.file.abs
 	fs := ws.fs
+	readPath := ws.fsPath(abs)
 	loadAsyncView(ws, func() fileResult {
-		content, err := fs.ReadFile(abs)
+		content, err := fs.ReadFile(readPath)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
 }
@@ -149,8 +159,9 @@ func (ws *workspace) openFileAt(abs string, line int) {
 	bumpSig(&ws.dirs.rev)
 	ws.bumpMain()
 	fs := ws.fs
+	readPath := ws.fsPath(abs)
 	loadAsyncView(ws, func() fileResult {
-		content, err := fs.ReadFile(abs)
+		content, err := fs.ReadFile(readPath)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
 }
@@ -276,8 +287,14 @@ func (ws *workspace) jumpToFileLine() {
 	v.line = 0
 }
 
-// relPath 显示用：abs 去掉 root 前缀。
+// relPath 显示用：abs 去掉 root 前缀。远程规格先剥 ssh:// 前缀再算
+// （Windows 的 filepath 对 ssh: 前缀会按盘符误解析）。
 func relPath(root, abs string) string {
+	if _, rp, ok := fsx.ParseRoot(root); ok {
+		if _, ap, aok := fsx.ParseRoot(abs); aok {
+			root, abs = rp, ap
+		}
+	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil {
 		return abs

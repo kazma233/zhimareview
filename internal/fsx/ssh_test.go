@@ -3,20 +3,50 @@ package fsx
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"zhimareview/internal/sshtest"
+
 	"golang.org/x/crypto/ssh"
 )
+
+// setSSHDir 把默认密钥目录指到夹具并在测试结束后还原。
+func setSSHDir(t *testing.T, dir string) {
+	t.Helper()
+	old := sshDir
+	sshDir = func() string { return dir }
+	t.Cleanup(func() { sshDir = old })
+}
+
+// seedTree 建带子目录/文件/symlink 的夹具树，返回根路径。
+func seedTree(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(root+"/sub/inner", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/sub/inner/deep.txt", []byte("deep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/hello.txt", []byte("hello world"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "hello.txt"), filepath.Join(root, "link.txt")); err == nil {
+		t.Cleanup(func() { os.Remove(filepath.Join(root, "link.txt")) })
+	}
+	return root
+}
 
 // 密码认证：known_hosts 已登记服务器公钥，连接后目录与文件语义可用。
 func TestSSHPasswordAuth(t *testing.T) {
 	setSSHDir(t, t.TempDir()) // 无默认密钥：只走密码
-	addr, hostKey := startTestSSHServer(t, "pw", nil)
-	kh := writeKnownHosts(t, addr, hostKey)
-	host, port := parseHostPort(t, addr)
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
 
 	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, kh)
 	if err != nil {
@@ -62,11 +92,11 @@ func TestSSHPasswordAuth(t *testing.T) {
 // 默认密钥认证：私钥在默认目录（夹具替换），不传密码也能连。
 func TestSSHKeyAuth(t *testing.T) {
 	dir := t.TempDir()
-	pub := genClientKey(t, dir, "id_ed25519")
+	pub := sshtest.ClientKey(t, dir, "id_ed25519")
 	setSSHDir(t, dir)
-	addr, hostKey := startTestSSHServer(t, "", pub)
-	kh := writeKnownHosts(t, addr, hostKey)
-	host, port := parseHostPort(t, addr)
+	addr, hostKey := sshtest.StartServer(t, "", pub)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
 
 	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "", false, kh)
 	if err != nil {
@@ -78,9 +108,9 @@ func TestSSHKeyAuth(t *testing.T) {
 // 认证失败：错误密码且无可用密钥，错误信息可读。
 func TestSSHAuthFailure(t *testing.T) {
 	setSSHDir(t, t.TempDir())
-	addr, hostKey := startTestSSHServer(t, "pw", nil)
-	kh := writeKnownHosts(t, addr, hostKey)
-	host, port := parseHostPort(t, addr)
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
 
 	_, err := Dial(&Remote{User: "u", Host: host, Port: port}, "wrong", false, kh)
 	if err == nil {
@@ -104,12 +134,12 @@ func TestSSHUnreachable(t *testing.T) {
 // 信任后同一目标可连。
 func TestSSHUnknownHostFingerprint(t *testing.T) {
 	setSSHDir(t, t.TempDir())
-	addr, hostKey := startTestSSHServer(t, "pw", nil)
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
 	emptyKH := filepath.Join(t.TempDir(), "known_hosts")
 	if err := os.WriteFile(emptyKH, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host, port := parseHostPort(t, addr)
+	host, port := sshtest.SplitHostPort(t, addr)
 
 	_, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, emptyKH)
 	var uhe *UnknownHostError
@@ -127,11 +157,98 @@ func TestSSHUnknownHostFingerprint(t *testing.T) {
 	c.Close()
 }
 
+// Output 的远程 exec：cd 语义（在指定目录解析仓库）、stdout 捕获、
+// 非零退出时错误携带 stderr。命令用 git 本体（测试环境必备件）。
+func TestSSHOutput(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	repo := filepath.ToSlash(t.TempDir())
+	if out, err := exec.Command("git", "init", "-b", "main", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	out, stderr, err := c.Output(repo, []string{"GIT_TERMINAL_PROMPT=0"}, "git", "rev-parse", "--show-toplevel")
+	if err != nil {
+		t.Fatalf("Output: %v (stderr %q)", err, stderr)
+	}
+	if strings.TrimSpace(out) != repo {
+		t.Errorf("cwd = %q, want %q (cd semantics)", strings.TrimSpace(out), repo)
+	}
+
+	_, stderr, err = c.Output(repo, nil, "git", "rev-parse", "--verify", "refs/heads/missing")
+	if err == nil {
+		t.Fatal("expected error for missing ref")
+	}
+	if !strings.Contains(stderr, "single revision") && !strings.Contains(err.Error(), "single revision") {
+		t.Errorf("err = %v stderr = %q, want missing-ref failure", err, stderr)
+	}
+}
+
+// Stat 返回文件元信息；缺失报错。
+func TestSSHStat(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	f := t.TempDir() + "/a.bin"
+	if err := os.WriteFile(f, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := c.Stat(f)
+	if err != nil || fi.Size() != 10 {
+		t.Errorf("Stat = %+v, %v; want size 10", fi, err)
+	}
+	if _, err := c.Stat(f + "-missing"); err == nil {
+		t.Error("missing file should error")
+	}
+}
+
+// 连接注册表：同目标后注册生效，按指针注销只摘自己那条。
+func TestRemoteRegistry(t *testing.T) {
+	r := &Remote{User: "u", Host: "h", Port: 2222}
+	if RemoteConn(r) != nil {
+		t.Fatal("empty registry should return nil")
+	}
+	c1 := &SSH{remote: *r}
+	RegisterRemote(c1)
+	if RemoteConn(r) != c1 {
+		t.Fatal("registered conn should be found")
+	}
+	c2 := &SSH{remote: *r}
+	RegisterRemote(c2)
+	if RemoteConn(r) != c2 {
+		t.Fatal("last registered conn should win")
+	}
+	UnregisterRemote(c2)
+	if RemoteConn(r) != c1 {
+		t.Fatal("c1 should survive c2 unregister")
+	}
+	UnregisterRemote(&SSH{remote: Remote{User: "u", Host: "h2"}})
+	if RemoteConn(r) != c1 {
+		t.Fatal("unregister of another target must not touch c1")
+	}
+	UnregisterRemote(c1)
+	if RemoteConn(r) != nil {
+		t.Fatal("registry should be empty")
+	}
+}
+
 // known_hosts 文件缺失按全部未知处理，不是静默放行。
 func TestSSHMissingKnownHostsUnknown(t *testing.T) {
 	setSSHDir(t, t.TempDir())
-	addr, _ := startTestSSHServer(t, "pw", nil)
-	host, port := parseHostPort(t, addr)
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
 
 	_, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, filepath.Join(t.TempDir(), "absent"))
 	var uhe *UnknownHostError
