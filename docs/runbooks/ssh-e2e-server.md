@@ -70,6 +70,45 @@ go test -count=1 -timeout 120s -v -run "TestE2E" ./internal/fsx/
 `TestE2EWrongPassword`（认证失败可区分于不可达）。
 不设环境变量时整体 SKIP，不影响常规 `go test ./...`。
 
+## git 仓库布点（切片 3/4 E2E）
+
+E2E 还覆盖远程 git（发现/status/历史/还原写回/应用层全链路），需要
+服务端装 git 并布好测试仓库：
+
+```bash
+wsl -d ssh_e2e_server -u root -e bash -lc 'apt-get install -y -qq git'
+wsl -d ssh_e2e_server -e bash -lc '
+rm -rf /home/tester/e2e-root
+mkdir -p /home/tester/e2e-root/proj/src /home/tester/e2e-root/proj/vendor/lib/.git /home/tester/e2e-root/proj/nested
+cd /home/tester/e2e-root/proj
+git init -q -b main
+git config user.name t
+git config user.email t@t
+echo one > src/main.go
+echo base > README.md
+git add -A
+git commit -qm init
+echo modified >> README.md
+cd nested
+git init -q -b main
+echo x > f.txt
+git add -A
+git -c user.name=t -c user.email=t@t commit -qm nested-init
+'
+```
+
+布局语义（被 E2E 断言）：`proj` 是根下唯一登记仓库；`proj/nested` 是
+嵌套仓库（非根仓库祖先 → 不登记）；`vendor/lib/.git` 假仓库（vendor
+剪枝 → 不发现）；`README.md` 留一处未暂存修改。用例：
+
+- `TestE2ERemoteGitDiscovery` / `TestE2ERemoteGitStatus` /
+  `TestE2ERemoteGitRestore` / `TestE2ERemoteGitHistory` /
+  `TestE2ERemoteGitWorktreeRead`（internal/git，环境同上，另设
+  `ZHIMA_SSH_E2E_ROOT=/home/tester/e2e-root`、
+  `ZHIMA_SSH_E2E_PROJ=/home/tester/e2e-root/proj`）
+- `TestE2ERemoteWorkspace`（main 包应用层全链路：密钥重连失败 →
+  连接模态 → 密码直达 → 远程发现/改动/文件查看/轮询 → closeTransport 注销）
+
 ## 已知坑
 
 - **Windows 自带 ssh-keyscan 太旧**：与 Ubuntu OpenSSH 10.2 的 KEX 协商

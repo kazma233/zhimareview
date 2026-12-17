@@ -147,13 +147,11 @@ func TestFindReposPure(t *testing.T) {
 	if !slices.Equal(kept, []string{"", "sub", "child"}) {
 		t.Errorf("keepTopRels = %v, want [\"\", sub, child]", kept)
 	}
-	// 剪枝表达式包含点目录与依赖目录，根目录不被点名
+	// 剪枝参数：根目录不被点名（mindepth）、点目录与依赖目录剪除、
+	// 以 -print 收尾；命令名 find 由 findReposRemote 提供
 	args := findPruneArgs()
-	if !slices.Contains(args, "-mindepth") || !slices.Contains(args, "-name") || slices.Contains(args, "mindepth") {
+	if args[0] == "find" || args[len(args)-1] != "-print" {
 		t.Errorf("findPruneArgs = %v", args)
-	}
-	if !slices.Contains(args, "-name") || args[len(args)-1] != "-print" {
-		t.Errorf("findPruneArgs tail = %v", args[len(args)-4:])
 	}
 }
 

@@ -42,6 +42,8 @@ func findReposRemote(r *fsx.Remote, root string) []Repo {
 	if conn == nil {
 		return nil
 	}
+	// 候选校验与仓库路径都走规格前缀（isWorkTreeRoot 经 Run 路由远程）
+	spec := r.EncodeRoot(root)
 	out, _, err := conn.Output(root, []string{"LC_ALL=C"}, "find", findPruneArgs()...)
 	if err != nil {
 		return nil
@@ -52,7 +54,7 @@ func findReposRemote(r *fsx.Remote, root string) []Repo {
 	// 的同一批改动按子仓库再报一遍——与本地同口径
 	valid := make([]bool, len(candidates))
 	for k, ok := range mapLimit(candidates, 8, func(rel string) bool {
-		return isWorkTreeRoot(root + "/" + rel)
+		return isWorkTreeRoot(spec + "/" + rel)
 	}) {
 		valid[k] = ok
 	}
@@ -65,17 +67,17 @@ func findReposRemote(r *fsx.Remote, root string) []Repo {
 	kept := keepTopRels(validRels)
 	var repos []Repo
 	for _, rel := range kept {
-		name := repoName(struct{ path, rel string }{root + "/" + rel, rel})
-		repos = append(repos, Repo{Path: root + "/" + rel, Name: name, Rel: rel})
+		name := repoName(struct{ path, rel string }{spec + "/" + rel, rel})
+		repos = append(repos, Repo{Path: spec + "/" + rel, Name: name, Rel: rel})
 	}
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Rel < repos[j].Rel })
 	return repos
 }
 
-// findPruneArgs 构造 find 的剪枝表达式：mindepth 1 让根目录不被点名剪掉
-// （点目录/依赖目录整枝不下探，与本地 BFS 的 SkipDir 口径同一份）。
+// findPruneArgs 构造 find 的参数（不含命令名）：mindepth 1 让根目录不被
+// 点名剪掉（点目录/依赖目录整枝不下探，与本地 BFS 的 SkipDir 口径同一份）。
 func findPruneArgs() []string {
-	args := []string{"find", ".", "-mindepth", "1", "(", "-name", ".*"}
+	args := []string{".", "-mindepth", "1", "(", "-name", ".*"}
 	for name := range skipDirs {
 		args = append(args, "-o", "-name", name)
 	}
