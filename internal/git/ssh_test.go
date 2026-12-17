@@ -187,6 +187,36 @@ func TestRemoteWorktreeFileOps(t *testing.T) {
 	}
 }
 
+// 远程写回与还原：修改工作区文件 → RestoreFiles（git checkout --）→
+// 内容回到 HEAD 版本；整文件还原（WriteWorktreeFile）与删除走 SFTP。
+func TestRemoteRestoreWrite(t *testing.T) {
+	spec := remoteGitEnv(t)
+	repo := filepath.ToSlash(t.TempDir())
+	gitInitAt(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RestoreFiles(spec(repo), []string{"base.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "base.txt"))
+	if err != nil || string(data) != "base\n" {
+		t.Errorf("restored = %q, %v; want base", data, err)
+	}
+
+	// 整文件还原通道：写 + 删（未跟踪文件的还原语义）
+	if err := WriteWorktreeFile(spec(repo), "untracked.txt", "x\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveWorktreeFile(spec(repo), "untracked.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, serr := os.Stat(filepath.Join(repo, "untracked.txt")); !os.IsNotExist(serr) {
+		t.Error("untracked file should be removed")
+	}
+}
+
 // 远程写命令经写互斥与退避（runWriteGit）：staging 后 porcelain 进入
 // staged 区。
 func TestRemoteRunWrite(t *testing.T) {

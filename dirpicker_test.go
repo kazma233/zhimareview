@@ -15,12 +15,16 @@ type fakeFS struct {
 	home  string
 	dirs  map[string][]fsx.Entry
 	files map[string][]byte
+	// 调用计数：轮询刷新与懒加载的观察点（headless 同步，无竞态）
+	dirReads  int
+	fileReads int
 }
 
 func (f *fakeFS) Roots() []string { return f.roots }
 func (f *fakeFS) Home() string    { return f.home }
 
 func (f *fakeFS) ReadDir(dir string) ([]fsx.Entry, error) {
+	f.dirReads++
 	entries, ok := f.dirs[dir]
 	if !ok {
 		return nil, errors.New("fake: no such dir " + dir)
@@ -29,6 +33,7 @@ func (f *fakeFS) ReadDir(dir string) ([]fsx.Entry, error) {
 }
 
 func (f *fakeFS) ReadFile(path string) ([]byte, error) {
+	f.fileReads++
 	data, ok := f.files[path]
 	if !ok {
 		return nil, errors.New("fake: no such file " + path)

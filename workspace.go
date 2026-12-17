@@ -122,10 +122,11 @@ type workspace struct {
 	connect  connectPane
 
 	// 传输层：目录/文件读取一律经 fs（本地 Local 或远程 SSH）；remote
-	// 非 nil 即远程工作区（git 与文件监听全部跳过）。唯一写点：transport.go。
+	// 非 nil 即远程工作区（watch 换轮询，见 watch.go）。唯一写点：transport.go。
 	fs         fsx.FS
 	remote     *fsx.Remote
 	connecting bool
+	pollCancel context.CancelFunc
 	// dialRemote 可替换的建连函数（测试注入）；nil 用默认。
 	dialRemote func(*fsx.Remote, string, bool) (fsx.FS, error)
 }

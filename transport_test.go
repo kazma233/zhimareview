@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"zhimareview/internal/fsx"
+	"zhimareview/internal/git"
 )
 
 // 根规格解析：本地路径原样透传，ssh:// 编码可往返。
@@ -488,5 +489,54 @@ func TestReconnectRetryWithPassword(t *testing.T) {
 	}
 	if ws.remote == nil || ws.remote.Host != "127.0.0.1" {
 		t.Errorf("remote = %+v, want reconnected target", ws.remote)
+	}
+}
+
+// 远程轮询一轮：打开的文件重读、已加载目录重读、改动重采集发起；
+// 本地工作区轮询是 no-op。
+func TestRemotePollRefresh(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/tester",
+		dirs: map[string][]fsx.Entry{
+			"/home/tester":      {fdir("src")},
+			"/home/tester/src":  {fdir("main")},
+			"/home/tester/docs": {fdir("a")},
+		},
+		files: map[string][]byte{"/home/tester/README.md": []byte("# hello\n")},
+	}
+	ws := newWorkspace(nil)
+	ws.dirPick.fs = f
+	ws.chooseDirConnected("ssh://u@h:2222/home/tester", f)
+
+	// 展开一个目录并打开一个文件，制造可刷新对象
+	ws.toggleDir("ssh://u@h:2222/home/tester/src")
+	ws.openFile("ssh://u@h:2222/home/tester/README.md")
+	if ws.dirs.file == nil || ws.dirs.file.kind != "text" {
+		t.Fatalf("file should be open: %+v", ws.dirs.file)
+	}
+	beforeDirs, beforeFiles := f.dirReads, f.fileReads
+
+	// 仓库列表手动指定：采集经注册表（此处未注册 → 采集失败按「沿用
+	// 上一版」处理，不炸不静默丢）
+	ws.repos = []git.Repo{{Path: "ssh://u@h:2222/home/tester", Name: "tester", Rel: ""}}
+	ws.pollRefresh("ssh://u@h:2222/home/tester")
+
+	if f.dirReads <= beforeDirs {
+		t.Errorf("dir reads = %d, want reloaded", f.dirReads)
+	}
+	if f.fileReads <= beforeFiles {
+		t.Errorf("file reads = %d, want reloaded", f.fileReads)
+	}
+	if ws.scanning {
+		t.Error("poll should not set scanning")
+	}
+
+	// 本地工作区轮询 no-op：mode/root/remote 守卫
+	local := newWorkspace(nil)
+	local.mode = "work"
+	local.root = "D:/x"
+	local.pollRefresh("D:/x")
+	if local.pollCancel != nil {
+		t.Error("local ws should not start poll")
 	}
 }

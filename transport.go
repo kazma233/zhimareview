@@ -190,6 +190,7 @@ func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.F
 	ws.dirs.rootLoaded = ws.root
 	ws.loadDir(ws.root)
 	ws.rescan(ws.root)
+	ws.startPoll()
 }
 
 // fsPath 把模型路径转成传输路径：远程规格剥 ssh:// 前缀（ws.fs 绑定本

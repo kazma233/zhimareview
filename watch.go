@@ -56,8 +56,7 @@ func (s *watchSched) flush(now time.Time) ([]string, bool) {
 	return paths, true
 }
 
-// startWatch 启动根目录递归监听与仓库结构兜底；换目录或窗口关闭时停止。
-// HintsOnly 让 Windows/macOS 用单个树句柄监听（无 per-entry 快照），避开
+// startWatch 启动根目录递归监听与仓库结构兜底；换目录或窗口关闭时停止。// HintsOnly 让 Windows/macOS 用单个树句柄监听（无 per-entry 快照），避开
 // 非 HintsOnly 模式 8192 条目的 ErrWatchLimit——大根目录必踩。代价是事件
 // 粗化为目录级 hint（"." 表示全量），而本应用的刷新本就是「提示后重读」
 // 模型（收到事件重新采集 status），粗粒度无损。
@@ -156,12 +155,13 @@ func (ws *workspace) startWatch() {
 	}()
 }
 
-// stopWatch 停止监听与兜底轮询。
+// stopWatch 停止监听、兜底轮询与远程轮询。
 func (ws *workspace) stopWatch() {
 	if ws.watchCancel != nil {
 		ws.watchCancel()
 		ws.watchCancel = nil
 	}
+	ws.stopPoll()
 }
 
 // watchEventPaths 归一化事件路径（相对 root，/ 分隔）。"." 是系统丢失变更后的
@@ -411,6 +411,72 @@ func (ws *workspace) structureChanged(found []git.Repo) bool {
 	}
 	return false
 }
+
+// pollTick 是远程工作区的一轮轮询刷新：本地 watch 的职责在远程由它
+// 承担——打开的 diff/文件重读、已加载目录重读（内容没变不动）、仓库
+// 改动重采集。本地 handleFsEvents 把 "." 全量提示排除在采集外是防
+// 「写 index → 事件 → 再采集」自激励回环，远程没有这条反馈链，轮询
+// 采集就是它的目的。主线程调用。
+func (ws *workspace) pollRefresh(root string) {
+	if ws.mode != "work" || ws.root != root || ws.remote == nil {
+		return
+	}
+	if ws.diffv.open != nil {
+		ws.reloadDiff()
+	}
+	if ws.dirs.file != nil {
+		ws.reloadOpenFile()
+	}
+	targets := []string{root}
+	for abs := range ws.dirs.expanded {
+		if _, cached := ws.dirs.cache[abs]; cached {
+			targets = append(targets, abs)
+		}
+	}
+	ws.reloadDirs(targets)
+	if len(ws.repos) > 0 {
+		ws.collectChanges(ws.repos, root)
+	}
+}
+
+// startPoll 启动远程轮询（15s 一轮，与本地兜底扫描同量级）；换根/回
+// 选择态/关窗口经 stopWatch 一并停。
+func (ws *workspace) startPoll() {
+	ws.stopPoll()
+	root := ws.root
+	if root == "" || ws.remote == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ws.pollCancel = cancel
+	go func() {
+		ticker := time.NewTicker(remotePollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if ws.post == nil {
+					continue
+				}
+				ws.post(func() { ws.pollRefresh(root) })
+			}
+		}
+	}()
+}
+
+// stopPoll 停轮询。
+func (ws *workspace) stopPoll() {
+	if ws.pollCancel != nil {
+		ws.pollCancel()
+		ws.pollCancel = nil
+	}
+}
+
+// remotePollInterval 远程轮询节奏：与本地 15s 兜底扫描同量级，代价是
+// 每 15s 每仓库一次 ssh exec。
+const remotePollInterval = 15 * time.Second
 
 // watchErr 报告监听失败（应用仍可用，只是没有准实时刷新，手动刷新兜底）。
 func (ws *workspace) watchErr(err error) {

@@ -60,7 +60,8 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **目录选择器**：应用内模态（`showDialog` 骨架，挂在工作区视图旁不套额外重建层），开关归 `dirPicker` 状态（errdialog 同款 open-signal 挂载 + Watch 回写）。单层浏览模型：点行进入、「上级」回退、顶层列根路径（Windows 盘符）、手输路径跳转（失败退回原位置、草稿保留），「选择此目录」落 `chooseDir` 语义。读取一律经 `fsx.FS`（首开位置=主目录，同 tab 再开记忆上次位置）；读取单飞，在途忽略新导航，远程实现进来后靠这条防乱序落地。BDD 场景见 docs/context/bdd-dirpicker.md。
 - **SSH 远程只读浏览**：根规格在入口层编码（本地=纯路径，远程=`ssh://user@host[:port]/path`，见 `transport.go`），目录树（`loadDir`/`reloadDirs`）与文件查看（`openFileAt`/`reloadOpenFile`）一律经 `ws.fs`——本地 `Local`、远程 `SSH`（SFTP），管线发起时捕获 fs，连接切换不污染在途读取。恢复入口在 `openAppWindow` 按 spec 分流。连接模态的未知主机确认：`knownhosts.KeyError` 不带对端公钥，指纹在回调里自行捕获；「信任并连接」仅本次生效不写 known_hosts；记录不符（密钥轮换）走用户显式确认：模态并列展示新旧指纹，勾选后 `UpdateKnownHosts` 替换该主机记录（含 OpenSSH `|1|` 哈希行的 HMAC 比对）再连，绝不静默跳过校验；密码不落盘，密码型远程的重连失败自动开连接模态（目标预填），成功后直达目标根。建连经注入点 `ws.dialRemote`（测试替换），`SSH.Close` 必须先断 SSH 再收 sftp（pkg/sftp 的会话关闭等对端 EOF，顺序反了挂死）。BDD 场景见 docs/context/bdd-ssh-remote.md。
 - **SSH 远程 git（2026-12-18，切片 3，BDD 见 docs/context/bdd-ssh-remote.md）**：
-  git 层用 **ssh:// 前缀路径方言**路由——`Run/RunContext` 解析目录前缀转 SSH  exec（连接由应用层注册进 fsx 注册表，workspace 持有、关闭注销），porcelain
+  git 层用 **ssh:// 前缀路径方言**路由——`Run/RunContext` 解析目录前缀转 SSH
+  exec（连接由应用层注册进 fsx 注册表，workspace 持有、关闭注销），porcelain
   文本协议两端一致、解析层零改动；`GIT_OPTIONAL_LOCKS=0` 等环境约束等价成
   `-c` 传参（ssh exec 不经环境注入）。远程仓库发现用一条 `find` 命令镜像本地
   BFS 口径（点目录/依赖目录整枝剪掉、`.git` 条目反推候选、rev-parse 并发校验、
@@ -71,6 +72,13 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
   `internal/sshtest`（ssh 服务端 + SFTP + 最小 exec 语义：cd/env/单引号令牌），
   git 与 fsx 共用。pkg/sftp 会把 NoSuchFile 规范化为 `os.ErrNotExist`，与本地
   NotExist 同口径判定。
+- **SSH 远程写操作与轮询刷新（2026-12-18，切片 4）**：写通道随切片 3 的路由
+  全量生效（staging/撤销走 `runWriteGit` 的写互斥 + index.lock 退避，整文件
+  还原/删除走 SFTP `WriteFile`/`Remove`）。远程无文件监听，刷新由 `startPoll`
+  承担：15s 一轮 `pollRefresh`——打开的 diff/文件重读、已加载目录重读、仓库
+  改动重采集；本地 `handleFsEvents` 把 "." 全量提示排除在采集外是防「写
+  index → 事件 → 再采集」自激励回环，远程没有这条反馈链，轮询采集正是其
+  目的。轮询随 `stopWatch`（换根/回选择态/关窗）停止。
 
 ## 参考文档
 
