@@ -19,6 +19,9 @@
   symlink 不解析、`.git` 不展示、文件不出现。顶层（无上级）列根路径（Windows 盘符 / POSIX `/`）。
 - 点行：进入该目录。
 - 「选择此目录」：以当前位置为工作区根（沿用 `chooseDir` 语义：扫描、最近列表、会话落盘）并关闭。
+  远程根走连接复用通道（复用浏览时的连接，不重建），见 bdd-ssh-remote.md。
+- 「选择目录…」按钮固定浏览本地：即使选择器上次连过远程，也重置回本地传输
+  并从本地主目录重新起步（远程入口走连接模态，两者位置互不串）。
 - 「取消」/Esc/点遮罩：关闭，根目录不变。
 - 读取失败（权限/不存在）：列表区显示错误信息，位置退回上一位置，输入草稿保留；成功后草稿同步为新位置。
 - 加载中：加载动画（Spinner + 文案）只在列表卡片内居中显示，模态外壳与路径行
@@ -97,9 +100,16 @@ Then 列表区显示错误信息，位置仍在 A
 
 #### Scenario: 选择当前目录进入工作区
 ```gherkin
-Given 选择器在目录 B
+Given 选择器在本地目录 B
 When 点击「选择此目录」
 Then 模态关闭，工作区根为 B（mode=work，扫描启动）
+```
+
+#### Scenario: 本地按钮重置传输
+```gherkin
+Given 选择器上次连接过远程（位置在远程）
+When 点击「选择目录…」
+Then 以本地传输重新打开：起始位置为本地主目录，远程连接目标与位置不残留
 ```
 
 #### Scenario: 取消关闭不改根目录
@@ -137,6 +147,7 @@ Then 选择器行为与本地一致（证明实现不直接依赖本地 os.*，S
 | 输入跳转失败 | `TestDirPickerJumpBadPath` |
 | 读取失败位置不变 | `TestDirPickerReadFailKeepsPosition` |
 | 选择进入工作区 | `TestDirPickerConfirmChoosesDir` |
+| 本地按钮重置传输 | `TestBrowseResetsToLocalTransport` |
 | 取消不改根目录 | `TestDirPickerCancelKeepsPick` |
 | 记忆上次位置 | `TestDirPickerRemembersLocation` |
 | 虚拟 FS 注入 | 上述全部用例经 fake FS 执行；`fsx` 包另有 Local 实现的真实 FS 测试 |

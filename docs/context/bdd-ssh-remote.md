@@ -1,8 +1,8 @@
-# BDD：SSH 远程只读浏览（fsx 传输第二实现）
+# BDD：SSH 远程支持（fsx 传输第二实现与远程 git）
 
-SSH 远程支持计划的第二片：连接 SSH 主机，经 SFTP 浏览远程目录树并只读查看远程文件。
-git（状态/diff/历史）本轮不接远程，工作区显示明确空态。第一片（选择器 + fsx 抽象）见
-[bdd-dirpicker.md](bdd-dirpicker.md)。
+连接 SSH 主机，经 SFTP 浏览远程目录树并查看远程文件（第一片）；远程 git
+（发现/状态/diff/历史/搜索）、远程写操作与轮询刷新已接入（切片 3/4）。
+第一片（选择器 + fsx 抽象）见 [bdd-dirpicker.md](bdd-dirpicker.md)。
 
 ## 范围与边界
 
@@ -31,15 +31,14 @@ git（状态/diff/历史）本轮不接远程，工作区显示明确空态。�
 - 连接成功 → 打开远程目录选择器（起始位置 = 远程主目录），选择器全部既有交互不变
   （进入/上级/顶层根列表=`/`/跳转/错误口径）。
 - 选定远程目录 → 进入工作态：标题与最近列表为 `ssh://` 编码根；右栏文件树与文件查看
-  可用；改动树/项目卡/历史为空态（无仓库）。
+  可用；git 经 ssh:// 前缀路由远程 exec，改动树/项目卡/历史与本地同语义（切片 3）。
 - 最近列表/会话里的远程根：显示与本地同款的目录行（路径为主体，行尾
-  `[ssh://user@host:port]` 徽标，默认端口省略）；点击/恢复时重新建连；
-  失败显示错误弹窗并留在选择态。
-
-  2026-12-17 修订：重连失败不再弹错误弹窗（死端）——回选择态并自动打开
-  连接模态（目标预填、错误行内显示），输入密码连接成功后直接进入目标根，
-  不绕浏览；模态里改过目标则回落浏览流程。
-- 远程下不启动文件监听与 git 扫描（本地 `os.*` 语义不适用）。
+  `[ssh://user@host:port]` 徽标，默认端口省略）；点击/恢复时重新建连。
+- 重连失败：回选择态并自动打开连接模态（目标预填、错误行内显示），输入密码
+  连接成功后直接进入目标根，不绕浏览；模态里改过目标则回落浏览流程
+  （2026-12-17 修订，替代初版错误弹窗死端）。
+- 远程下不启动文件监听（本地 watch 语义不适用），刷新走 15s 轮询；
+  git 扫描照常——远程发现/采集经 ssh:// 路由（切片 4）。
 
 ## 场景
 
@@ -157,7 +156,7 @@ Then 打开的 diff/文件重读、已加载目录重读、仓库改动重采集
 Given 曾选定远程根
 Then 最近列表与 session.json 记录 ssh:// 编码根
 When 重启后点击该最近行
-Then 重新建连并进入工作区；建连失败时错误弹窗且留在选择态
+Then 重新建连并进入工作区；建连失败时自动打开连接模态（目标预填）重试，留在选择态
 ```
 
 #### Scenario: 本地行为零变化
@@ -183,10 +182,9 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 连接目标解析 | `TestParseSshTarget` |
 | 连接失败留模态 | `TestConnectRemoteFailureStaysOpen` |
 | 选定远程根进工作区 | `TestRemoteRootEnterWorkMode` |
-| 远程 git 空态 | `TestRemoteWorkModeGitEmpty`（fake 传输无注册连接时仓库为空） |
+| 远程 git 退化（无注册连接按无仓库呈现） | `TestRemoteWorkModeGitEmpty` |
 | 远程 git 状态/历史 | `TestRemoteRunStatus` / WSL E2E `TestE2ERemoteGit*` |
 | 远程写操作 | `TestRemoteRunWrite` / `TestRemoteRestoreWrite` |
 | 轮询刷新 | `TestRemotePollRefresh` |
 | 最近列表与会话恢复远程根 | `TestRemoteRootRecentAndReconnect` |
-| 最近/会话编码与重连 | `TestRemoteRootRecentAndReconnect` |
 | 本地零变化 | 既有全部本地用例（回归网）+ spec 解析透传 `TestParseRootSpec` |
