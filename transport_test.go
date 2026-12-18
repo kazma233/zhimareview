@@ -33,7 +33,11 @@ func TestParseRootSpec(t *testing.T) {
 		{"ssh://h/x", "", "", 0, "ssh://h/x", false}, // 缺用户名不当作远程
 	}
 	for _, c := range cases {
-		remote, path := parseRootSpec(c.spec)
+		remote, path, err := parseRootSpec(c.spec)
+		if err != nil {
+			t.Errorf("parseRootSpec(%q) err = %v, want nil", c.spec, err)
+			continue
+		}
 		if (remote != nil) != c.isRemote {
 			t.Errorf("parseRootSpec(%q) remote = %v, want %v", c.spec, remote != nil, c.isRemote)
 			continue
@@ -51,9 +55,22 @@ func TestParseRootSpec(t *testing.T) {
 		}
 	}
 	// 默认端口在编码里省略：显式 :22 与省略编码到同一规格
-	r, _ := parseRootSpec("ssh://u@h:22/x")
+	r, _, _ := parseRootSpec("ssh://u@h:22/x")
 	if got := encodeRootSpec(r, "/x"); got != "ssh://u@h/x" {
 		t.Errorf("encode = %q, want ssh://u@h/x", got)
+	}
+	// IPv6 带端口：解析与编码往返一致
+	remote, path, err := parseRootSpec("ssh://u@[::1]:2222/srv")
+	if err != nil || remote == nil || remote.Host != "::1" || path != "/srv" {
+		t.Fatalf("ipv6 = %+v %q %v, want host ::1", remote, path, err)
+	}
+	if back := encodeRootSpec(remote, path); back != "ssh://u@[::1]:2222/srv" {
+		t.Errorf("ipv6 round-trip = %q", back)
+	}
+	// Windows 盘符远程路径：明确报错（远程仅 POSIX），不当本地路径透传
+	_, _, err = parseRootSpec("ssh://u@h/C:/Users/x")
+	if !errors.Is(err, fsx.ErrUnsupportedRemotePath) {
+		t.Errorf("drive remote err = %v, want ErrUnsupportedRemotePath", err)
 	}
 }
 
@@ -70,6 +87,9 @@ func TestParseSshTarget(t *testing.T) {
 		{"root@10.0.0.5:2222", "root", "10.0.0.5", 2222, false},
 		{"ssh root@10.0.0.5:2222", "root", "10.0.0.5", 2222, false},
 		{"ssh://root@10.0.0.5:2222/some/path", "root", "10.0.0.5", 2222, false},
+		{"root@[::1]:2222", "root", "::1", 2222, false},   // IPv6 带端口
+		{"root@[::1]", "root", "::1", 0, false},           // IPv6 默认端口
+		{"ssh://u@[::1]:2222/srv/x", "u", "::1", 2222, false},
 		{"ssh://u@h", "u", "h", 0, false},
 		{"ssh@example.com", "ssh", "example.com", 0, false}, // 无空格不算 ssh 命令前缀
 		{"  root@example.com  ", "root", "example.com", 0, false},
@@ -92,6 +112,35 @@ func TestParseSshTarget(t *testing.T) {
 		if r.User != c.user || r.Host != c.host || r.Port != c.port {
 			t.Errorf("parseSshTarget(%q) = %+v, want user=%q host=%q port=%d", c.in, r, c.user, c.host, c.port)
 		}
+	}
+}
+
+// 盘符远程路径（Windows 远程仅 POSIX）：最近列表/会话恢复/选择器确认
+// 都明确报错，不静默当本地路径建不存在的根。
+func TestUnsupportedRemoteDrivePath(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.chooseDir("ssh://u@h/C:/Users/x")
+	if !ws.errOpen {
+		t.Error("chooseDir should surface a visible error for drive remote root")
+	}
+	if ws.mode != "pick" {
+		t.Errorf("mode = %q, want stay pick", ws.mode)
+	}
+
+	// 选择器确认路径：同样报错，不进工作态（先打开让位置落到 fake 主目录）
+	ws2 := newWorkspace(nil)
+	f := &fakeFS{home: "C:/Users", dirs: map[string][]fsx.Entry{"C:/Users": {fdir("x")}}}
+	ws2.dirPickSwapTransport(f, &fsx.Remote{User: "u", Host: "h"})
+	ws2.openDirPicker()
+	if ws2.dirPick.cur != "C:/Users" {
+		t.Fatalf("cur = %q, want fake remote home", ws2.dirPick.cur)
+	}
+	ws2.dirPickConfirm() // C:/Users → 盘符规格 → 拒绝
+	if !ws2.errOpen {
+		t.Error("confirm should surface a visible error for drive remote root")
+	}
+	if ws2.mode != "pick" {
+		t.Errorf("mode = %q, want stay pick", ws2.mode)
 	}
 }
 

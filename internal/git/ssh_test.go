@@ -13,11 +13,12 @@ import (
 	"zhimareview/internal/sshtest"
 )
 
-// remoteGitEnv 起进程内 SSH 服务器（密码认证），建一条连接注册进
-// 注册表；spec 把纯路径包成 ssh:// 规格。连接随测试结束注销并关闭。
-func remoteGitEnv(t *testing.T) (spec func(p string) string) {
+// remoteGitEnv 起进程内 SSH 服务器（密码认证，沙箱映射：客户端 POSIX
+// 路径落到本机沙箱），建一条连接注册进注册表；spec 把 POSIX 远程路径
+// 包成 ssh:// 规格，沙箱根供测试放夹具文件。连接随测试结束注销并关闭。
+func remoteGitEnv(t *testing.T) (spec func(p string) string, sandbox string) {
 	t.Helper()
-	addr, _ := sshtest.StartServer(t, "pw", nil)
+	addr, _, sandbox := sshtest.StartSandboxServer(t, "pw", nil)
 	host, port := sshtest.SplitHostPort(t, addr)
 	conn, err := fsx.Dial(&fsx.Remote{User: "u", Host: host, Port: port}, "pw", true, "")
 	if err != nil {
@@ -29,13 +30,11 @@ func remoteGitEnv(t *testing.T) (spec func(p string) string) {
 		conn.Close()
 	})
 	return func(p string) string {
-		// 首斜杠必须补：Windows 盘符路径（C:/...）不补会和端口粘连
-		// （…:PORTC:/Users），ParseRoot 解析即错
 		if !strings.HasPrefix(p, "/") {
 			p = "/" + p
 		}
 		return fmt.Sprintf("ssh://u@%s:%d%s", host, port, p)
-	}
+	}, sandbox
 }
 
 // gitInitAt 在 dir 建一个带提交的仓库（git 层测试的本地夹具）。
@@ -66,14 +65,14 @@ func gitInitAt(t *testing.T, dir string) {
 // Run 路由：ssh:// 规格目录在远程执行，porcelain 输出与本地一致；
 // 未注册连接给出可读错误。
 func TestRemoteRunStatus(t *testing.T) {
-	spec := remoteGitEnv(t)
-	repo := filepath.ToSlash(t.TempDir())
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
 	gitInitAt(t, repo)
 	if err := os.WriteFile(filepath.Join(repo, "mod.txt"), []byte("mod\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	st, err := ReadStatus(spec(repo))
+	st, err := ReadStatus(spec("/repo"))
 	if err != nil {
 		t.Fatalf("ReadStatus: %v", err)
 	}
@@ -109,8 +108,8 @@ func TestRegistryLookupAfterDial(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close() })
 	fsx.RegisterRemote(conn)
-	r, _, ok := fsx.ParseRoot(fmt.Sprintf("ssh://u@%s:%d/x", host, port))
-	if !ok {
+	r, _, perr := fsx.ParseRoot(fmt.Sprintf("ssh://u@%s:%d/x", host, port))
+	if perr != nil || r == nil {
 		t.Fatal("spec should parse")
 	}
 	t.Logf("r=%+v conn=%p", r, conn)
@@ -155,32 +154,52 @@ func TestFindReposPure(t *testing.T) {
 	}
 }
 
-// 工作区文件读写走远程 SFTP：读存在/缺失、写回、删除、重复删除。
+// 仓库规格拼接：根仓库（rel 空）直接用根规格，不产生尾斜杠——本地
+// Repo.Path 无尾斜杠，两端同一语义（下游 abs 拼接不出现 //file）。
+func TestRemoteRepoPath(t *testing.T) {
+	if got := remoteRepoPath("ssh://u@h/srv/proj", ""); got != "ssh://u@h/srv/proj" {
+		t.Errorf("remoteRepoPath(root) = %q, want spec without trailing slash", got)
+	}
+	if got := remoteRepoPath("ssh://u@h/srv/proj", "sub"); got != "ssh://u@h/srv/proj/sub" {
+		t.Errorf("remoteRepoPath(sub) = %q, want spec/sub", got)
+	}
+}
+
+// 工作区文件读写走远程 SFTP：读存在/缺失、写回、删除、重复删除；
+// 二进制内容（NUL 字节）经 string 原样往返（diff 二进制新侧的读法）。
 func TestRemoteWorktreeFileOps(t *testing.T) {
-	spec := remoteGitEnv(t)
-	repo := filepath.ToSlash(t.TempDir())
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
 	gitInitAt(t, repo)
 
-	if data, ok, err := ReadWorktreeFile(spec(repo), "base.txt"); err != nil || !ok || data != "base\n" {
+	if data, ok, err := ReadWorktreeFile(spec("/repo"), "base.txt"); err != nil || !ok || data != "base\n" {
 		t.Errorf("ReadWorktreeFile = %q,%v,%v; want base", data, ok, err)
 	}
-	if _, ok, err := ReadWorktreeFile(spec(repo), "missing.txt"); ok || err != nil {
+	if _, ok, err := ReadWorktreeFile(spec("/repo"), "missing.txt"); ok || err != nil {
 		t.Errorf("missing: ok=%v err=%v, want false,nil", ok, err)
 	}
+	// 二进制内容（NUL）原样往返：loadSides 的二进制新侧走这条通道
+	bin := "\x00\x01\x89PNG\r\n\x1a\n"
+	if err := WriteWorktreeFile(spec("/repo"), "bin.dat", bin); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok, err := ReadWorktreeFile(spec("/repo"), "bin.dat"); err != nil || !ok || data != bin {
+		t.Errorf("binary round-trip = %d bytes,ok=%v,err=%v; want %d bytes", len(data), ok, err, len(bin))
+	}
 
-	if err := WriteWorktreeFile(spec(repo), "new.txt", "written\n"); err != nil {
+	if err := WriteWorktreeFile(spec("/repo"), "new.txt", "written\n"); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(repo, "new.txt")); err != nil || string(data) != "written\n" {
 		t.Errorf("local read = %q, %v", data, err)
 	}
-	if err := RemoveWorktreeFile(spec(repo), "new.txt"); err != nil {
+	if err := RemoveWorktreeFile(spec("/repo"), "new.txt"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "new.txt")); !os.IsNotExist(err) {
 		t.Error("file should be removed")
 	}
-	if err := RemoveWorktreeFile(spec(repo), "already-gone.txt"); err != nil {
+	if err := RemoveWorktreeFile(spec("/repo"), "already-gone.txt"); err != nil {
 		t.Errorf("remove missing = %v, want nil", err)
 	}
 }
@@ -188,14 +207,14 @@ func TestRemoteWorktreeFileOps(t *testing.T) {
 // 远程写回与还原：修改工作区文件 → RestoreFiles（git checkout --）→
 // 内容回到 HEAD 版本；整文件还原（WriteWorktreeFile）与删除走 SFTP。
 func TestRemoteRestoreWrite(t *testing.T) {
-	spec := remoteGitEnv(t)
-	repo := filepath.ToSlash(t.TempDir())
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
 	gitInitAt(t, repo)
 	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := RestoreFiles(spec(repo), []string{"base.txt"}); err != nil {
+	if err := RestoreFiles(spec("/repo"), []string{"base.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "base.txt"))
@@ -204,10 +223,10 @@ func TestRemoteRestoreWrite(t *testing.T) {
 	}
 
 	// 整文件还原通道：写 + 删（未跟踪文件的还原语义）
-	if err := WriteWorktreeFile(spec(repo), "untracked.txt", "x\n"); err != nil {
+	if err := WriteWorktreeFile(spec("/repo"), "untracked.txt", "x\n"); err != nil {
 		t.Fatal(err)
 	}
-	if err := RemoveWorktreeFile(spec(repo), "untracked.txt"); err != nil {
+	if err := RemoveWorktreeFile(spec("/repo"), "untracked.txt"); err != nil {
 		t.Fatal(err)
 	}
 	if _, serr := os.Stat(filepath.Join(repo, "untracked.txt")); !os.IsNotExist(serr) {
@@ -218,17 +237,17 @@ func TestRemoteRestoreWrite(t *testing.T) {
 // 远程写命令经写互斥与退避（runWriteGit）：staging 后 porcelain 进入
 // staged 区。
 func TestRemoteRunWrite(t *testing.T) {
-	spec := remoteGitEnv(t)
-	repo := filepath.ToSlash(t.TempDir())
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
 	gitInitAt(t, repo)
 	if err := os.WriteFile(filepath.Join(repo, "mod.txt"), []byte("mod\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := runWriteGit(spec(repo), "add", "-A"); err != nil {
+	if _, err := runWriteGit(spec("/repo"), "add", "-A"); err != nil {
 		t.Fatal(err)
 	}
-	st, err := ReadStatus(spec(repo))
+	st, err := ReadStatus(spec("/repo"))
 	if err != nil {
 		t.Fatal(err)
 	}

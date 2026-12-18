@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -105,8 +104,15 @@ func loadSides(v git.Change) *diffSides {
 			s.binary = false
 		}
 		if s.binary {
-			data, _ := os.ReadFile(changeAbs(v)) // 删除时不存在，新侧留空
-			fillBinary(data)
+			// 新侧是工作区内容：走 ReadWorktreeFile（远程经注册连接），
+			// os.ReadFile 对 ssh:// 规格必然失败且错误被吞——远程二进制/
+			// 图片对比的新侧会永远空白；已删除时 found=false，新侧留空
+			content, found, rerr := git.ReadWorktreeFile(v.RepoPath, v.Path)
+			if rerr == nil && found {
+				fillBinary([]byte(content))
+			} else {
+				fillBinary(nil)
+			}
 			return s
 		}
 		s.oldValue, _, _ = git.ShowObject(v.RepoPath, ":0", oldPath)

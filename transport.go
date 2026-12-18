@@ -2,8 +2,6 @@ package main
 
 import (
 	"errors"
-	"net"
-	"strconv"
 	"strings"
 
 	"zhimareview/internal/fsx"
@@ -17,11 +15,13 @@ import (
 // 全部跳过，改动树/项目卡/历史按无仓库空态呈现。
 
 // parseRootSpec 拆根规格；非 ssh:// 的 spec 视为本地路径原样透传。
-func parseRootSpec(spec string) (*fsx.Remote, string) {
-	if r, path, ok := fsx.ParseRoot(spec); ok {
-		return r, path
+// 解析错误（Windows 盘符远程路径）原样上抛，调用方明确报错。
+func parseRootSpec(spec string) (*fsx.Remote, string, error) {
+	r, path, err := fsx.ParseRoot(spec)
+	if err != nil {
+		return nil, spec, err
 	}
-	return nil, spec
+	return r, path, nil
 }
 
 // encodeRootSpec 反向编码；nil remote 即本地路径。
@@ -35,11 +35,7 @@ func encodeRootSpec(remote *fsx.Remote, path string) string {
 // remoteBadge 远程根在最近列表里的徽标文本：ssh://user@host[:port]
 // （默认端口省略，与会话编码一致）。路径作为行主体，徽标只标连接目标。
 func remoteBadge(remote *fsx.Remote) string {
-	b := "ssh://" + remote.User + "@" + remote.Host
-	if remote.Port != 0 && remote.Port != 22 {
-		b += ":" + strconv.Itoa(remote.Port)
-	}
-	return b
+	return "ssh://" + remote.Target()
 }
 
 // parseSshTarget 解析连接模态的目标输入：ssh://u@h[:p]、ssh u@h[:p] 与
@@ -49,26 +45,15 @@ func parseSshTarget(s string) (*fsx.Remote, error) {
 	if s == "" {
 		return nil, errors.New("需要连接目标，如 user@host")
 	}
-	if r, _, ok := fsx.ParseRoot(s); ok {
+	if r, _, perr := fsx.ParseRoot(s); perr == nil && r != nil {
 		return r, nil
 	}
-	s = strings.TrimPrefix(s, "ssh://")
 	if rest, ok := strings.CutPrefix(s, "ssh"); ok && strings.HasPrefix(rest, " ") {
 		s = strings.TrimSpace(rest)
 	}
-	user, hostPort, hasUser := strings.Cut(s, "@")
-	if !hasUser || user == "" {
-		return nil, errors.New("格式：user@host（可带 :端口）")
-	}
-	host, port := hostPort, 0
-	if h, p, err := net.SplitHostPort(hostPort); err == nil {
-		host = h
-		if v, aerr := strconv.Atoi(p); aerr == nil {
-			port = v
-		}
-	}
-	if host == "" {
-		return nil, errors.New("格式：user@host（可带 :端口）")
+	user, host, port, err := fsx.SplitUserHostPort(s)
+	if err != nil {
+		return nil, err
 	}
 	return &fsx.Remote{User: user, Host: host, Port: port}, nil
 }
@@ -88,7 +73,13 @@ type dialResult struct {
 // chooseDir 进入工作区：spec 是本地路径或 ssh:// 远程根。远程异步建连，
 // 失败错误弹窗并回选择态；本地行为不变（监听 + 扫描）。
 func (ws *workspace) chooseDir(spec string) {
-	remote, path := parseRootSpec(spec)
+	remote, path, err := parseRootSpec(spec)
+	if err != nil {
+		// 不可解析的远程根（Windows 盘符路径等）：明确报错，不静默当
+		// 本地路径建一个不存在的根
+		ws.setErr("无法打开该目录", err.Error())
+		return
+	}
 	if remote == nil {
 		ws.enterLocalRoot(path)
 		return
@@ -99,7 +90,11 @@ func (ws *workspace) chooseDir(spec string) {
 // chooseDirConnected 是选择器确认路径：连接已存在（浏览用的同一个），
 // 直接落地，不再建连。
 func (ws *workspace) chooseDirConnected(spec string, fs fsx.FS) {
-	remote, path := parseRootSpec(spec)
+	remote, path, err := parseRootSpec(spec)
+	if err != nil {
+		ws.setErr("无法打开该目录", err.Error())
+		return
+	}
 	if remote == nil {
 		ws.enterLocalRoot(path)
 		return
@@ -212,7 +207,7 @@ func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.F
 // 工作区），本地原样。主线程读取 ws.remote 后同步使用。
 func (ws *workspace) fsPath(p string) string {
 	if ws.remote != nil {
-		if _, pure, ok := fsx.ParseRoot(p); ok {
+		if r, pure, perr := fsx.ParseRoot(p); perr == nil && r != nil {
 			return pure
 		}
 	}
@@ -230,10 +225,8 @@ func (ws *workspace) pureRoot() string {
 // 首连一致：未知主机给指纹确认、记录不符给新旧指纹并列，不降级成错误文本。
 func (ws *workspace) retryRemoteConnect(remote *fsx.Remote, path string, dialErr error) {
 	p := &ws.connect
-	p.open, p.target = true, remote.User+"@"+remote.Host
-	if remote.Port != 0 && remote.Port != 22 {
-		p.target += ":" + strconv.Itoa(remote.Port)
-	}
+	p.open = true
+	p.target = remote.Target()
 	p.pass, p.trust, p.khPath = "", false, fsx.DefaultKnownHostsPath()
 	p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
 	p.fpr, p.err = "", dialErr.Error()

@@ -40,15 +40,14 @@ func SkipDir(name string) bool {
 // 根仓库本身继续扫描子目录。单个目录读取失败按空目录处理。
 func FindRepos(root string) []Repo {
 	root = filepath.ToSlash(root)
-	if r, pure, ok := fsx.ParseRoot(root); ok {
+	if r, pure, perr := fsx.ParseRoot(root); perr == nil && r != nil {
 		return findReposRemote(r, pure)
 	}
-	type item struct{ path, rel string }
 	var repos []Repo
-	frontier := []item{{path: root, rel: ""}}
+	frontier := []repoCandidate{{path: root, rel: ""}}
 	for len(frontier) > 0 {
 		// 每层并发读目录（上限 16），分层扫描
-		entriesPer := mapLimit(frontier, 16, func(it item) []os.DirEntry {
+		entriesPer := mapLimit(frontier, 16, func(it repoCandidate) []os.DirEntry {
 			entries, err := os.ReadDir(it.path)
 			if err != nil {
 				return nil
@@ -73,7 +72,7 @@ func FindRepos(root string) []Repo {
 		}) {
 			isRepo[candidates[k]] = ok
 		}
-		next := make([]item, 0, len(frontier))
+		next := make([]repoCandidate, 0, len(frontier))
 		for i, it := range frontier {
 			entries := entriesPer[i]
 			if isRepo[i] {
@@ -96,7 +95,7 @@ func FindRepos(root string) []Repo {
 				if it.rel != "" {
 					childRel = it.rel + "/" + e.Name()
 				}
-				next = append(next, item{path: it.path + "/" + e.Name(), rel: childRel})
+				next = append(next, repoCandidate{path: it.path + "/" + e.Name(), rel: childRel})
 			}
 		}
 		frontier = next
@@ -117,7 +116,7 @@ func isWorkTreeRoot(dir string) bool {
 }
 
 // repoName 取目录名；根仓库（rel 为空）取路径末段，取不到（如盘根）退回完整路径
-func repoName(it struct{ path, rel string }) string {
+func repoName(it repoCandidate) string {
 	if it.rel != "" {
 		parts := strings.Split(it.rel, "/")
 		return parts[len(parts)-1]

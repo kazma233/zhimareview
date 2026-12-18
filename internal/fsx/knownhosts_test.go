@@ -145,6 +145,49 @@ func lineHasKey(line string, key ssh.PublicKey) bool {
 	return false
 }
 
+// 逗号分隔的主机别名行：目标主机是别名之一时整行也要被摘除，否则
+// 轮换确认后旧记录残留、新旧并存。
+func TestUpdateKnownHostsCommaAlias(t *testing.T) {
+	newKey := ed25519Pub(t)
+	oldKey := ed25519Pub(t)
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	content := "old.example.com,other.example.com " + oldKey.Type() + " " + b64(oldKey.Marshal()) + "\n" +
+		"other.example.com " + oldKey.Type() + " " + b64(oldKey.Marshal()) + "\n"
+	if err := os.WriteFile(kh, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	remote := &Remote{User: "u", Host: "old.example.com"}
+	if err := UpdateKnownHosts(kh, remote, newKey); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(kh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasStaleAlias, hasNew bool
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		for _, name := range strings.Split(fields[0], ",") {
+			if name == "old.example.com" && lineHasKey(line, oldKey) {
+				hasStaleAlias = true
+			}
+		}
+		if lineHasKey(line, newKey) {
+			hasNew = true
+		}
+	}
+	if hasStaleAlias {
+		t.Errorf("stale alias line should be removed:\n%s", data)
+	}
+	if !hasNew {
+		t.Errorf("new record missing:\n%s", data)
+	}
+}
+
 // hashedHostLine 构造一行 OpenSSH 哈希记录（|1|salt|hash，盐随机）。
 func hashedHostLine(name string, key ssh.PublicKey) string {
 	salt := make([]byte, 20)

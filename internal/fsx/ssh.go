@@ -37,50 +37,83 @@ func (r Remote) addr() string {
 	return net.JoinHostPort(r.Host, strconv.Itoa(port))
 }
 
-// EncodeRoot 编码远程根规格：ssh://user@host[:port]/path（默认端口省略）。
-func (r Remote) EncodeRoot(path string) string {
-	b := "ssh://" + r.User + "@" + r.Host
+// Target 是连接目标的字符串形态：user@host[:port]（默认端口省略），
+// IPv6 主机加方括号。连接模态的目标框、最近列表徽标、重连预填共用
+// 这一份格式，保证手输可回解析。
+func (r Remote) Target() string {
+	host := r.Host
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	b := r.User + "@" + host
 	if r.Port != 0 && r.Port != 22 {
 		b += ":" + strconv.Itoa(r.Port)
 	}
+	return b
+}
+
+// EncodeRoot 编码远程根规格：ssh://user@host[:port]/path（默认端口省略，
+// IPv6 主机带方括号）。
+func (r Remote) EncodeRoot(path string) string {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	return b + path
+	return "ssh://" + r.Target() + path
 }
 
-// ParseRoot 解析 ssh:// 根规格为连接目标 + 纯远程路径（路径补全首 `/`）；
-// 非 ssh:// 前缀的 spec 原样返回 false——本地根是纯路径，原样透传。
-func ParseRoot(spec string) (*Remote, string, bool) {
+// ErrUnsupportedRemotePath 是远程根规格里 Windows 盘符路径的拒绝错误：
+// 远程仅支持 POSIX 路径（决策 2026-12-18），盘符路径在解析处明确报错，
+// 不静默归一化出 /C:/… 这类不存在的路径。
+var ErrUnsupportedRemotePath = errors.New("远程仅支持 POSIX 路径，Windows 盘符路径（如 C:/…）不支持")
+
+// ParseRoot 解析 ssh:// 根规格为连接目标 + 纯远程路径（路径补全首 `/`）。
+// 非 ssh:// 前缀的 spec 原样返回（remote=nil, err=nil）——本地根是纯路径，
+// 原样透传；缺用户名同此（不当作远程）。ssh:// 但路径是 Windows 盘符
+// 形态时返回 ErrUnsupportedRemotePath。
+func ParseRoot(spec string) (*Remote, string, error) {
 	rest, ok := strings.CutPrefix(spec, "ssh://")
 	if !ok {
-		return nil, spec, false
+		return nil, spec, nil
 	}
 	userHost, path, _ := strings.Cut(rest, "/")
-	user, hostPort, hasUser := strings.Cut(userHost, "@")
-	if !hasUser || user == "" {
-		return nil, spec, false
+	user, host, port, uerr := SplitUserHostPort(userHost)
+	if uerr != nil {
+		return nil, spec, nil
 	}
-	host, port := hostPort, 0
-	if h, p, err := net.SplitHostPort(hostPort); err == nil {
+	if !strings.HasPrefix(path, "/") {
+		if windowsDrivePath(path) {
+			return nil, spec, ErrUnsupportedRemotePath
+		}
+		path = "/" + path
+	}
+	return &Remote{User: user, Host: host, Port: port}, path, nil
+}
+
+// windowsDrivePath 识别 Windows 盘符路径（C:/…）：远程仅支持 POSIX，
+// 这类路径不被接受（ErrUnsupportedRemotePath），识别只为给出准确报错。
+func windowsDrivePath(p string) bool {
+	return len(p) >= 3 && p[1] == ':' && (p[2] == '/' || p[2] == '\\') && p[0] >= 'A' && p[0] <= 'z' && !(p[0] > 'Z' && p[0] < 'a')
+}
+
+// SplitUserHostPort 拆 user@host[:port]（host 可为 [IPv6] 方括号形态），
+// ssh:// 规格与裸连接目标共用这一份拆解口径。
+func SplitUserHostPort(s string) (user, host string, port int, err error) {
+	user, hostPort, hasUser := strings.Cut(s, "@")
+	if !hasUser || user == "" {
+		return "", "", 0, errors.New("格式：user@host（可带 :端口）")
+	}
+	host, port = hostPort, 0
+	if h, p, perr := net.SplitHostPort(hostPort); perr == nil {
 		host = h
 		if v, aerr := strconv.Atoi(p); aerr == nil {
 			port = v
 		}
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	if host == "" {
-		return nil, spec, false
+		return "", "", 0, errors.New("格式：user@host（可带 :端口）")
 	}
-	if !strings.HasPrefix(path, "/") && !drivePath(path) {
-		path = "/" + path
-	}
-	return &Remote{User: user, Host: host, Port: port}, path, true
-}
-
-// drivePath 识别 Windows 盘符路径（C:/…）：SSH 到 Windows 主机时这是
-// 合法远程绝对路径，不能按 POSIX 语义补首斜杠。
-func drivePath(p string) bool {
-	return len(p) >= 3 && p[1] == ':' && (p[2] == '/' || p[2] == '\\') && p[0] >= 'A' && p[0] <= 'z' && !(p[0] > 'Z' && p[0] < 'a')
+	return user, host, port, nil
 }
 
 // UnknownHostError 是服务器公钥不在 known_hosts 里的失败：Fingerprint
@@ -383,10 +416,15 @@ func (s *SSH) Output(dir string, env []string, name string, args ...string) (std
 }
 
 // wrapRemoteErr 把非零退出包成本地 Run 同款错误（含 stderr 前 3 段）。
+// runRemote 经 -c 对注入的两个配置不进错误头——本地 Run 的同类注入在
+// args 之外（cmd 参数层），错误头只含真实 git 参数，两端同一口径。
 func wrapRemoteErr(name string, args []string, err error, stderr string) error {
+	for len(args) >= 2 && args[0] == "-c" {
+		args = args[2:]
+	}
 	head := append([]string{name}, args...)
-	if len(head) > 3 {
-		head = head[:3]
+	if len(head) > 4 {
+		head = head[:4]
 	}
 	reason := strings.TrimSpace(stderr)
 	if reason == "" {
@@ -420,7 +458,8 @@ func remoteCommand(dir string, env []string, name string, args []string) string 
 	return dir + strings.Join(parts, " ")
 }
 
-// shQuote 是 POSIX sh 单引号包裹： '\” 终止引号并续接转义引号。
+// shQuote 是 POSIX sh 单引号包裹：内嵌单引号写成 '\''（终止引号、
+// 转义引号、续接）。
 func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

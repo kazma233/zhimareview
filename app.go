@@ -146,8 +146,14 @@ func openAppWindow() {
 			continue
 		}
 		// 恢复入口按根规格分流：本地根走监听+扫描（原行为），远程根异步
-		// 建连（凭据不落盘，密码型远程失败回选择态）
-		remote, path := parseRootSpec(ws.root)
+		// 建连（凭据不落盘，密码型远程失败回选择态）；无法解析的远程根
+		// （Windows 盘符路径）留在选择态并报错
+		remote, path, perr := parseRootSpec(ws.root)
+		if perr != nil {
+			ws.setErr("无法恢复远程根", perr.Error())
+			ws.loadRecent()
+			continue
+		}
 		if remote == nil {
 			ws.root = path
 			ws.startWatch()

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"strconv"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -50,11 +49,8 @@ func (ws *workspace) openConnect() {
 		p.gen++
 		p.busy = false
 		for _, r := range ws.recent {
-			if remote, _, ok := fsx.ParseRoot(r); ok {
-				p.target = remote.User + "@" + remote.Host
-				if remote.Port != 0 {
-					p.target += ":" + strconv.Itoa(remote.Port)
-				}
+			if remote, _, perr := fsx.ParseRoot(r); perr == nil && remote != nil {
+				p.target = remote.Target()
 				break
 			}
 		}
@@ -141,7 +137,7 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 	// 重连重试路径：连接成功直接进入目标根（同一目标才有效，模态里
 	// 改过目标就回落浏览流程）
 	if p.pendingRoot != "" {
-		if pr, ppath := parseRootSpec(p.pendingRoot); sameRemote(pr, rp) {
+		if pr, ppath, perr := parseRootSpec(p.pendingRoot); perr == nil && sameRemote(pr, rp) {
 			ws.applyRemoteRoot(pr, ppath, r.conn)
 			return
 		}

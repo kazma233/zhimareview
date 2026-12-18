@@ -85,8 +85,12 @@ func knownHostsLineIsHost(line string, targets []string) bool {
 		return hashedHostMatches(first, targets)
 	}
 	for _, t := range targets {
-		if first == t {
-			return true
+		// 逗号分隔的主机别名行（h1,h2 keytype key）：任一别名命中即
+		// 属于目标主机——轮换确认时要整行摘除，不能按整字段漏配
+		for _, name := range strings.Split(first, ",") {
+			if name == t {
+				return true
+			}
 		}
 	}
 	return false

@@ -247,6 +247,79 @@ func TestRemoteRegistry(t *testing.T) {
 	}
 }
 
+// ParseRoot：本地路径透传、盘符远程路径明确拒绝、IPv6 带端口往返。
+func TestParseRootSpecs(t *testing.T) {
+	// 本地纯路径透传
+	if r, path, err := ParseRoot("D:/projects"); err != nil || r != nil || path != "D:/projects" {
+		t.Errorf("local spec = %+v %q %v, want nil/D:/projects/nil", r, path, err)
+	}
+	// Windows 盘符远程路径：明确报错（远程仅 POSIX），不归一化出 /C:/…
+	r, path, err := ParseRoot("ssh://u@h/C:/Users/x")
+	if !errors.Is(err, ErrUnsupportedRemotePath) || r != nil || path != "ssh://u@h/C:/Users/x" {
+		t.Errorf("drive remote = %+v %q %v, want ErrUnsupportedRemotePath", r, path, err)
+	}
+	// IPv6 带端口：往返一致
+	spec := "ssh://u@[::1]:2222/srv"
+	r, path, err = ParseRoot(spec)
+	if err != nil || r == nil || r.Host != "::1" || r.Port != 2222 || path != "/srv" {
+		t.Fatalf("ipv6 = %+v %q %v, want host ::1 port 2222", r, path, err)
+	}
+	if back := r.EncodeRoot(path); back != spec {
+		t.Errorf("round-trip = %q, want %q", back, spec)
+	}
+}
+
+// Target 是连接目标的唯一格式：IPv6 加方括号、默认端口省略，
+// 手输（parseSshTarget）与徽标/预填共用。
+func TestRemoteTarget(t *testing.T) {
+	cases := []struct {
+		r    Remote
+		want string
+	}{
+		{Remote{User: "u", Host: "h"}, "u@h"},
+		{Remote{User: "u", Host: "h", Port: 2222}, "u@h:2222"},
+		{Remote{User: "u", Host: "h", Port: 22}, "u@h"},
+		{Remote{User: "u", Host: "::1", Port: 2222}, "u@[::1]:2222"},
+		{Remote{User: "u", Host: "::1"}, "u@[::1]"},
+	}
+	for _, c := range cases {
+		if got := c.r.Target(); got != c.want {
+			t.Errorf("Target(%+v) = %q, want %q", c.r, got, c.want)
+		}
+	}
+}
+
+// SplitUserHostPort：裸目标与 [IPv6] 形态，缺用户/缺主机报错。
+func TestSplitUserHostPort(t *testing.T) {
+	user, host, port, err := SplitUserHostPort("root@[::1]:2222")
+	if err != nil || user != "root" || host != "::1" || port != 2222 {
+		t.Errorf("= %q %q %d %v, want root/::1/2222", user, host, port, err)
+	}
+	user, host, port, err = SplitUserHostPort("root@[::1]")
+	if err != nil || host != "::1" || port != 0 {
+		t.Errorf("default port = %q %q %d %v, want ::1/0", user, host, port, err)
+	}
+	if _, _, _, err := SplitUserHostPort("missing.user.example"); err == nil {
+		t.Error("userless target should error")
+	}
+	if _, _, _, err := SplitUserHostPort("u@"); err == nil {
+		t.Error("empty host should error")
+	}
+}
+
+// 远程命令错误头与本地 Run 同口径：-c 传参注入不进错误头，显示真实参数。
+func TestWrapRemoteErrSkipsConfigPairs(t *testing.T) {
+	err := wrapRemoteErr("git",
+		[]string{"-c", "core.quotePath=false", "-c", "core.optionalLocks=false", "status", "--porcelain=v1", "-z", "extra"},
+		errors.New("exit"), "boom")
+	if !strings.Contains(err.Error(), "git status --porcelain=v1 -z — boom") {
+		t.Errorf("err = %v, want real args head", err)
+	}
+	if strings.Contains(err.Error(), "-c") {
+		t.Errorf("err = %v, config pairs must not leak into the head", err)
+	}
+}
+
 // known_hosts 文件缺失按全部未知处理，不是静默放行。
 func TestSSHMissingKnownHostsUnknown(t *testing.T) {
 	setSSHDir(t, t.TempDir())

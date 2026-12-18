@@ -30,6 +30,32 @@ import (
 // 真实临时目录的绝对路径。返回地址与服务器公钥。
 func StartServer(t *testing.T, password string, acceptKey ssh.PublicKey) (addr string, hostKey ssh.PublicKey) {
 	t.Helper()
+	addr, hostKey = startServer(t, password, acceptKey, nil)
+	return addr, hostKey
+}
+
+// StartSandboxServer 起一个沙箱映射的进程内 SSH 服务器：客户端路径是
+// POSIX 形态（/ 即沙箱根），落到本机沙箱目录。远程契约仅 POSIX（决策
+// 2026-12-18），夹具按同一口径提供远程路径——直通版（StartServer）会
+// 把 Windows 本机路径当远程路径，与该契约冲突。返回地址、服务器公钥
+// 与沙箱根（本机路径，测试把夹具文件建在这里）。
+func StartSandboxServer(t *testing.T, password string, acceptKey ssh.PublicKey) (addr string, hostKey ssh.PublicKey, sandbox string) {
+	t.Helper()
+	sandbox = t.TempDir()
+	mapped := func(p string) string {
+		local, err := sandboxPath(sandbox, p)
+		if err != nil {
+			return p // 越界路径原样透传：exec/读侧按失败路径呈现
+		}
+		return local
+	}
+	addr, hostKey = startServer(t, password, acceptKey, mapped)
+	return addr, hostKey, sandbox
+}
+
+// startServer 是两个入口共用的服务器组装；pathMap nil = 直通本机路径。
+func startServer(t *testing.T, password string, acceptKey ssh.PublicKey, pathMap func(string) string) (addr string, hostKey ssh.PublicKey) {
+	t.Helper()
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -65,16 +91,30 @@ func StartServer(t *testing.T, password string, acceptKey ssh.PublicKey) (addr s
 			if err != nil {
 				return
 			}
-			go serveConn(c, cfg)
+			go serveConn(c, cfg, pathMap)
 		}
 	}()
 	return ln.Addr().String(), hostSigner.PublicKey()
 }
 
+// sandboxPath 把远程 POSIX 路径映射进沙箱根：/ 即沙箱根，越界（.. 出根）
+// 拒绝。远程路径是 POSIX 契约，本机映射只发生在夹具内。
+func sandboxPath(root, p string) (string, error) {
+	rel := strings.TrimPrefix(filepath.ToSlash(p), "/")
+	if rel == "" || rel == "." {
+		return root, nil
+	}
+	joined := filepath.Join(root, filepath.FromSlash(rel))
+	if joined != root && !strings.HasPrefix(joined, root+string(os.PathSeparator)) {
+		return "", fmt.Errorf("path escapes sandbox: %s", p)
+	}
+	return joined, nil
+}
+
 // serveConn 完成握手，把 session 里的 sftp 子系统交给 SFTP 服务端、
 // exec 请求交给最小 sh 执行，其余拒绝。服务器随测试进程存活，
 // listener 关闭即终止。
-func serveConn(c net.Conn, cfg *ssh.ServerConfig) {
+func serveConn(c net.Conn, cfg *ssh.ServerConfig, pathMap func(string) string) {
 	sconn, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		c.Close()
@@ -94,13 +134,13 @@ func serveConn(c net.Conn, cfg *ssh.ServerConfig) {
 				case "subsystem":
 					if string(r.Payload[4:]) == "sftp" {
 						r.Reply(true, nil)
-						go serveSFTP(acc)
+						go serveSFTP(acc, pathMap)
 						continue
 					}
 					r.Reply(false, nil)
 				case "exec":
 					r.Reply(true, nil)
-					go serveExec(acc, string(r.Payload[4:]))
+					go serveExec(acc, string(r.Payload[4:]), pathMap)
 				default:
 					r.Reply(false, nil)
 				}
@@ -109,19 +149,111 @@ func serveConn(c net.Conn, cfg *ssh.ServerConfig) {
 	}
 }
 
-func serveSFTP(acc io.ReadWriteCloser) {
-	server, err := sftp.NewServer(acc)
-	if err != nil {
+func serveSFTP(acc io.ReadWriteCloser, pathMap func(string) string) {
+	if pathMap == nil {
+		server, err := sftp.NewServer(acc)
+		if err != nil {
+			return
+		}
+		_ = server.Serve()
 		return
 	}
+	handlers := sftp.Handlers{
+		FileGet:  sandboxFS{mapPath: pathMap},
+		FilePut:  sandboxFS{mapPath: pathMap},
+		FileCmd:  sandboxFS{mapPath: pathMap},
+		FileList: sandboxFS{mapPath: pathMap},
+	}
+	server := sftp.NewRequestServer(acc, handlers)
 	_ = server.Serve()
+}
+
+// sandboxFS 是沙箱映射的 SFTP 请求处理器：客户端 POSIX 路径先映射成
+// 本机沙箱路径再走 os.*，远程侧看不到本机路径形态。
+type sandboxFS struct {
+	mapPath func(string) string
+}
+
+func (s sandboxFS) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	return os.Open(s.mapPath(r.Filepath))
+}
+
+func (s sandboxFS) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	flags := os.O_WRONLY | os.O_CREATE
+	if r.Pflags().Trunc {
+		flags |= os.O_TRUNC
+	}
+	return os.OpenFile(s.mapPath(r.Filepath), flags, 0o644)
+}
+
+func (s sandboxFS) Filecmd(r *sftp.Request) error {
+	local := s.mapPath(r.Filepath)
+	switch r.Method {
+	case "Remove":
+		// 不存在视为已删（与 fsx.SSH.Remove 同口径，ReadWorktreeFile
+		// 的重复删除分支依赖它）
+		if err := os.Remove(local); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	case "Rename":
+		return os.Rename(local, s.mapPath(r.Target))
+	case "Mkdir":
+		return os.MkdirAll(local, 0o755)
+	case "Rmdir":
+		return os.Remove(local)
+	case "Setstat":
+		return nil // git 层不依赖属性改写
+	default:
+		return fmt.Errorf("unsupported: %s", r.Method)
+	}
+}
+
+func (s sandboxFS) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	local := s.mapPath(r.Filepath)
+	switch r.Method {
+	case "List":
+		f, err := os.Open(local)
+		if err != nil {
+			return nil, err
+		}
+		entries, _ := f.ReadDir(-1)
+		f.Close()
+		infos := make([]os.FileInfo, 0, len(entries))
+		for _, e := range entries {
+			if fi, err := e.Info(); err == nil {
+				infos = append(infos, fi)
+			}
+		}
+		return &dirLister{entries: infos}, nil
+	case "Stat":
+		fi, err := os.Stat(local)
+		if err != nil {
+			return nil, err
+		}
+		return &dirLister{entries: []os.FileInfo{fi}}, nil
+	default:
+		return nil, fmt.Errorf("unsupported: %s", r.Method)
+	}
+}
+
+// dirLister 按页吐一份已读定的条目表（ListerAt 契约）。
+type dirLister struct {
+	entries []os.FileInfo
+}
+
+func (d *dirLister) ListAt(ls []os.FileInfo, offset int64) (int, error) {
+	if offset >= int64(len(d.entries)) {
+		return 0, io.EOF
+	}
+	return copy(ls, d.entries[offset:]), nil
 }
 
 // serveExec 执行客户端命令串。不依赖 POSIX shell：客户端产物是受限
 // 形状（cd 'dir' && env 'K=V'… 'cmd' 'arg'…，全部单引号令牌），这里按
 // 同一规则解包成 argv 直接跑——单引号转义的往返正确性被真实覆盖，
 // shell 兼容性由真实 sshd 的 E2E 覆盖。
-func serveExec(acc ssh.Channel, command string) {
+func serveExec(acc ssh.Channel, command string, pathMap func(string) string) {
 	defer acc.Close()
 	tokens, err := parseShTokens(command)
 	if err != nil {
@@ -152,6 +284,9 @@ func serveExec(acc ssh.Channel, command string) {
 	}
 	cmd := exec.Command(tokens[i], tokens[i+1:]...)
 	cmd.Dir = dir
+	if pathMap != nil && dir != "" {
+		cmd.Dir = pathMap(dir)
+	}
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -172,7 +307,7 @@ func serveExec(acc ssh.Channel, command string) {
 	sendExit(acc, code)
 }
 
-// parseShTokens 解包单引号令牌流：'a b' 'c'\”d' → [a b, c'd]。
+// parseShTokens 解包单引号令牌流：'a b' 'c'\''d' → [a b, c'd]。
 func parseShTokens(command string) ([]string, error) {
 	var tokens []string
 	var cur strings.Builder

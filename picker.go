@@ -42,7 +42,7 @@ func (ws *workspace) pickBody() {
 								// 有序列表：行首序号右对齐固定宽，两位数（≤50）也对齐
 								ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.Width(24), s.TextAlign(s.End))
 								// 远程项与本地同款目录行：路径是主体，行尾徽标标连接目标
-								if remote, path := parseRootSpec(dir); remote != nil {
+								if remote, path, perr := parseRootSpec(dir); perr == nil && remote != nil {
 									ui.Text(path).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
 									badge(remoteBadge(remote))
 								} else {

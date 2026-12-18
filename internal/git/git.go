@@ -54,7 +54,7 @@ func Run(dir string, args ...string) (string, error) {
 // 用户改写查询时直接终止旧 git 进程，而不是等它扫完再丢弃结果。
 // 远程路径没有可取消的进程句柄（一次 ssh exec 即一次往返），不取消。
 func RunContext(ctx context.Context, dir string, args ...string) (string, error) {
-	if r, pure, ok := fsx.ParseRoot(dir); ok {
+	if r, pure, perr := fsx.ParseRoot(dir); perr == nil && r != nil {
 		return runRemote(r, pure, args)
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
@@ -127,7 +127,7 @@ func IsBinaryDiff(repoPath, path string, staged bool) (bool, error) {
 // ReadWorktreeFile 读工作区文件；不存在（已删除）时 found=false。
 // ssh:// 规格路径走远程 SFTP 读（NoSuchFile 等价「已删除」）。
 func ReadWorktreeFile(repoPath, path string) (string, bool, error) {
-	if r, dir, ok := fsx.ParseRoot(repoPath); ok {
+	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
 		conn := fsx.RemoteConn(r)
 		if conn == nil {
 			return "", false, fmt.Errorf("read worktree file — 远程未连接")
@@ -153,7 +153,7 @@ func ReadWorktreeFile(repoPath, path string) (string, bool, error) {
 
 // WriteWorktreeFile 写工作区文件（逐 hunk 还原的落盘通道）。
 func WriteWorktreeFile(repoPath, path, content string) error {
-	if r, dir, ok := fsx.ParseRoot(repoPath); ok {
+	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
 		conn := fsx.RemoteConn(r)
 		if conn == nil {
 			return fmt.Errorf("write worktree file — 远程未连接")
@@ -165,7 +165,7 @@ func WriteWorktreeFile(repoPath, path, content string) error {
 
 // RemoveWorktreeFile 删工作区文件（还原未跟踪文件即删除）；不存在视为已删。
 func RemoveWorktreeFile(repoPath, path string) error {
-	if r, dir, ok := fsx.ParseRoot(repoPath); ok {
+	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
 		conn := fsx.RemoteConn(r)
 		if conn == nil {
 			return fmt.Errorf("remove worktree file — 远程未连接")

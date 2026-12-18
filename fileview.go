@@ -283,8 +283,8 @@ func (ws *workspace) jumpToFileLine() {
 // relPath 显示用：abs 去掉 root 前缀。远程规格先剥 ssh:// 前缀再算
 // （Windows 的 filepath 对 ssh: 前缀会按盘符误解析）。
 func relPath(root, abs string) string {
-	if _, rp, ok := fsx.ParseRoot(root); ok {
-		if _, ap, aok := fsx.ParseRoot(abs); aok {
+	if r, rp, rerr := fsx.ParseRoot(root); rerr == nil && r != nil {
+		if ar, ap, aerr := fsx.ParseRoot(abs); aerr == nil && ar != nil {
 			root, abs = rp, ap
 		}
 	}

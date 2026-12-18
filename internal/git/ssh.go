@@ -33,6 +33,23 @@ func runRemote(r *fsx.Remote, dir string, args []string) (string, error) {
 	return stdout, nil
 }
 
+// repoCandidate 是仓库发现的一个候选：模型路径（本地绝对路径或远程
+// 规格）与相对根的路径。本地 BFS 与远程 find 两条发现路径共用。
+type repoCandidate struct {
+	path string
+	rel  string
+}
+
+// remoteRepoPath 拼远程仓库规格：rel 为空（根仓库）直接用根规格——
+// 拼斜杠会出现 ssh://u@h// 的尾斜杠，下游 abs 拼接成 //file 双斜杠
+// （本地 Repo.Path 无尾斜杠，两端同一语义）。
+func remoteRepoPath(spec, rel string) string {
+	if rel == "" {
+		return spec
+	}
+	return spec + "/" + rel
+}
+
 // findReposRemote 用一条 find 命令镜像本地 BFS 的可达性口径：点目录与
 // 依赖目录整枝剪掉（find 不下探被剪目录，与本地「点目录不下探」同义），
 // 输出的 .git 条目（目录与 worktree 指针文件都是）反推候选，再经
@@ -54,7 +71,7 @@ func findReposRemote(r *fsx.Remote, root string) []Repo {
 	// 的同一批改动按子仓库再报一遍——与本地同口径
 	valid := make([]bool, len(candidates))
 	for k, ok := range mapLimit(candidates, 8, func(rel string) bool {
-		return isWorkTreeRoot(spec + "/" + rel)
+		return isWorkTreeRoot(remoteRepoPath(spec, rel))
 	}) {
 		valid[k] = ok
 	}
@@ -67,8 +84,8 @@ func findReposRemote(r *fsx.Remote, root string) []Repo {
 	kept := keepTopRels(validRels)
 	var repos []Repo
 	for _, rel := range kept {
-		name := repoName(struct{ path, rel string }{spec + "/" + rel, rel})
-		repos = append(repos, Repo{Path: spec + "/" + rel, Name: name, Rel: rel})
+		path := remoteRepoPath(spec, rel)
+		repos = append(repos, Repo{Path: path, Name: repoName(repoCandidate{path: path, rel: rel}), Rel: rel})
 	}
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Rel < repos[j].Rel })
 	return repos
@@ -89,7 +106,7 @@ func findPruneArgs() []string {
 // 为空）。
 func parseFindCandidates(out string) []string {
 	seen := map[string]bool{}
-	var out2 []string
+	var rels []string
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		line = strings.TrimPrefix(line, "./")
@@ -105,10 +122,10 @@ func parseFindCandidates(out string) []string {
 		}
 		if !seen[rel] {
 			seen[rel] = true
-			out2 = append(out2, rel)
+			rels = append(rels, rel)
 		}
 	}
-	return out2
+	return rels
 }
 
 // keepTopRels 按就近有效仓库祖先过滤：祖先是非根仓库的候选不再登记
