@@ -16,9 +16,11 @@
   内引用的图片（按本地路径加载必然失败）、Windows 远程主机——远程仅支持
   POSIX 路径（决策 2026-12-18）：盘符路径（`C:/…`）的 ssh:// 规格在
   ParseRoot 明确报错（最近列表/会话恢复/选择器确认都落到显式错误），
-  远程 git 层的 find/env 命令串也只在 POSIX shell 下成立；远程搜索
-  不可取消（后续待办：用户改写查询后旧 ssh exec 跑满 2 分钟超时才被
-  丢弃，本地搜索的取消语义暂不延伸到远程）。
+  远程 git 层的 find/env 命令串也只在 POSIX shell 下成立。
+- 远程搜索可取消（2026-12-18 完成此前待办）：`SSH.Output` 加 ctx，
+  取消时关闭 session channel——客户端立即放弃等待，真实 sshd 会随之
+  终止远端子进程（尽力而为语义：夹具只验证客户端侧立即返回）；本地
+  搜索的取消语义经 `RunContext`/`runRemote` 延伸到远程。
 - 新增直接依赖：`github.com/pkg/sftp`（SFTP 客户端事实标准）；`golang.org/x/crypto`
   由间接转直接。
 
@@ -149,6 +151,14 @@ When SearchNames/SearchContents（经 ssh:// 前缀路由远程 exec）
 Then 命中与本地同一解析口径（ls-files/grep 的 porcelain 输出一致，含未跟踪文件）
 ```
 
+#### Scenario: 远程搜索取消
+```gherkin
+Given 远程内容搜索在途
+When 用户改写查询（搜索的 ctx 取消）
+Then 客户端立即放弃等待（Output 关闭 session channel），不等旧 exec 跑完
+And 旧结果被世代守卫丢弃，新查询照常启动；连接与 SFTP 不受影响
+```
+
 #### Scenario: 远程写操作（切片 4）
 ```gherkin
 Given 远程仓库有未暂存改动
@@ -198,6 +208,8 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 远程 git 退化（无注册连接按无仓库呈现） | `TestRemoteWorkModeGitEmpty` |
 | 远程 git 状态/历史 | `TestRemoteRunStatus` / WSL E2E `TestE2ERemoteGit*` |
 | 远程搜索 | `TestRemoteRunSearch` |
+| 远程搜索取消（ctx 中断在途 exec） | `TestRemoteSearchCancel` / 传输层 `TestSSHOutputCancel` |
+| 远程 exec 超时兜底不回归 | `TestSSHOutputTimeout` |
 | 远程写操作 | `TestRemoteRunWrite` / `TestRemoteRestoreWrite` / `TestRemoteRunUnstage` |
 | index.lock 退避随写互斥生效 | `TestWriteGitLockBackoff` |
 | 轮询刷新 | `TestRemotePollRefresh`（含「内容没变不动」的缓存同一性断言） |

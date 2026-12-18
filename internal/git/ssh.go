@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,8 +14,9 @@ import (
 // 应用层注册进 fsx 的注册表（workspace 持有，关闭时注销）。
 
 // runRemote 经注册连接在远程执行 git 命令。错误口径与本地 Run 一致：
-// 「git <前 3 段> — <stderr>」，非零退出/超时都返回错误。
-func runRemote(r *fsx.Remote, dir string, args []string) (string, error) {
+// 「git <前 3 段> — <stderr>」，非零退出/超时/取消都返回错误。ctx 取消
+// （搜索改写查询）经 Output 关闭 session channel，不再等旧 exec 跑完。
+func runRemote(ctx context.Context, r *fsx.Remote, dir string, args []string) (string, error) {
 	conn := fsx.RemoteConn(r)
 	if conn == nil {
 		head := args
@@ -26,7 +28,7 @@ func runRemote(r *fsx.Remote, dir string, args []string) (string, error) {
 	// 本地 Run 的两个环境约束等价成 -c 传参：ssh exec 不经环境注入，
 	// core.optionalLocks 是 GIT_OPTIONAL_LOCKS 的配置口径
 	full := append([]string{"-c", "core.quotePath=false", "-c", "core.optionalLocks=false"}, args...)
-	stdout, _, err := conn.Output(dir, []string{"GIT_TERMINAL_PROMPT=0"}, "git", full...)
+	stdout, _, err := conn.Output(ctx, dir, []string{"GIT_TERMINAL_PROMPT=0"}, "git", full...)
 	if err != nil {
 		return "", err
 	}
@@ -61,7 +63,8 @@ func findReposRemote(r *fsx.Remote, root string) []Repo {
 	}
 	// 候选校验与仓库路径都走规格前缀（isWorkTreeRoot 经 Run 路由远程）
 	spec := r.EncodeRoot(root)
-	out, _, err := conn.Output(root, []string{"LC_ALL=C"}, "find", findPruneArgs()...)
+	// 仓库发现不经 RunContext（不路由 git），超时兜底由 Output 自带
+	out, _, err := conn.Output(context.Background(), root, []string{"LC_ALL=C"}, "find", findPruneArgs()...)
 	if err != nil {
 		return nil
 	}

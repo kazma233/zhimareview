@@ -22,7 +22,7 @@ tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，�
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭
 dialog.go            通用模态骨架：标题/副标题、分隔线、正文与底部动作、默认宽度与间距
 widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList（组标题走 List.Header，箭头按钮保键盘开合）、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Element.Ref 供打开请求聚焦）
-search.go            全局搜索浮层（Ctrl+Shift+F 唤出；工作区全范围文件名/目录名/内容；名搜索首轮立即、连续输入防抖并取消旧 git 搜索，跨仓库并发 8；结果 List 由 rowsSig 更新，状态文案单独 DynamicOn，匹配词用 TextHighlight 标出，长内容行围绕命中截取；点中结果收起浮层保留结果）
+search.go            全局搜索浮层（Ctrl+Shift+F 唤出；工作区全范围文件名/目录名/内容；名搜索首轮立即、连续输入防抖并取消旧 git 搜索——取消语义覆盖远程 exec：RunContext 的 ctx 经 runRemote 到 SSH.Output 关闭 session channel，跨仓库并发 8；结果 List 由 rowsSig 更新，状态文案单独 DynamicOn，匹配词用 TextHighlight 标出，长内容行围绕命中截取；点中结果收起浮层保留结果）
 sidebar.go           改动树构建（分区组、跨仓库折叠、状态色继承）与列表排序
 diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还原）、图片两侧并排对比与写操作编排
 history.go           提交历史数据与管线（加载、分页、世代、筛选、详情、revert）

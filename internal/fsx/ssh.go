@@ -2,6 +2,7 @@ package fsx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -382,14 +383,17 @@ func (s *SSH) Remove(path string) error {
 }
 
 // remoteExecTimeout 是远程命令执行的超时：与本地 git Run 同量级。
-const remoteExecTimeout = 2 * time.Minute
+// 变量供超时兜底的测试注入。
+var remoteExecTimeout = 2 * time.Minute
 
 // Output 在远程经用户 shell 执行一条命令（先 cd 到 dir），stdout/stderr
-// 分离返回。非零退出与超时都返回错误，错误信息带 stderr 前 3 段——与
-// 本地 git.Run 的错误口径一致，上层解析不区分两端。客户端产物是受限
-// 形状（cd 'dir' && env 'K=V'… 'cmd' 'arg'…，全部单引号），真实 shell
-// 与测试夹具按同一规则解包。
-func (s *SSH) Output(dir string, env []string, name string, args ...string) (stdout, stderr string, err error) {
+// 分离返回。非零退出、超时与 ctx 取消都返回错误，错误信息带 stderr 前
+// 3 段——与本地 git.Run 的错误口径一致，上层解析不区分两端。ctx 取消
+// 时关闭 session channel：客户端立即放弃等待（真实 sshd 会随之终止
+// 远端子进程），远程搜索改写查询的取消语义由这条路承接。客户端产物是
+// 受限形状（cd 'dir' && env 'K=V'… 'cmd' 'arg'…，全部单引号），真实
+// shell 与测试夹具按同一规则解包。
+func (s *SSH) Output(ctx context.Context, dir string, env []string, name string, args ...string) (stdout, stderr string, err error) {
 	session, err := s.client.NewSession()
 	if err != nil {
 		return "", "", err
@@ -405,6 +409,12 @@ func (s *SSH) Output(dir string, env []string, name string, args ...string) (std
 	go func() { done <- session.Wait() }()
 	select {
 	case err = <-done:
+	case <-ctx.Done():
+		// close 的是 channel 不是 ssh client：其他 session 与 SFTP 不受影响
+		session.Close()
+		// ctx.Err() 不是 ExitError，reason 即 ctx 错误文本，与本地
+		// RunContext 取消/超时的 reason 同口径
+		return out.String(), errBuf.String(), wrapRemoteErr(name, args, ctx.Err(), "")
 	case <-time.After(remoteExecTimeout):
 		session.Close()
 		return out.String(), errBuf.String(), errors.New("远程命令超时")
