@@ -1,43 +1,57 @@
 package main
 
 import (
-	"path/filepath"
-
-	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/fsx"
 	"zhimareview/internal/store"
 )
 
 // pickView 是入口选择态：选目录按钮 + 最近目录列表（有序、超出高度滚动）。
-func (ws *workspace) pickView(c *ui.Context) {
-	tk := appTokens(c)
+func (ws *workspace) pickView() {
+	// 最近目录异步读盘，视图先于结果构建；订阅 rev 让结果落地后补列表。
+	ui.DynamicOn(ws.recentRev.Get, func(int) { ws.pickBody() })
+}
+
+func (ws *workspace) pickBody() {
+	tk := appTokens()
 	// 交叉轴居中让标题与按钮水平居中；主轴从顶开始，剩余高度让给列表区
-	ui.Column(c).Fill().AlignItems(ui.Center).Gap(12).Padding(24).Children(func() {
-		ui.Text(c, "zhimareview").FontSize(tk.FontXL).Bold()
-		ui.Text(c, "选择一个目录，扫描其中所有 git 仓库").TextColor(tk.Muted)
-		if ui.PrimaryButton(c, "选择目录…").Clicked() {
-			ws.browse()
-		}
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
+		ui.Text("zhimareview").Style(s.FontSize(tk.FontXL), s.FontWeight(s.Bold))
+		ui.Text("选择一个目录，扫描其中所有 git 仓库").Style(s.TextColor(tk.Muted))
+		// 两个入口并排：连接远程先建连再浏览，选择目录直接浏览本地
+		ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Button("连接远程…").OnClick(func() {
+				ws.openConnect()
+			})
+			ui.PrimaryButton("选择目录…").OnClick(func() {
+				ws.browse()
+			})
+		})
 
 		if len(ws.recent) > 0 {
 			// 列表区固定宽、Grow 占剩余高度：行数超出视口在 Scroll 里滚动，
 			// 上限（50 条）由 store 层保证
-			ui.Column(c).Width(640).Grow(1).PaddingY(12).Gap(6).Children(func() {
-				ui.Text(c, "最近使用").FontSize(tk.FontSM).FontWeight(600).TextColor(tk.Muted)
-				ui.Scroll(c.Key("recent-scroll")).Fill().Children(func() {
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Column().Style(s.Width(640), s.Grow(1), s.Padding(12, 0, 12, 0), s.Gap(6)).Children(func() {
+				ui.Text("最近使用").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
+				ui.ScrollView().Key("recent-scroll").Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 						for i, dir := range ws.recent {
-							row := ui.Button(c, "").FillWidth().Padding(8, 12).Radius(8).Background(tk.Surface).Border(1, tk.Border)
+							row := ui.Button("").Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border))
 							row.Children(func() {
 								// 有序列表：行首序号右对齐固定宽，两位数（≤50）也对齐
-								ui.Textf(c, "%d", i+1).Font(monoFont()).FontSize(tk.FontSM).
-									TextColor(tk.Muted).Width(24).TextAlign(ui.End)
-								ui.Text(c, dir).Font(monoFont()).FontSize(tk.FontMD).
-									SingleLine().ClipX().Grow(1)
+								ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.Width(24), s.TextAlign(s.End))
+								// 远程项与本地同款目录行：路径是主体，行尾徽标标连接目标
+								if remote, path, perr := parseRootSpec(dir); perr == nil && remote != nil {
+									ui.Text(path).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+									badge(remoteBadge(remote))
+								} else {
+									ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+								}
 							})
-							if row.Clicked() {
+							row.OnClick(func() {
 								ws.chooseDir(dir)
-							}
+							})
 						}
 					})
 				})
@@ -55,51 +69,20 @@ func (ws *workspace) loadRecent() {
 	}
 	loadAsync(ws, func() []string {
 		return store.LoadRecent(userDataDir())
-	}, func(recent []string) {
-		if len(recent) > 0 {
-			ws.recent = recent
-		}
-	})
+	}, ws.applyRecent)
 }
 
-// chooseDir 进入工作区：换根目录、写最近列表、重新扫描、会话跟随。
-// 只做状态变更与异步副作用，供 view 帧内和 Update 回调里调用——
-// 帧内同步调用窗口 API（hop 主线程队列）会死锁，见 syncTitle。
-func (ws *workspace) chooseDir(dir string) {
-	ws.root = dir
-	ws.mode = "work"
-	ws.clearErr()
-	ws.activeRepo = ""
-	ws.app.syncTitle()
-	ws.startWatch()
-	ws.rescan(dir)
-	ws.app.saveSession()
-
-	go func() {
-		if ws.app == nil {
-			// headless 测试没有窗口，持久化行为由 store 层单测覆盖
-			return
-		}
-		recent := store.RememberRecent(userDataDir(), dir)
-		ws.post(func() { ws.recent = recent })
-	}()
+// applyRecent 落地最近目录并通知入口页重画。
+func (ws *workspace) applyRecent(recent []string) {
+	if len(recent) > 0 {
+		ws.recent = recent
+	}
+	bumpSig(&ws.recentRev)
 }
 
-// browse 打开系统目录选择对话框；对话框同步阻塞，经管线离开主线程调用。
+// browse 打开本地目录选择器（读取与浏览经 fsx.FS）。选择器可能上一次
+// 连的是远程：切回本地传输并回到本地主目录起步。
 func (ws *workspace) browse() {
-	loadAsync(ws, func() string {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:     "选择工作区根目录",
-			Directory: true,
-		})
-		if err != nil || len(paths) == 0 {
-			return ""
-		}
-		// 应用内路径统一 `/` 分隔：与 git 输出一致，避免两套分隔符比较失效。
-		return filepath.ToSlash(paths[0])
-	}, func(dir string) {
-		if dir != "" {
-			ws.chooseDir(dir)
-		}
-	})
+	ws.dirPickSwapTransport(fsx.NewLocal(), nil)
+	ws.openDirPicker()
 }

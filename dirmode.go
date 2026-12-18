@@ -1,13 +1,12 @@
 package main
 
 import (
-	"io/fs"
-	"os"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
 )
 
@@ -18,27 +17,31 @@ type fsEntry struct {
 	folder bool
 }
 
-// readDirEntries 读一层目录：跳过符号链接与 .git，目录在前文件在后，各自按名称排序。
-// 读不了（权限、消失中的目录）返回错误，由调用方决定展示与重试。
-func readDirEntries(dir string) ([]fsEntry, error) {
-	entries, err := os.ReadDir(dir)
+// visibleEntry 目录树与目录选择器共用的可见口径：symlink 不解析（防环），
+// .git 是仓库内部目录（worktree 里也可能是文件），浏览无意义，不展示。
+func visibleEntry(e fsx.Entry) bool {
+	return !e.Symlink && e.Name != ".git"
+}
+
+// readDirEntries 读一层目录：跳过 symlink 与 .git，目录在前文件在后，各自按名称排序。
+// dir 是模型路径（远程为 ssh:// 规格，条目 abs 由它派生以对齐改动聚合），
+// readPath 是传输读取路径（fsPath 剥过前缀）。读不了（权限、消失中的目录）
+// 返回错误，由调用方决定展示与重试。
+func readDirEntries(fs fsx.FS, dir, readPath string) ([]fsEntry, error) {
+	entries, err := fs.ReadDir(readPath)
 	if err != nil {
 		return nil, err
 	}
 	var folders, files []fsEntry
 	for _, e := range entries {
-		if e.Type()&fs.ModeSymlink != 0 {
+		if !visibleEntry(e) {
 			continue
 		}
-		// .git 是仓库内部目录（worktree 里也可能是文件），浏览无意义，默认不展示
-		if e.Name() == ".git" {
-			continue
-		}
-		abs := dir + "/" + e.Name()
-		if e.IsDir() {
-			folders = append(folders, fsEntry{e.Name(), abs, true})
+		abs := dir + "/" + e.Name
+		if e.IsDir {
+			folders = append(folders, fsEntry{e.Name, abs, true})
 		} else {
-			files = append(files, fsEntry{e.Name(), abs, false})
+			files = append(files, fsEntry{e.Name, abs, false})
 		}
 	}
 	sort.Slice(folders, func(i, j int) bool { return folders[i].name < folders[j].name })
@@ -55,13 +58,16 @@ type dirLoadResult struct {
 
 // loadDir 懒加载一个目录的直接子项；已有缓存或正在加载时不重复。上次读取
 // 失败的目录即使有旧缓存也重试：失败不覆盖缓存，但要让下一次扫描有机会恢复。
+// fs 在发起时捕获：后台 goroutine 不读 workspace 状态，连接切换不污染在途读取。
 func (ws *workspace) loadDir(abs string) {
 	if _, cached := ws.dirs.cache[abs]; (cached && ws.dirs.fail[abs] == "") || ws.dirs.loading[abs] {
 		return
 	}
 	ws.dirs.loading[abs] = true
+	fs := ws.fs
+	readPath := ws.fsPath(abs)
 	loadAsync(ws, func() dirLoadResult {
-		entries, err := readDirEntries(abs)
+		entries, err := readDirEntries(fs, abs, readPath)
 		return dirLoadResult{entries: entries, err: err}
 	}, func(res dirLoadResult) { ws.applyDir(abs, res) })
 }
@@ -75,11 +81,13 @@ func (ws *workspace) applyDir(abs string, res dirLoadResult) {
 		}
 		ws.dirs.fail[abs] = res.err.Error()
 		ws.dirs.rebuildRows(ws.root, ws.changes)
+		bumpSig(&ws.dirs.rev)
 		return
 	}
 	delete(ws.dirs.fail, abs)
 	ws.dirs.cache[abs] = res.entries
 	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.dirs.rev)
 }
 
 // toggleDir 展开/收起目录；无缓存先触发懒加载（到货后重建行）。
@@ -87,29 +95,33 @@ func (ws *workspace) toggleDir(abs string) {
 	if ws.dirs.expanded[abs] {
 		ws.dirs.expanded[abs] = false
 		ws.dirs.rebuildRows(ws.root, ws.changes)
+		bumpSig(&ws.dirs.rev)
 		return
 	}
 	ws.dirs.expanded[abs] = true
 	ws.loadDir(abs)
 	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.dirs.rev)
 }
 
 // dirPane 是目录侧栏与文件查看的状态。唯一写点：loadDir/applyDir/toggleDir
 // 的缓存与展开态、rebuildRows 的拍平行、openFile/applyFile 的文件态、
 // 渲染帧里的选区（selList 经 newSelList 构造，坑 11 的 -1 起步由 selList 承载）。
 type dirPane struct {
+	rev        *ui.Signal[int]
 	rootLoaded string
 	cache      map[string][]fsEntry
 	loading    map[string]bool
 	fail       map[string]string // abs → 最近一次读取错误；成功读取即删除
 	expanded   map[string]bool
 	rows       []sideRow
+	rowsSig    *ui.Signal[[]sideRow]
 	list       selList
 	file       *fileView
 	// 文件查看的聚焦 Handle 必须跨打开存活：Handle 绑定在窗口关闭前不会
 	// 从框架的 refs 移除，每次打开新建会随会话累积陈旧绑定
-	fileZoomHandle ui.Handle
-	fileEdHandle   ui.Handle
+	fileZoomHandle ui.Element
+	fileEdHandle   ui.Element
 }
 
 // rebuildRows 把目录缓存按展开态拍平成渲染行，并聚合各目录的改动状态。
@@ -170,6 +182,7 @@ func (d *dirPane) rebuildRows(root string, changes []git.Change) {
 		}
 	}
 	walk(root, 0)
+	d.rowsSig.Set(slices.Clone(d.rows))
 }
 
 // dirAgg 是目录聚合的改动状态。
@@ -187,30 +200,76 @@ func parentDir(dir string) string {
 	return dir[:idx]
 }
 
-// reloadDirs 重读受影响的已展开目录（watch 事件联动）；
-// 目录内容没变的跳过，避免无变化的重绘。
+// dirReload 打包一个目录的重读结果：失败不覆盖缓存（由落地段决定展示）。
+type dirReload struct {
+	target  string
+	entries []fsEntry
+	err     error
+}
+
+// reloadDirs 重读受影响的已展开目录（watch 事件联动 / 远程轮询）。
+// 读取在后台段——远程下每个已展开目录是一次 SFTP 往返，主线程不做
+// 网络 I/O；落地按根对齐，期间换根的结果作废。目录内容没变的跳过，
+// 避免无变化的重绘。
 func (ws *workspace) reloadDirs(targets []string) {
-	changed := false
+	// 发起侧只取已缓存目录并捕获 fs 与传输路径（读 workspace 状态必须
+	// 在主线程；连接切换不污染在途读取）
+	var cached []string
+	readPaths := make([]string, 0, len(targets))
 	for _, target := range targets {
-		if _, cached := ws.dirs.cache[target]; !cached {
+		if _, ok := ws.dirs.cache[target]; ok {
+			cached = append(cached, target)
+			readPaths = append(readPaths, ws.fsPath(target))
+		}
+	}
+	if len(cached) == 0 {
+		return
+	}
+	fs := ws.fs
+	root := ws.root
+	loadAsync(ws, func() []dirReload {
+		out := make([]dirReload, 0, len(cached))
+		for i, target := range cached {
+			entries, err := readDirEntries(fs, target, readPaths[i])
+			out = append(out, dirReload{target: target, entries: entries, err: err})
+		}
+		return out
+	}, func(res []dirReload) { ws.applyReloadDirs(root, res) })
+}
+
+// applyReloadDirs 应用一轮目录重读：失败记错误保留旧缓存让根层报出来
+// 并重试；失败标记本身影响空态是否显示（见 renderDirPane 的 Show 条件），
+// 内容没变也要重建一次行，让错误空态随标记清除而退场。
+func (ws *workspace) applyReloadDirs(root string, res []dirReload) {
+	if ws.root != root {
+		return
+	}
+	changed := false
+	for _, r := range res {
+		if _, cached := ws.dirs.cache[r.target]; !cached {
+			// 期间缓存被清（换根重置）：丢弃
 			continue
 		}
-		entries, err := readDirEntries(target)
-		if err != nil {
-			// 失败不覆盖缓存：保留上一版内容，同时记错误让根层报出来并重试
+		if r.err != nil {
 			if ws.dirs.fail == nil {
 				ws.dirs.fail = map[string]string{}
 			}
-			ws.dirs.fail[target] = err.Error()
+			ws.dirs.fail[r.target] = r.err.Error()
+			changed = true
 			continue
 		}
-		delete(ws.dirs.fail, target)
-		if !slices.Equal(ws.dirs.cache[target], entries) {
-			ws.dirs.cache[target] = entries
+		_, hadFail := ws.dirs.fail[r.target]
+		delete(ws.dirs.fail, r.target)
+		if !slices.Equal(ws.dirs.cache[r.target], r.entries) {
+			ws.dirs.cache[r.target] = r.entries
+			changed = true
+		}
+		if hadFail {
 			changed = true
 		}
 	}
 	if changed {
 		ws.dirs.rebuildRows(ws.root, ws.changes)
+		bumpSig(&ws.dirs.rev)
 	}
 }

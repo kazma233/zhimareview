@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,13 +22,13 @@ func TestCopyFilePath(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	change := ws.changes[0]
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("base.txt"); err != nil {
 		t.Fatal(err)
@@ -83,7 +85,7 @@ func TestOpenFileRoutesToDiff(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -137,11 +139,11 @@ func TestDirShowDiffCheckbox(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 
 	// 带改动文件只读查看：头部出现 checkbox
 	ws.openFile(root + "/changed.txt")
@@ -193,11 +195,11 @@ func TestDirShowDiffRetarget(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
 	// 默认只读打开带改动文件，勾选后主区切到 diff（展开态取全局偏好）
@@ -244,7 +246,7 @@ func TestFileImageZoom(t *testing.T) {
 	writePNG(t, root, "pic.png", pngBytes(t, 0, 128, 255))
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.openFile(root + "/pic.png")
 	waitFor(t, func() bool {
@@ -252,14 +254,14 @@ func TestFileImageZoom(t *testing.T) {
 	}, 5*time.Second, "image not loaded")
 
 	// 焦点随绑定在同一帧落地；视口尺寸由绘制写入，之后交互即可用
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !tt.Focused("图片预览") {
 		t.Fatal("opening an image must focus it without an extra click")
 	}
 	// 先放大再平移：适配态（scale=1）平移被钳回居中
-	tt.Wheel(600, 400, 0, -40)
+	tt.Wheel(ui.Point{X: float32(600), Y: float32(400)}, 0, -40, false, 0)
 	if ws.dirs.file.imgZoom.scale <= 1 {
 		t.Fatalf("wheel should zoom the image, scale = %v", ws.dirs.file.imgZoom.scale)
 	}
@@ -292,6 +294,68 @@ func TestFileImageZoom(t *testing.T) {
 	}
 }
 
+// 滚轮滚到底：1.0 编辑器默认允许最后一行滚到视口顶端（ScrollPastEnd），
+// 后面留一大片空白，看起来像文件内容消失。文件查看应停在最后一行贴底。
+func TestFileWheelStopsAtLastLine(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	var body strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&body, "line %03d content\n", i)
+	}
+	write(t, root+"/long.txt", body.String())
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.openFile(root + "/long.txt")
+	waitFileLoaded(t, ws)
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	ed := ws.dirs.file.ed
+	for range 30 {
+		tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 600)
+		tt.Advance(300 * time.Millisecond)
+	}
+	max := ed.LineTop(ed.Buffer.LineCount()) - ed.ViewportHeight()
+	if ed.ScrollY() > max+1 {
+		t.Fatalf("scrolled to %.1f, past the last line bottom %.1f: content leaves a blank page", ed.ScrollY(), max)
+	}
+}
+
+// 文本查看占头部之下的剩余高度：用 Height(Fill) 会超出窗口底边，滚到
+// 最后一行时内容落到窗口外，看起来像“滚到底内容消失”。
+func TestExplicitFileTextViewportFitsRemainingHeight(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	var body strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&body, "line %03d\n", i)
+	}
+	write(t, root+"/long.txt", body.String())
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.openFile(root + "/long.txt")
+	waitFileLoaded(t, ws)
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	ed := ws.dirs.file.ed
+	if ed == nil {
+		t.Fatal("editor state missing")
+	}
+	vh := ed.ViewportHeight()
+	if vh <= 0 || vh > 800-48-1 {
+		t.Fatalf("editor viewport = %.1f, want remaining height below 48px header", vh)
+	}
+	n := ed.Buffer.LineCount()
+	ed.SetScrollY(ed.LineTop(n - 1))
+	tt.Frame()
+	if top := ed.LineTop(n-1) - ed.ScrollY(); top < 0 || top+float64(ed.LineHeight) > vh {
+		t.Fatalf("last line top=%.1f height=%.1f viewport=%.1f, want inside", top, ed.LineHeight, vh)
+	}
+}
+
 // 只读文本查看：打开请求同样把焦点送进内容区（edHandle 绑官方编辑器的
 // 可聚焦元素），方向键直接移动光标，无需先点一下。
 func TestFileTextFocusOnOpen(t *testing.T) {
@@ -299,12 +363,12 @@ func TestFileTextFocusOnOpen(t *testing.T) {
 	write(t, root+"/note.txt", "one\ntwo\nthree\n")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.openFile(root + "/note.txt")
 	waitFileLoaded(t, ws)
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !ws.dirs.file.ed.Focused() {
@@ -355,12 +419,12 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 	q := &testQueue{}
 	ws := newWorkspace(nil)
 	ws.post = q.post
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	for i := 0; i < 5; i++ { // 目录树懒加载
@@ -386,13 +450,13 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 	}
 
 	open("a.png")
-	tt.Wheel(600, 300, 0, -40) // 第一张的第一次滚轮
+	tt.Wheel(ui.Point{X: float32(600), Y: float32(300)}, 0, -40, false, 0) // 第一张的第一次滚轮
 	if ws.dirs.file.imgZoom.scale <= 1 {
 		t.Fatalf("first gesture after opening a.png was swallowed: scale=%v", ws.dirs.file.imgZoom.scale)
 	}
 
 	open("b.png")
-	tt.Wheel(600, 300, 0, -40) // 第二张的第一次滚轮
+	tt.Wheel(ui.Point{X: float32(600), Y: float32(300)}, 0, -40, false, 0) // 第二张的第一次滚轮
 	if ws.dirs.file.imgZoom.scale <= 1 {
 		t.Fatalf("first gesture after opening b.png was swallowed: scale=%v", ws.dirs.file.imgZoom.scale)
 	}
@@ -413,14 +477,14 @@ func TestFileUnsupportedDoesNotStealFocusLater(t *testing.T) {
 	write(t, root+"/pic.png", "v1\x00not-a-png")
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.openFile(root + "/pic.png")
 	waitFor(t, func() bool {
 		return ws.dirs.file != nil && !ws.dirs.file.loading && ws.dirs.file.kind == "unsupported"
 	}, 5*time.Second, "unsupported file not loaded")
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -449,9 +513,61 @@ func zoomUntilVerticalPan(t *testing.T, tt *ui.Tester, ws *workspace, x, y float
 	w0, h0 := f.bitmap.Size()
 	_, fh := fitSize(float32(w0), float32(h0), z.w, z.h)
 	for i := 0; i < 4 && fh*z.scale <= z.h; i++ {
-		tt.Wheel(x, y, 0, -40)
+		tt.Wheel(ui.Point{X: float32(x), Y: float32(y)}, 0, -40, false, 0)
 	}
 	if fh*z.scale <= z.h {
 		t.Fatalf("scaled height %v still fits viewport %v", fh*z.scale, z.h)
 	}
+}
+
+// 内容重建时如果 editor 仍持有焦点，1.0 的 editor 在卸载后还会收到
+// onFocus(false)，此时 ed.c 已空，下一次点击会 nil panic。根视图重建前
+// 必须先把焦点移到常驻的 focus sink。
+func TestAppContentRemountWhileEditorFocusedDoesNotCrash(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	write(t, root+"/note.txt", "one\ntwo\nthree\n")
+	a := restoreApplication(testSession(0, root))
+	ws := a.activeTab()
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	ws.openFile(root + "/note.txt")
+	waitFileLoaded(t, ws)
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	if ws.dirs.file.ed == nil || !ws.dirs.file.ed.Focused() {
+		t.Fatalf("editor did not take the focus")
+	}
+
+	// 模拟 watch 重读/结构变化：先 bump，再点击别的 tab。
+	ws.bumpView()
+	tt.Frame()
+	if err := tt.Click("提交历史"); err != nil {
+		t.Fatalf("click after remount: %v", err)
+	}
+	tt.Frame()
+}
+
+// 程序化切 tab（Cmd+W 关 tab、恢复会话等）时，旧 editor 可能仍持有焦点。
+// 切走前必须 blur，否则下一次点击会命中已卸载 editor 的 onFocus(false)。
+func TestTabSwitchWhileEditorFocusedDoesNotCrash(t *testing.T) {
+	rootA := filepath.ToSlash(t.TempDir())
+	write(t, rootA+"/note.txt", "one\ntwo\nthree\n")
+	rootB := filepath.ToSlash(t.TempDir())
+	a := restoreApplication(testSession(0, rootA, rootB))
+	ws := a.activeTab()
+	repos := git.FindRepos(rootA)
+	ws.applyScanState(rootA, repos, git.CollectChanges(repos))
+	ws.openFile(rootA + "/note.txt")
+	waitFileLoaded(t, ws)
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	if ws.dirs.file.ed == nil || !ws.dirs.file.ed.Focused() {
+		t.Fatalf("editor did not take the focus")
+	}
+	a.setActive(1)
+	tt.Frame()
+	if err := tt.Click("提交历史"); err != nil {
+		t.Fatalf("click after tab switch: %v", err)
+	}
+	tt.Frame()
 }

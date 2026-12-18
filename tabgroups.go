@@ -250,7 +250,7 @@ func (ws *workspace) autoTabColor() string {
 	if ws.mode != "work" || ws.root == "" || ws.app == nil {
 		return ""
 	}
-	return ws.app.tabColorFor(ws.root)
+	return ws.app.tabColorFor(ws.pureRoot())
 }
 
 // effectiveTabColor 决定 tab 展示色：手动色（含 none=不上色）优先，空键

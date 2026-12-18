@@ -15,8 +15,8 @@ import (
 func clickLeftPane(t *testing.T, ws *workspace, tt *ui.Tester, label string) {
 	t.Helper()
 	for _, info := range tt.AccessAll() {
-		if info.Name == label && info.Bounds.W > 0 && info.Bounds.X+info.Bounds.W <= ws.leftSize+1 {
-			tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+		if info.Name == label && info.Bounds.W > 0 && info.Bounds.X+info.Bounds.W <= ws.leftSizeSig.Peek()+1 {
+			tt.ClickAt(ui.Point{X: float32(info.Bounds.X + info.Bounds.W/2), Y: float32(info.Bounds.Y + info.Bounds.H/2)})
 			return
 		}
 	}
@@ -42,7 +42,7 @@ func TestChangesTreeToggle(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -51,7 +51,7 @@ func TestChangesTreeToggle(t *testing.T) {
 	}
 	rootLabel := ws.tree.groups[1].roots[0].label
 
-	tt := ui.NewTester(ws.view, 1180, 600)
+	tt := newWorkspaceTester(ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 
@@ -66,6 +66,9 @@ func TestChangesTreeToggle(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("base.txt") {
 		t.Fatalf("first click did not collapse")
+	}
+	if got := ws.tree.list.sel.Peek(); got != "" {
+		t.Fatalf("selection = %q after click, want cleared (transient click)", got)
 	}
 
 	// 再点同一行 → 重新展开（List 的 Changed 只在选区变化时给信号，
@@ -95,6 +98,44 @@ func TestChangesTreeToggle(t *testing.T) {
 	waitFor(t, func() bool { return ws.diffv.open != nil }, 5*time.Second, "leaf click did not open diff")
 }
 
+// 回车激活选中行（键盘路径）：List 的 OnActivate 同时听双击，会和点击
+// 重复触发，故由 treeList 单独处理 Enter。
+func TestFlatListEnterOpensDiff(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\nv2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	ws.setTreeLayout(true)
+
+	leaf := ""
+	for _, r := range ws.tree.flatRows {
+		if !r.header {
+			leaf = r.label
+			ws.tree.flatList.sel.Set(r.id)
+			break
+		}
+	}
+	if leaf == "" {
+		t.Fatal("no flat file row")
+	}
+
+	tt := newWorkspaceTester(ws, 1180, 600)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Focus(leaf); err != nil {
+		t.Fatalf("focus flat row %q: %v", leaf, err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	waitFor(t, func() bool { return ws.diffv.open != nil }, 5*time.Second, "Enter did not open diff")
+}
+
 // 文件行的重复点击契约：点击是瞬时动作（选区归位），同一文件行再点等同
 // 再次打开——已开着也重开（相当于点新文件），会话被关后（外部改动触发
 // reconcileOpenDiff → closeDiff 的空态，行仍选中）再点同样能重新打开。
@@ -106,12 +147,12 @@ func TestChangesTreeReclickReopensDiff(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 1180, 600)
+	tt := newWorkspaceTester(ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 
@@ -157,11 +198,11 @@ func TestFlatListClickOpensDiff(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	ws.tree.layout = true
+	ws.setTreeLayout(true)
 	if len(ws.tree.flatRows) == 0 {
 		t.Fatal("no flat rows")
 	}
@@ -177,7 +218,7 @@ func TestFlatListClickOpensDiff(t *testing.T) {
 		t.Fatal("no flat file row")
 	}
 
-	tt := ui.NewTester(ws.view, 1180, 600)
+	tt := newWorkspaceTester(ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click(leaf); err != nil {

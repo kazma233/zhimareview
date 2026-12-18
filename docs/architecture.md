@@ -9,40 +9,46 @@ main.go              进程入口：单实例锁（二次启动仅聚焦已有�
 app.go               application 壳（单窗多 tab、tab 管理/会话恢复/落盘、窗口生命周期）
 appmenu.go           应用菜单：Cmd/Ctrl+W 关标签页与非 mac 退出项的归属源
 workspace.go         workspace 状态机（pick/work 两态）与顶栏/页面/右栏路由、面板头行、入场视图
-pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，headless 下整条同步
+pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，headless 下整条同步（与视图生命周期的 ui.Async 分工见决策记录）
 scan.go              扫描编排、派生重建、仓库/改动模型查询与按需刷新
-picker.go            选择态：最近目录 + 系统目录对话框 + 进入工作区
+picker.go            选择态：最近目录列表 + 进入工作区（目录浏览由 dirpicker 承载）
+dirpicker.go         应用内目录选择器：模态浏览/跳转/选定，读取一律经 fsx.FS
+transport.go         根规格（本地路径 / ssh://user@host/path）与建连管线、远程工作区落地
+connectdialog.go     连接远程模态：host/user/密码表单、未知主机指纹确认、错误行
 remote.go            单仓库 fetch/pull 与全部 fetch 的编排、进度模态、卡片结果与错误聚合
-tabbar.go            自绘标题栏 tab 条（TabsBase + ×/＋ + 拖拽排序 + 颜色/重命名 + DragWindow）
+tabbar.go            自绘标题栏 tab 条（TabsBase 拖拽/关闭 + ＋ + 颜色/重命名 + DragWindow）
 tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级、config 清洗与有效颜色解析
 tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，即时落盘）
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭
 dialog.go            通用模态骨架：标题/副标题、分隔线、正文与底部动作、默认宽度与间距
-widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Handle.Bind 供打开请求聚焦）
-search.go            全局搜索浮层（Ctrl+Shift+F 唤出；工作区全范围文件名/目录名/内容，点中结果收起浮层保留结果）
+widgets.go           复用组件：tapRow/badge/emptyState/iconButton、侧栏树三件套 sideRow/sideRowView/treeList（组标题走 List.Header，箭头按钮保键盘开合）、可缩放图片 zoomImageView（imageZoom 状态归调用方，多视图共享即联动；Focusable+键盘+Element.Ref 供打开请求聚焦）
+search.go            全局搜索浮层（Ctrl+Shift+F 唤出；工作区全范围文件名/目录名/内容；名搜索首轮立即、连续输入防抖并取消旧 git 搜索——取消语义覆盖远程 exec：RunContext 的 ctx 经 runRemote 到 SSH.Output 关闭 session channel，跨仓库并发 8；结果 List 由 rowsSig 更新，状态文案单独 DynamicOn，匹配词用 TextHighlight 标出，长内容行围绕命中截取；点中结果收起浮层保留结果）
 sidebar.go           改动树构建（分区组、跨仓库折叠、状态色继承）与列表排序
 diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还原）、图片两侧并排对比与写操作编排
 history.go           提交历史数据与管线（加载、分页、世代、筛选、详情、revert）
-historyview.go       提交历史页渲染（列表/表头/行/提交详情 diff）
+historyview.go       提交历史页渲染（列表/表头/行/提交详情 diff；首次加载由切页 Watch/构建后 Post 触发，不在 view body 启动）
 repocards.go         右栏项目卡数据：分支状态、远程操作在途/结果、改动计数与卡片展示名
-repocardsview.go     右栏项目卡渲染：卡片列表、项目区头行统计与全部 fetch 入口、文件树下半段
-dirmode.go           目录树懒加载/拍平/聚合
+repocardsview.go     右栏项目卡渲染：卡片列表（structureRev 定结构，rev 走内容绑定）、项目区头行统计与全部 fetch 入口、文件树下半段；pull 分裂按钮走 ui.SplitButton
+dirmode.go           目录树懒加载/拍平/聚合；visibleEntry 目录可见口径（与选择器共用）
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 theme.go             设计令牌：色调三层（主色/状态色/中性色）、字号阶梯、行度量
 watch.go             WatchFiles 监听循环、按仓库合并刷新、结构兜底
+internal/fsx/        文件系统传输抽象：FS 接口（Roots/Home/ReadDir/ReadFile）+ 本地实现与 SSH/SFTP 实现；浏览组件与传输解耦，SSH 远程支持计划的承接点
 internal/git/        git CLI 封装：仓库发现、porcelain 三区、对象读取、暂存/整文件还原/revert、log 解析、fetch/pull、分支跟踪状态、全局搜索
 internal/store/      最近目录、会话与全局配置 JSON 持久化（会话按 tab 记录根目录/名称/手动颜色；config.json 存 diff 查看偏好与自动配色规则）
 ```
 
 ## 关键实现说明
 
-- **线程模型**：MyGo 的 view 在主线程逐帧构建；窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程；`App.Path` 只加锁读配置不 hop 队列，线程安全。
+- **渲染模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 `ui.Signal` 驱动局部重建。根视图只保留 `app.view` 的 `contentKey{workspace, rev}` 与 `ui.TabPanels`；文件/diff 的主区路由用 `mainRev` 单独重建，侧栏、项目和列表不跟着重挂，编辑器也不再套额外 `Dynamic`（多层重建会让 editor 量不到视口）。整页/详情重建前把焦点移到常驻 focus sink，避免旧 editor 卸载后仍被焦点链引用（1.0 editor 会在下一次 pointerDown 对空 context 调 Post）。侧栏/历史/搜索/项目卡各用自己的面板 signal 增量更新：改动树、目录树、提交列表的数据源是 `Signal[[]row]`，折叠/分页只更新 keyed rows，滚动位置保留；搜索/错误/fetch 覆盖层用独立 open signal，不再通过重挂主内容显示。输入框等高频状态不 bump 整页。列表空态与列表平级用 `ui.Show` 切换，不挂 `List.Children`：1.0 只在无行时把额外子元素当滚动内容流排版，`Height(Fill)` 在那里解析不出高度，空态会缩成顶部一条。统一/分栏切换重挂 `DiffView` 时复用同一 `DiffState`（beta.11 起框架负责重挂绘制），内容变化仍换新状态以重置滚动/展开等会话状态；面板头行统计用 `ui.Text` 绑定面板 rev，扫描开始/结束都 bump，避免「扫描中…」留在头行。
+- **剩余高度与滚动**：列内内容一律 `Grow(1)` 占剩余高度，不用 `Height(Fill)` 叠加头部；文件查看设置 `NoScrollPastEnd`（diff 的 `ScrollPastEnd` 默认关闭），滚轮到底停在最后一行贴底，避免「滚到底出现空白页」。
+- **线程模型**：窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程，落地后 bump 对应面板 signal；`App.Path` 只加锁读配置不 hop 队列，线程安全。
 - **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/还原/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。
 - **watch 刷新口径**：可归属的目录级提示触发仓库重采（在途去重，落地后补采）；"." 全量提示只做打开内容/目录列表的读-only 重载，不触发重采集——它无法归属到仓库，根仓库 `.git` 的目录项变化恰以它到达（决策二十三）。仓库集合变化由 15s 兜底扫描覆盖，.git-only 变化由焦点刷新覆盖。
-- **测试**：`ui.NewTester` 无窗口渲染视图直接断言（Go 单测级，秒级）；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。
+- **测试**：`ui.NewTester` 无窗口渲染视图直接断言（Go 单测级，秒级）；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。扫描与 watch 两条模型写入路径按世代/待采排序：扫描在途时采集排队，落地后补采，同根旧扫描不覆盖新扫描。
 - **挂载契约**：内容必须在 `Children` 闭包内创建，闭包外建的元素不会挂载。
-- **有状态控件**：Tabs / Segmented / TextInput / Split / 两棵树构建前统一加 `c.Key`，否则重建后状态错乱。
-- **tab 重排与重命名**：重排在帧末 `flushTabOps` 按 `*workspace` 身份落地（关闭会改下标，索引快照不可复用）；重命名在标签内用 `TextInputBase`，失焦提交延迟 `tabRenameBlurDelay`——按下别的控件时释放还没到，立即收窄 tab 会让点击落空。
+- **有状态控件**：Tabs / Segmented / TextInput / Split / 两棵树构建前统一 `.Key(...)`；选中/输入值用 `ui.Signal` 承接，模型派生面板用 `ui.DynamicOn` 重建。
+- **tab 重排与重命名**：1.0 的交互回调在构建结束后执行，关闭/新建/重排直接按当时的 `*workspace` 身份落地，不再需要帧内队列；重命名在标签内用 `TextInputBase` + signal，失焦延迟 `tabRenameBlurDelay` 由 `Context.After` 一次性提交——按下别的控件时释放还没到，立即收窄 tab 会让点击落空。
 - **tab 自动配色**：规则存 `config.json` 的 `tabGroups`（应用级），匹配整条 work tab 根路径，不自动上溯祖先；`*` 单层、`**` 任意层（含 0 段，故 `/**` 含自身），分段匹配用 `path.Match`，不引第三方 glob。手动色/显式 `none` 优先于规则；规则间字面段多者更具体，同段数 `**` 少者更具体，再比字面字符，最后按添加顺序。预填当前根路径时按字面转义 glob 元字符。规则色不写 session，改规则即时影响既有 tab；加载时清洗手改配置与旧会话的非法色键。
 - **全局 diff 查看偏好**：`store.Config.Diff`（config.json，归 application、所有 tab 共享）只有三个值：统一/分栏、展开未修改、目录入口的「查看 diff」；打开 diff/文件只读配置，显式切换控件才写内存并同步落盘。history 详情与主 diff 共用布局值。无配置文件/损坏/非法 layout 按默认值（统一、折叠、不勾选）。
 - **模型变更收尾**：扫描与 watch 合并落到 `applyChangedModel`——先重建派生（`changeByAbs` 决定「查看 diff」分流，`projects.rebuild` 重建项目卡改动计数并裁剪已消失仓库的状态），再让打开中的 diff 跟随模型（`reconcileOpenDiff`：同分区不动、分区改变 `adopt` 后重读、目录入口改动消失回落只读、否则关闭），最后重建侧栏行。`git.CollectChangesChecked` 返回读取失败的仓库，失败仓库沿用上一版条目，避免瞬态 git 错误被当成「改动消失」。
@@ -50,9 +56,31 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **通用模态**：`dialog.go` 的 `showDialog` 统一标题/副标题、分隔线、正文与底部动作；`dialogCard` 统一正文滚动卡片（Surface + 内边距，右侧留 14px 给覆盖式滚动条），错误弹窗与 fetch 进度模态共用。
 - **右栏项目卡 + 文件树**：工作区页 diff 列表（左）｜主区（中）｜右栏（项目卡上、文件树下的上下 Split）；历史页为提交列表/详情 + 同一右栏，右栏跨两页常驻。外层 Split 的 size 绑右栏宽度（默认 320），工作区页内层绑左栏；项目卡按 `ws.repos` 稳定排序，区域独立滚动，默认高 240、可拖。卡片第二行的远程操作徽标占用 upstream/跟踪计数位、改动总数常显；重名仓库回退完整路径；当前项目从扫描结果消失时自动切默认仓库并失效历史。项目区头行统计与 diff 面板共用 `panelStats`。卡片分支状态由 `repoPane` 独立加载/裁剪，`invalidateCommits` 不再清空；无上游/上游已删除/无分支禁用 pull，读取失败按未知处理。进入历史页自动把当前卡片滚入可视区；历史页点文件自动切回工作区再打开。
 - **分支状态刷新**：`repoPane.ensureStatuses` 在右栏渲染帧补读缺失/过期状态（headless 不自动发 git 读，测试显式触发）；扫描变化/切 tab 标记过期，手动刷新、焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。读取结果用 `ReadBranchStatusesChecked` 保留每仓库错误，区分「读取失败」与「确实无分支」。
-- **全局搜索浮层**：`searchOverlay` 声明窗口级快捷键 Ctrl+Shift+F（焦点在任何位置都能唤出）；`ui.Modal` 自带 Esc/点遮罩关闭并在 `Dismissed` 帧回调，宿主在该帧走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
+- **全局搜索浮层**：`searchOverlay` 用 `ui.Shortcut` 声明窗口级 Ctrl+Shift+F（焦点在任何位置都能唤出）；输入框走 `ui.SearchField`，Esc 先清词、空框再按才关闭；`ui.Dialog` 的开关是 signal，关闭后由 Watch 走 `closeSearch` 全清。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
+- **目录选择器**：应用内模态（`showDialog` 骨架，挂在工作区视图旁不套额外重建层），开关归 `dirPicker` 状态（errdialog 同款 open-signal 挂载 + Watch 回写）。单层浏览模型：点行进入、「上级」回退、顶层列根路径（Windows 盘符）、手输路径跳转（失败退回原位置、草稿保留），「选择此目录」落 `chooseDir` 语义。读取一律经 `fsx.FS`（首开位置=主目录，同 tab 再开记忆上次位置）；读取单飞，在途忽略新导航，远程实现进来后靠这条防乱序落地。目录列表是虚拟化 `ui.List`（实测决策见 decisions.md 二十八次：全量建行随子目录数线性上涨、每次导航都付，读取与滚动已实测排除），行点击/键盘（Select + ↑↓ + Enter）都落 `dirPickEnter`，键盘选区 `dirPicker.sel` 空串起步、动作后归空。BDD 场景见 docs/context/bdd-dirpicker.md。
+- **SSH 远程只读浏览**：根规格在入口层编码（本地=纯路径，远程=`ssh://user@host[:port]/path`，见 `transport.go`），目录树（`loadDir`/`reloadDirs`）与文件查看（`openFileAt`/`reloadOpenFile`）一律经 `ws.fs`——本地 `Local`、远程 `SSH`（SFTP），管线发起时捕获 fs，连接切换不污染在途读取。恢复入口在 `openAppWindow` 按 spec 分流。连接模态的未知主机确认：`knownhosts.KeyError` 不带对端公钥，指纹在回调里自行捕获；「信任并连接」仅本次生效不写 known_hosts；记录不符（密钥轮换）走用户显式确认：模态并列展示新旧指纹，勾选后 `UpdateKnownHosts` 替换该主机记录（含 OpenSSH `|1|` 哈希行的 HMAC 比对）再连，绝不静默跳过校验；密码不落盘，密码型远程的重连失败自动开连接模态（目标预填），成功后直达目标根。建连经注入点 `ws.dialRemote`（测试替换），`SSH.Close` 必须先断 SSH 再收 sftp（pkg/sftp 的会话关闭等对端 EOF，顺序反了挂死）。BDD 场景见 docs/context/bdd-ssh-remote.md。
+- **SSH 远程 git（2026-12-18，切片 3，BDD 见 docs/context/bdd-ssh-remote.md）**：
+  git 层用 **ssh:// 前缀路径方言**路由——`Run/RunContext` 解析目录前缀转 SSH
+  exec（连接由应用层注册进 fsx 注册表，workspace 持有、关闭注销），porcelain
+  文本协议两端一致、解析层零改动；`GIT_OPTIONAL_LOCKS=0` 等环境约束等价成
+  `-c` 传参（ssh exec 不经环境注入）。远程仓库发现用一条 `find` 命令镜像本地
+  BFS 口径（点目录/依赖目录整枝剪掉、`.git` 条目反推候选、rev-parse 并发校验、
+  就近非根仓库祖先挡后代），候选解析/过滤是纯函数（进程内单测），真实 find
+  执行由 WSL E2E 覆盖（Windows 夹具没有 POSIX find）。远程工作区的模型路径
+  统一带前缀（changeByAbs/目录树/文件查看一致），fsx 调用点经 `ws.fsPath` 剥
+  前缀，显示口径（标题/配色规则/relPath）剥前缀。测试夹具上移为
+  `internal/sshtest`（ssh 服务端 + SFTP + 最小 exec 语义：cd/env/单引号令牌），
+  git 与 fsx 共用。pkg/sftp 会把 NoSuchFile 规范化为 `os.ErrNotExist`，与本地
+  NotExist 同口径判定。
+- **SSH 远程写操作与轮询刷新（2026-12-18，切片 4）**：写通道随切片 3 的路由
+  全量生效（staging/撤销走 `runWriteGit` 的写互斥 + index.lock 退避，整文件
+  还原/删除走 SFTP `WriteFile`/`Remove`）。远程无文件监听，刷新由 `startPoll`
+  承担：15s 一轮 `pollRefresh`——打开的 diff/文件重读、已加载目录重读、仓库
+  改动重采集；本地 `handleFsEvents` 把 "." 全量提示排除在采集外是防「写
+  index → 事件 → 再采集」自激励回环，远程没有这条反馈链，轮询采集正是其
+  目的。轮询随 `stopWatch`（换根/回选择态/关窗）停止。
 
 ## 参考文档
 
 - MyGo 指南：<https://mygo.egoist.dev/llms.txt>（每页加 `.md` 是 Markdown 版）
-- MyGo 组件文档索引：[docs/context/mygo-ui-docs.md](context/mygo-ui-docs.md)
+- MyGo 组件文档索引（0.11 时代，已归档）：[docs/archive/mygo-ui-docs-0.11.md](archive/mygo-ui-docs-0.11.md)

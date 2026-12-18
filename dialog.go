@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -11,36 +12,45 @@ import (
 type dialogOptions struct {
 	title    string
 	subtitle string
-	tone     ui.Color // 标题色；调用方显式传 Text / Danger
-	width    float32  // 0=默认 640
+	tone     s.Color // 标题色；调用方显式传 Text / Danger
+	width    float32 // 0=默认 640
 	body     func()
 	actions  func()
 }
 
+// dialogPanelPad 是 MyGo Dialog 面板的内边距（ui.dialogStyle 的 Padding(20)）。
+// 正文宽度是面板内容区的宽度，面板本身要再加两侧内边距。
+const dialogPanelPad float32 = 20
+
+// dialogPanelWidth 返回容纳 width 宽正文、并保留两侧内边距的面板宽度。
+// 框架默认 MaxWidth(560) 小于应用里 640/760 的正文，正文会向右溢出面板。
+func dialogPanelWidth(width float32) float32 { return width + 2*dialogPanelPad }
+
 // showDialog 在 MyGo Modal 的默认面板内搭出标题区/正文区/动作区。
 // 面板自带 20px 内边距、圆角与阴影；这里只补分区、分隔线和默认宽度，
 // 避免每个弹窗各写一套间距。
-func showDialog(c *ui.Context, open *bool, o dialogOptions) {
-	tk := appTokens(c)
+func showDialog(open *ui.Signal[bool], o dialogOptions) {
+	tk := appTokens()
 	width := o.width
 	if width == 0 {
 		width = 640
 	}
-	ui.Modal(c, open, func() {
-		ui.Column(c).Width(width).Gap(tk.Space(3)).Children(func() {
-			ui.Column(c).FillWidth().Gap(tk.Space(1)).Children(func() {
-				ui.Text(c, o.title).Bold().FontSize(tk.FontLG).TextColor(o.tone)
+	ui.Dialog(open, func(panel ui.Element) {
+		panel.Style(s.MaxWidth(dialogPanelWidth(width)))
+		ui.Column().Style(s.Width(width), s.Gap(tk.Space(3))).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
+				ui.Text(o.title).Style(s.FontWeight(s.Bold), s.FontSize(tk.FontLG), s.TextColor(o.tone))
 				if o.subtitle != "" {
-					ui.Text(c, o.subtitle).FontSize(tk.FontSM).TextColor(tk.Muted)
+					ui.Text(o.subtitle).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 				}
 			})
 			if o.body != nil {
-				ui.Divider(c)
+				ui.Divider()
 				o.body()
 			}
 			if o.actions != nil {
-				ui.Divider(c)
-				ui.Row(c).FillWidth().Gap(tk.Space(2)).Justify(ui.End).Children(o.actions)
+				ui.Divider()
+				ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(2)), s.Justify(s.End)).Children(o.actions)
 			}
 		})
 	})
@@ -48,17 +58,15 @@ func showDialog(c *ui.Context, open *bool, o dialogOptions) {
 
 // dialogCard 是模态正文的滚动卡片：Surface 底、圆角边框、内边距；
 // 右侧留 14px 给覆盖式滚动条，正文不会画到滚动条下面。
-func dialogCard(c *ui.Context, key string, maxHeight float32, body func()) {
-	tk := appTokens(c)
-	ui.Scroll(c.Key(key)).FillWidth().MaxHeight(maxHeight).
-		Padding(tk.Space(3), tk.Space(3.5)).
-		Background(tk.Surface).Radius(tk.RowRadius).Border(1, tk.Border).
+func dialogCard(key string, maxHeight float32, body func()) {
+	tk := appTokens()
+	ui.ScrollView().Key(key).Style(s.Width(s.Fill), s.MaxHeight(maxHeight), s.Padding(tk.Space(3), tk.Space(3.5)), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
 		Children(body)
 }
 
 // dialogMonoLines 逐行渲染 git 原始提示，保留换行与缩进。
-func dialogMonoLines(c *ui.Context, text string, size float32, color ui.Color) {
+func dialogMonoLines(text string, size float32, color s.Color) {
 	for _, line := range strings.Split(text, "\n") {
-		ui.Text(c, line).Font(monoFont()).FontSize(size).TextColor(color).FillWidth()
+		ui.Text(line).Style(s.Font(monoFont()), s.FontSize(size), s.TextColor(color), s.Width(s.Fill))
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/store"
 )
@@ -45,35 +46,47 @@ func (a *application) addTabGroupRule(raw, color string) bool {
 	pattern, err := normalizeTabGroupPattern(raw)
 	if err != nil {
 		p.err = err.Error()
+		a.bump()
 		return false
 	}
 	if !tabColorValid(color) {
 		p.err = "请选择颜色"
+		a.bump()
 		return false
 	}
 	for i := range a.cfg.TabGroups {
 		if a.cfg.TabGroups[i].Path == pattern {
-			a.setTabGroupColor(i, color)
+			a.applyTabGroupColor(i, color)
 			p.path = ""
+			a.bump()
 			return true
 		}
 	}
 	a.cfg.TabGroups = append(a.cfg.TabGroups, store.TabGroup{Path: pattern, Color: color})
 	a.saveConfig()
 	p.path = ""
+	a.bump()
 	return true
 }
 
 // setTabGroupColor 改一条规则的颜色并立即落盘；越界/非法色防御性忽略。
 func (a *application) setTabGroupColor(i int, color string) {
+	if a.applyTabGroupColor(i, color) {
+		a.bump()
+	}
+}
+
+// applyTabGroupColor 只改内存与磁盘，刷新由调用方统一做一次。
+func (a *application) applyTabGroupColor(i int, color string) bool {
 	if i < 0 || i >= len(a.cfg.TabGroups) || !tabColorValid(color) {
-		return
+		return false
 	}
 	if a.cfg.TabGroups[i].Color == color {
-		return
+		return false
 	}
 	a.cfg.TabGroups[i].Color = color
 	a.saveConfig()
+	return true
 }
 
 // removeTabGroupRule 删除一条规则并立即落盘。
@@ -83,43 +96,49 @@ func (a *application) removeTabGroupRule(i int) {
 	}
 	a.cfg.TabGroups = append(a.cfg.TabGroups[:i], a.cfg.TabGroups[i+1:]...)
 	a.saveConfig()
+	a.bump()
 }
 
 // tabGroupDialog 是规则管理模态：列表 + 新增行，修改即时写 config.json。
 // 挂在 application 而不是 workspace：规则跨 tab 共享，模态不随切 tab 消失。
-func tabGroupDialog(c *ui.Context, a *application) {
+func tabGroupDialog(a *application) {
 	p := &a.tabGroups
 	if !p.open {
 		return
 	}
-	tk := appTokens(c)
-	showDialog(c, &p.open, dialogOptions{
+	tk := appTokens()
+	open := ui.NewSignal(true)
+	ui.Watch(open.Get, func(v, _ bool) {
+		if !v {
+			p.open = false
+			a.bump()
+		}
+	})
+	showDialog(open, dialogOptions{
 		title:    "自动配色规则",
 		subtitle: "按标签页根路径匹配：* 单层、? 单字符、[] 字符类、** 任意层（含自身）；不含 ** 只匹配路径本身，手动颜色优先。",
 		tone:     tk.Text,
 		width:    760,
 		body: func() {
-			tabGroupDialogBody(c, tk, a)
+			tabGroupDialogBody(tk, a)
 		},
 		actions: func() {
-			if ui.PrimaryButton(c, "关闭").Clicked() {
-				p.open = false
-			}
+			ui.PrimaryButton("关闭").OnClick(func() { open.Set(false) })
 		},
 	})
 }
 
-func tabGroupDialogBody(c *ui.Context, tk tokens, a *application) {
+func tabGroupDialogBody(tk tokens, a *application) {
 	p := &a.tabGroups
-	ui.Column(c).FillWidth().Gap(tk.Space(2)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(2))).Children(func() {
 		if len(a.cfg.TabGroups) == 0 {
-			ui.Text(c, "还没有规则。添加后，匹配路径的标签页会自动显示颜色。").
-				FontSize(tk.FontSM).TextColor(tk.Muted)
+			ui.Text("还没有规则。添加后，匹配路径的标签页会自动显示颜色。").
+				Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 		} else {
-			dialogCard(c, "tab-group-rules", 300, func() {
-				ui.Column(c).FillWidth().Gap(tk.Space(1)).Children(func() {
+			dialogCard("tab-group-rules", 300, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
 					for i := range a.cfg.TabGroups {
-						tabGroupRuleRow(c, tk, a, i)
+						tabGroupRuleRow(tk, a, i)
 					}
 				})
 			})
@@ -134,70 +153,70 @@ func tabGroupDialogBody(c *ui.Context, tk tokens, a *application) {
 			}
 			p.deletePath = ""
 		}
-		ui.Divider(c)
-		ui.Row(c).FillWidth().Gap(tk.Space(1.5)).AlignItems(ui.Center).Children(func() {
-			inp := ui.TextInputBase(c.Key("tab-group-path"), &p.path).
-				Placeholder("路径，支持 * ? [] **").
-				Height(28).Padding(0, 8).Radius(tk.RowRadius).
-				FontSize(tk.FontSM).Background(tk.Background).Border(1, tk.Border).
-				Grow(1).Label("规则路径")
-			if inp.Changed() {
+		ui.Divider()
+		ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+			path := ui.NewSignal(p.path)
+			inp := ui.TextInputBase(path).Placeholder("路径，支持 * ? [] **")
+			inp.OnChange(func() {
+				p.path = path.Peek()
 				p.err = ""
-			}
-			if inp.Submitted() {
-				a.addTabGroupRule(p.path, p.color)
-			}
-			tabGroupColorDots(c, tk, p.color, "新规则颜色 ", func(key string) {
-				p.color = key
 			})
-			if ui.Button(c, "添加").Clicked() {
+			inp.OnSubmit(func() {
 				a.addTabGroupRule(p.path, p.color)
-			}
+			})
+			inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Grow(1)).
+				Key("tab-group-path").Label("规则路径")
+			tabGroupColorDots(tk, p.color, "新规则颜色 ", func(key string) {
+				p.color = key
+				a.bump()
+			})
+			ui.Button("添加").OnClick(func() {
+				a.addTabGroupRule(p.path, p.color)
+			})
 		})
 		if p.err != "" {
-			ui.Text(c, p.err).FontSize(tk.FontSM).TextColor(tk.Danger)
+			ui.Text(p.err).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Danger))
 		}
 	})
 }
 
 // tabGroupRuleRow 是一条规则的展示行：色点 + 路径 + 颜色选择 + 删除。
 // 路径不做内联编辑，改路径走删除重加，避免每行一个输入框的焦点状态。
-func tabGroupRuleRow(c *ui.Context, tk tokens, a *application, i int) {
+func tabGroupRuleRow(tk tokens, a *application, i int) {
 	rule := a.cfg.TabGroups[i]
-	ui.Row(c).FillWidth().Height(26).Gap(tk.Space(1.5)).AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		color, _ := tk.tabColor(rule.Color)
-		ui.Box(c).Size(10, 10).Radius(5).Background(color).Shrink(0)
-		ui.Text(c, rule.Path).Font(monoFont()).FontSize(tk.FontSM).
-			SingleLine().TruncateMiddle().Grow(1).Tooltip(rule.Path)
-		tabGroupColorDots(c, tk, rule.Color, "规则颜色 "+rule.Path+" ", func(key string) {
+		ui.Box().Style(s.Width(10), s.Height(10)).Style(s.Radius(5), s.Background(color), s.NoShrink(true))
+		ui.Text(rule.Path).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.SingleLine(true), s.Grow(1)).TruncateMiddle().Tooltip(rule.Path)
+		tabGroupColorDots(tk, rule.Color, "规则颜色 "+rule.Path+" ", func(key string) {
 			a.setTabGroupColor(i, key)
 		})
-		del := ui.ButtonBase(c).Label("删除规则 "+rule.Path).Size(18, 18).Radius(4).Shrink(0)
+		del := ui.ButtonBase().Label("删除规则 "+rule.Path).Style(s.Width(18), s.Height(18)).Style(s.Radius(4), s.NoShrink(true))
 		del.Children(func() {
-			ui.Text(c, "×").FontSize(tk.FontSM).TextColor(tk.Muted)
+			ui.Text("×").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 		})
-		if del.Clicked() {
-			a.tabGroups.deletePath = rule.Path
-		}
+		del.OnClick(func() { a.removeTabGroupRule(i) })
 	})
 }
 
 // tabGroupColorDots 是 7 个预设色的色点选择器：选中色加深底，点击即选。
 // labelPrefix 让每行/新增行的按钮在无障碍与测试里有唯一名字。
-func tabGroupColorDots(c *ui.Context, tk tokens, selected, labelPrefix string, onPick func(string)) {
-	ui.Row(c).Gap(tk.Space(0.75)).AlignItems(ui.Center).Shrink(0).Children(func() {
+func tabGroupColorDots(tk tokens, selected, labelPrefix string, onPick func(string)) {
+	ui.Row().Style(s.Gap(tk.Space(0.75)), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		for _, opt := range tabColorPresets {
 			color, _ := tk.tabColor(opt.key)
-			btn := ui.ButtonBase(c).Label(labelPrefix+opt.label).Size(18, 18).Radius(9).Shrink(0)
+			bg := s.Attr{}
 			if selected == opt.key {
-				btn.Background(tk.Text.Alpha(0.14))
+				bg = s.Background(tk.Text.Alpha(0.14))
 			}
+			btn := ui.ButtonBase().Label(labelPrefix+opt.label).
+				Style(s.Width(18), s.Height(18), s.Radius(9), s.NoShrink(true), bg)
 			btn.Children(func() {
-				ui.Box(c).Size(10, 10).Radius(5).Background(color)
+				ui.Box().Style(s.Width(10), s.Height(10), s.Radius(5), s.Background(color))
 			})
-			if btn.Clicked() {
+			btn.OnClick(func() {
 				onPick(opt.key)
-			}
+			})
 		}
 	})
 }

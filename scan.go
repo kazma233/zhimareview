@@ -22,6 +22,12 @@ func (ws *workspace) rescanWith(dir string, done func()) {
 		return
 	}
 	ws.scanning = true
+	ws.scanSeq++
+	seq := ws.scanSeq
+	if len(ws.repos) == 0 {
+		// 空态文案要立刻从「没有仓库」切到「扫描中…」。
+		bumpSig(&ws.projects.structureRev)
+	}
 	// 扫描可由对话框回调触发（不在渲染帧内），置旗标后主动请求重绘
 	ws.app.invalidate()
 	loadAsync(ws, func() scanResult {
@@ -30,7 +36,7 @@ func (ws *workspace) rescanWith(dir string, done func()) {
 		return scanResult{found: found, changes: r.Changes, failed: r.Failed}
 	}, func(r scanResult) {
 		// 读取失败的仓库沿用上一版条目：失败不等于改动消失
-		ws.applyScanState(dir, r.found, carriedChanges(ws.changes, r.found, r.changes, r.failed))
+		ws.applyScanStateSeq(seq, dir, r.found, carriedChanges(ws.changes, r.found, r.changes, r.failed))
 		if done != nil {
 			done()
 		}
@@ -72,7 +78,14 @@ func carriedChanges(previous []git.Change, found []git.Repo, fresh []git.Change,
 // 和当前一致（例行重扫没扫出新东西）时只清过程状态，不动数据与派生——
 // 重读-比对-落地，改动树/目录行的整表重建对用户是纯闪烁。
 func (ws *workspace) applyScanState(dir string, found []git.Repo, changes []git.Change) {
-	if ws.root != dir || ws.mode != "work" {
+	ws.applyScanStateSeq(ws.scanSeq, dir, found, changes)
+}
+
+// applyScanStateSeq 是带扫描世代的落地入口：同一根目录可能有手动刷新、
+// 焦点刷新与 watch 兜底三轮在途，旧轮次的结果不能覆盖新轮次；测试直接
+// 调 applyScanState 时用当前世代，等价于同步扫描。
+func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo, changes []git.Change) {
+	if seq != ws.scanSeq || ws.root != dir || ws.mode != "work" {
 		return
 	}
 	changed := !slices.Equal(ws.repos, found) || !slices.Equal(ws.changes, changes)
@@ -105,13 +118,26 @@ func (ws *workspace) applyScanState(dir string, found []git.Repo, changes []git.
 			ws.invalidateCommits()
 			if ws.mainTab == 1 {
 				ws.projects.reveal = true
+				bumpSig(&ws.projects.structureRev)
 				ws.loadCommits()
 			}
 		}
 	}
 	if changed {
 		ws.applyChangedModel()
+	} else {
+		// 扫描结束但模型没变：「刷新中…」仍要退回计数，项目与 diff 头行
+		// 都靠各自面板 rev 重算。
+		bumpSig(&ws.tree.rev)
+		bumpSig(&ws.projects.rev)
 	}
+	// 卡片列表按结构信号重建：空态文案随 scanning 变，reveal 需要重跑滚入。
+	if len(ws.repos) == 0 || ws.projects.reveal {
+		bumpSig(&ws.projects.structureRev)
+	}
+	// 扫描期间到达的 watch 提示排在扫描之后补采：全量快照可能早于这些
+	// 事件，不补会把刚发生的改动留到下一轮。
+	ws.flushCollectPending(dir)
 }
 
 // applyChangedModel 是改动模型变更后的统一收尾：先重建派生（reconcile
@@ -121,6 +147,9 @@ func (ws *workspace) applyChangedModel() {
 	ws.rebuildDerived()
 	ws.reconcileOpenDiff()
 	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.tree.rev)
+	bumpSig(&ws.dirs.rev)
+	bumpSig(&ws.projects.rev)
 }
 
 // rebuildDerived 重建派生数据：模型索引（changeByAbs）与各视图的派生
@@ -131,6 +160,8 @@ func (ws *workspace) rebuildDerived() {
 	ws.changeByAbs = buildChangeByAbs(ws.changes)
 	ws.tree.rebuild(ws.root, ws.repos, ws.changes)
 	ws.projects.rebuild(ws)
+	bumpSig(&ws.tree.rev)
+	bumpSig(&ws.projects.rev)
 }
 
 // buildChangeByAbs 建文件改动索引（abs = RepoPath/Path → 改动）。同文件
@@ -267,6 +298,11 @@ func (ws *workspace) switchActiveRepo(path string) {
 	ws.activeRepo = path
 	// 历史页切项目：把对应卡片滚入可视区
 	ws.projects.reveal = ws.mainTab == 1
+	// 卡片高亮跟随 activeRepo；项目区按信号刷新，不重建整个工作区
+	bumpSig(&ws.projects.rev)
+	if ws.projects.reveal {
+		bumpSig(&ws.projects.structureRev)
+	}
 	// 换仓库即作废旧仓库的全部在途加载与选中（世代前移）
 	ws.invalidateCommits()
 	if ws.mainTab == 1 {

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"zhimareview/internal/fsx"
 )
 
 const gitTimeout = 2 * time.Minute
@@ -43,8 +45,20 @@ var gitPath = sync.OnceValue(func() string {
 
 // Run 执行 git 命令返回 stdout；非零退出与超时都返回错误，错误信息带 stderr 前 3 个参数。
 // core.quotePath=false 让非 ASCII 路径按 UTF-8 原样返回，不转八进制转义。
+// 目录以 ssh:// 规格开头即路由远程 exec（连接经 fsx 注册表查找）。
 func Run(dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	return RunContext(context.Background(), dir, args...)
+}
+
+// RunContext 是 Run 的可取消版本：搜索等可被新输入取代的后台读用它，
+// 用户改写查询时直接终止旧 git 进程，而不是等它扫完再丢弃结果。
+// 远程路径的取消经 runRemote 关闭 ssh session channel：客户端立即放弃
+// 等待，真实 sshd 会随之终止远端子进程。
+func RunContext(ctx context.Context, dir string, args ...string) (string, error) {
+	if r, pure, perr := fsx.ParseRoot(dir); perr == nil && r != nil {
+		return runRemote(ctx, r, pure, args)
+	}
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gitPath(), append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = dir
@@ -112,7 +126,22 @@ func IsBinaryDiff(repoPath, path string, staged bool) (bool, error) {
 }
 
 // ReadWorktreeFile 读工作区文件；不存在（已删除）时 found=false。
+// ssh:// 规格路径走远程 SFTP 读（NoSuchFile 等价「已删除」）。
 func ReadWorktreeFile(repoPath, path string) (string, bool, error) {
+	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
+		conn := fsx.RemoteConn(r)
+		if conn == nil {
+			return "", false, fmt.Errorf("read worktree file — 远程未连接")
+		}
+		data, err := conn.ReadFile(dir + "/" + path)
+		if err != nil {
+			if isNoSuchFile(err) {
+				return "", false, nil
+			}
+			return "", false, err
+		}
+		return string(data), true, nil
+	}
 	data, err := os.ReadFile(repoPath + "/" + path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -125,16 +154,36 @@ func ReadWorktreeFile(repoPath, path string) (string, bool, error) {
 
 // WriteWorktreeFile 写工作区文件（逐 hunk 还原的落盘通道）。
 func WriteWorktreeFile(repoPath, path, content string) error {
+	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
+		conn := fsx.RemoteConn(r)
+		if conn == nil {
+			return fmt.Errorf("write worktree file — 远程未连接")
+		}
+		return conn.WriteFile(dir+"/"+path, []byte(content))
+	}
 	return os.WriteFile(repoPath+"/"+path, []byte(content), 0o644)
 }
 
 // RemoveWorktreeFile 删工作区文件（还原未跟踪文件即删除）；不存在视为已删。
 func RemoveWorktreeFile(repoPath, path string) error {
+	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
+		conn := fsx.RemoteConn(r)
+		if conn == nil {
+			return fmt.Errorf("remove worktree file — 远程未连接")
+		}
+		return conn.Remove(dir + "/" + path)
+	}
 	err := os.Remove(repoPath + "/" + path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
+}
+
+// isNoSuchFile 判定 SFTP 的「文件不存在」：pkg/sftp 会把 NoSuchFile
+// 规范化成 os.ErrNotExist，与本地 os.ReadFile 的 NotExist 同口径。
+func isNoSuchFile(err error) bool {
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // writeMu 序列化本进程内的 git 写操作：index 是仓库级全局资源，

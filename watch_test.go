@@ -105,7 +105,7 @@ func TestHandleFsEventsClosesGoneDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -139,7 +139,7 @@ func TestHandleFsEventsFullHintSkipsCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
@@ -175,7 +175,7 @@ func TestMergeChangesSkipsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 	"zhimareview/internal/store"
@@ -13,6 +14,19 @@ import (
 
 // tab 条的渲染与交互（NewTester 渲染真实视图树）。headless 下 c.TitleBar()
 // 是零值，走兜底高度，红绿灯留白逻辑不参与断言。
+
+// doubleClickTab 用带 Clicks=2 的按下模拟真实双击（1.0 的 Tester 不再把
+// 两次独立 Click 合成双击）。
+func doubleClickTab(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	r, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("double click: %q not found", label)
+	}
+	p := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.PressButton(p, 0, 2)
+	tt.Release(p)
+}
 
 func tabApp(t *testing.T) (*application, *ui.Tester) {
 	t.Helper()
@@ -25,7 +39,7 @@ func tabApp(t *testing.T) (*application, *ui.Tester) {
 
 // countColorBarPixels 统计 tab 底部色条区域中目标色的像素数；视觉断言
 // 共用同一扫描范围，避免每个测试各写一份几何。
-func countColorBarPixels(t *testing.T, tt *ui.Tester, label, close ui.Rect, want ui.Color) int {
+func countColorBarPixels(t *testing.T, tt *ui.Tester, label, close ui.Rect, want s.Color) int {
 	t.Helper()
 	img := tt.Image()
 	n := 0
@@ -142,11 +156,7 @@ func TestTabTitleAndTooltip(t *testing.T) {
 // 双击标签进入内联编辑：首帧聚焦并全选，输入替换原名，Enter 提交并落会话。
 func TestTabBarDoubleClickRenames(t *testing.T) {
 	a, tt := tabApp(t)
-	for range 2 {
-		if err := tt.Click("projA"); err != nil {
-			t.Fatalf("click tab: %v", err)
-		}
-	}
+	doubleClickTab(t, tt, "projA")
 	tt.Frame()
 	tt.Frame()
 	if !a.tabs[0].tabMeta.renaming {
@@ -175,11 +185,7 @@ func TestTabBarDoubleClickRenames(t *testing.T) {
 // 切换 tab 的快捷键。
 func TestTabBarRenameKeepsArrowsInInput(t *testing.T) {
 	a, tt := tabApp(t)
-	for range 2 {
-		if err := tt.Click("sandbox"); err != nil {
-			t.Fatalf("click sandbox: %v", err)
-		}
-	}
+	doubleClickTab(t, tt, "sandbox")
 	tt.Frame()
 	tt.Frame()
 	if a.active != 1 || !a.tabs[1].tabMeta.renaming {
@@ -236,6 +242,7 @@ func TestTabBarCopyNameFromMenu(t *testing.T) {
 	}
 
 	a.tabs[0].tabMeta.name = "前端"
+	a.bump()
 	tt.Frame()
 	if err := tt.RightClick("前端"); err != nil {
 		t.Fatalf("right click renamed tab: %v", err)
@@ -274,7 +281,7 @@ func TestTabBarColorMenuPaintsBottomBar(t *testing.T) {
 	if !ok {
 		t.Fatalf("close button not found")
 	}
-	want := ui.Hex("#ef4444")
+	want := s.Hex("#ef4444")
 	if found := countColorBarPixels(t, tt, label, close, want); found < 10 {
 		t.Fatalf("color bar not painted: %d matching pixels", found)
 	}
@@ -309,6 +316,7 @@ func TestTabBarColorMenuPaintsBottomBar(t *testing.T) {
 func TestTabBarGroupRuleColor(t *testing.T) {
 	a, tt := tabApp(t)
 	a.cfg.TabGroups = []store.TabGroup{{Path: "/tmp/**", Color: tabColorGreen}}
+	a.bump()
 	tt.Frame()
 	tt.Frame()
 	ws := a.tabs[0]
@@ -323,7 +331,7 @@ func TestTabBarGroupRuleColor(t *testing.T) {
 	if !ok {
 		t.Fatalf("close button not found")
 	}
-	want := ui.Hex("#10b981")
+	want := s.Hex("#10b981")
 	if found := countColorBarPixels(t, tt, label, close, want); found < 10 {
 		t.Fatalf("rule color bar not painted: %d matching pixels", found)
 	}
@@ -405,11 +413,7 @@ func TestTabBarGroupDialogEditsRules(t *testing.T) {
 // 失焦提交重命名：点别的 tab 时草稿落地，切换照常发生。
 func TestTabBarRenameBlurCommits(t *testing.T) {
 	a, tt := tabApp(t)
-	for range 2 {
-		if err := tt.Click("projA"); err != nil {
-			t.Fatalf("click tab: %v", err)
-		}
-	}
+	doubleClickTab(t, tt, "projA")
 	tt.Frame()
 	tt.Frame()
 	tt.Type("新名")
@@ -432,11 +436,7 @@ func TestTabBarRenameBlurCommits(t *testing.T) {
 // 清空草稿提交恢复自动名（会话不存空名以外的冗余覆盖）。
 func TestTabBarRenameEmptyRestoresAuto(t *testing.T) {
 	a, tt := tabApp(t)
-	for range 2 {
-		if err := tt.Click("projA"); err != nil {
-			t.Fatalf("click tab: %v", err)
-		}
-	}
+	doubleClickTab(t, tt, "projA")
 	tt.Frame()
 	tt.Frame()
 	tt.Key(0, ui.KeyBackspace) // 首帧已全选，退格清空
@@ -453,20 +453,20 @@ func TestTabBarRenameEmptyRestoresAuto(t *testing.T) {
 // active 与 lastsActive 跟着 workspace 走，会话顺序同步。
 func TestTabBarDragReorders(t *testing.T) {
 	a, tt := tabApp(t)
-	from, ok := tt.Find("projA")
+	from, ok := tt.Find("标签页 projA")
 	if !ok {
 		t.Fatalf("source tab not found")
 	}
-	to, ok := tt.Find("sandbox")
+	to, ok := tt.Find("标签页 sandbox")
 	if !ok {
 		t.Fatalf("target tab not found")
 	}
-	tt.Press(from.X+from.W/2, from.Y+from.H/2)
-	for k := 1; k <= 4; k++ {
-		f := float32(k) / 4
-		tt.Move(from.X+(to.X-from.X)*f, from.Y+(to.Y-from.Y)*f)
-	}
-	tt.Release(to.X+to.W/2, to.Y+to.H/2)
+	start := ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2}
+	end := ui.Point{X: to.X + to.W/2, Y: to.Y + to.H/2}
+	tt.Press(start, 0)
+	tt.MoveTo(ui.Point{X: start.X + 8, Y: start.Y + 8})
+	tt.MoveTo(end)
+	tt.Release(end)
 	tt.Frame()
 	tt.Frame()
 	if got := rootsOf(a); !slices.Equal(got, []string{"/tmp/sandbox", "/tmp/projA"}) {
@@ -477,5 +477,76 @@ func TestTabBarDragReorders(t *testing.T) {
 	}
 	if sess := a.sessionState(); sess.Active != 1 || sess.Tabs[0].Root != "/tmp/sandbox" {
 		t.Fatalf("session = %+v", sess)
+	}
+}
+
+// 拖拽排序由框架接管：拖动的 tab 落地后成为选中项（系统 tab 条语义）。
+func TestTabBarDragChoosesDragged(t *testing.T) {
+	a, tt := tabApp(t)
+	from, ok := tt.Find("标签页 sandbox")
+	if !ok {
+		t.Fatalf("dragged tab not found")
+	}
+	to, ok := tt.Find("标签页 projA")
+	if !ok {
+		t.Fatalf("target tab not found")
+	}
+	start := ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2}
+	// 落在 projA 左半侧：插到它之前，sandbox 成为第一项。
+	end := ui.Point{X: to.X + to.W/4, Y: to.Y + to.H/2}
+	tt.Press(start, 0)
+	tt.MoveTo(ui.Point{X: start.X + 8, Y: start.Y + 8})
+	tt.MoveTo(end)
+	tt.Release(end)
+	tt.Frame()
+	tt.Frame()
+	if got := rootsOf(a); !slices.Equal(got, []string{"/tmp/sandbox", "/tmp/projA"}) {
+		t.Fatalf("tabs = %v, want [/tmp/sandbox /tmp/projA]", got)
+	}
+	if a.active != 0 || a.tabs[a.active].root != "/tmp/sandbox" {
+		t.Fatalf("active = %d, want dragged sandbox at 0", a.active)
+	}
+	if !tt.HasText("/tmp/sandbox") {
+		t.Fatalf("content did not follow dragged tab")
+	}
+}
+
+// 框架 OnClose 接管的键盘路径：焦点在 tab 上按 Delete/Backspace 关闭。
+func TestTabBarCloseFocusedViaDelete(t *testing.T) {
+	a, tt := tabApp(t)
+	if err := tt.Focus("标签页 sandbox"); err != nil {
+		t.Fatalf("focus tab: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyDelete)
+	tt.Frame()
+	tt.Frame()
+	if len(a.tabs) != 1 || a.tabs[0].root != "/tmp/projA" || a.active != 0 {
+		t.Fatalf("after Delete: %d tabs active %d", len(a.tabs), a.active)
+	}
+	if !tt.Focused("标签页 projA") {
+		t.Fatalf("focus did not move to the tab chosen next")
+	}
+}
+
+// 连续切 tab：内容必须每次跟随选中项，不能因为 active 镜像晚一拍或
+// tab 条整条重建而显示上一个项目。
+func TestTabBarSwitchContentStable(t *testing.T) {
+	_, tt := tabApp(t)
+	for range 3 {
+		if err := tt.Click("sandbox"); err != nil {
+			t.Fatalf("click sandbox: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("/tmp/sandbox") {
+			t.Fatalf("sandbox content missing: %q", tt.Texts())
+		}
+		if err := tt.Click("projA"); err != nil {
+			t.Fatalf("click projA: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("/tmp/projA") {
+			t.Fatalf("projA content missing: %q", tt.Texts())
+		}
 	}
 }

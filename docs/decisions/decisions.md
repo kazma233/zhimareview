@@ -2,6 +2,34 @@
 
 2026-11-15 起，经 grilling 钉死后实施。
 
+> 2026-12-07：UI 层迁移到 MyGo 1.0.0-beta.4（retained/signal）。文中 0.11 时代的
+> `c.Key`、列表 `Changed()`、帧内入队/flush 等描述属于历史决策背景，当前实现以
+> `docs/architecture.md` 为准。
+>
+> 2026-12-08：依赖升级到 MyGo 1.0.0-beta.6；beta.5/6 是稳定性修复，无 API 迁移。
+>
+> 2026-12-11：依赖升级到 MyGo 1.0.0-beta.11；beta.7–11 无本项目所用 API 的
+> 破坏性变更。tab 拖拽排序与关闭钮改用框架 `TabsBase.Reorder`/`OnClose`；
+> 统一/分栏切换复用同一 `DiffState`（beta.7 修复重挂绘制），内容变化仍换新
+> 状态以重置会话态。`go build`、`go vet`、`go tool mygo vet`、
+> `go test -race ./...` 与 `go tool mygo build` 均通过；窗口内渲染与交互需人工冒烟。
+>
+> 2026-12-13：依赖升级到 MyGo 1.0.0-beta.12；无本项目所用 API 的破坏性变更。
+> `go build`、`go tool mygo vet`、`go test ./...` 通过。全量测试暴露的 4 个
+> 失败经 beta.11 A/B 对照确认为既有 Windows 环境问题（夹具缺 autocrlf 钉死、
+> home 展开期望未归一、分页断言依赖视口行数），已一并修复，与升级无关。
+> 窗口内渲染与交互需人工冒烟。
+>
+> 2026-12-14：依赖升级到 MyGo 1.0.0-beta.13；无本项目所用 API 的破坏性变更。
+> 同时收拢三处自写控件：项目卡 pull 分裂按钮改用 `ui.SplitButton`（分段、键盘
+> 焦点与无障碍语义归框架）；分组标题改用 `ui.List.Header`（滚动时钉在顶部，
+> 标题行不进键盘选区，箭头改为可聚焦按钮保留开合入口）；全局搜索输入框改用
+> `ui.SearchField`（放大镜/清空钮/Esc 清词归框架，清空钮随词出现，Esc 语义改为
+> 先清词、空框再关闭）。`editor.WrapIndent`、`DiffState.ScrollX` 等 beta.13
+> 新能力暂未使用。`Grow(1)` + `FitContent` 在 beta.13 仍复现撑高，提交详情继续
+> 不叠加 Grow。`go build`、`go vet`、`go tool mygo vet`、`go test -race ./...`
+> 与 `go tool mygo build` 均通过。窗口内渲染与交互需人工冒烟。
+
 ## 项目定位
 
 唯一动机：**同时看多个根目录**。界面形态 native UI（无 webview，启动即开窗）。
@@ -29,7 +57,25 @@
   行内独立小按钮（吃掉该点击=不改变选中，Finder 披露三角语义）。行的可点动作
   一律走列表 Changed 回调，行内不放整行按钮。有状态控件构建前统一加 `c.Key`
   （Tabs/Segmented/Combobox/TextInput/Split/两棵树）。
-- **目录选择**：系统对话框（`mygo.Dialog.Open{Directory:true}`）。
+- **目录选择**（2026-12-17 修订，替代「系统对话框 `mygo.Dialog.Open{Directory:true}`」）：
+  应用内自定义选择器（dirpicker.go，模态走 showDialog 骨架），目录读取一律经
+  `internal/fsx` 传输抽象（本地实现包 `os.*`）——SSH 远程浏览换实现不动选择器，
+  是远程支持计划的第一片（BDD 见 docs/context/bdd-dirpicker.md）。可见口径与
+  目录树共用 `visibleEntry`（symlink 不解析、.git 不展示），不在选择器里另立规则。
+- **SSH 远程只读浏览**（2026-12-17，远程支持计划第二片，BDD 见 docs/context/bdd-ssh-remote.md）：
+  目录/文件读取走 `fsx.SSH`（SFTP），新直接依赖 `github.com/pkg/sftp`（`x/crypto` 由
+  间接转直接）。边界钉死：认证只做密码 + 默认密钥（agent 因 Windows 管道需额外
+  依赖不做，加密私钥口令明确报错）；密码不落任何状态，密码型远程重连必须再过
+  连接模态（2026-12-17 修订：重连失败自动打开连接模态并预填目标，成功后直接
+  进入目标根，不落死端错误弹窗）；unknown-host 指纹确认的信任仅本次连接、
+  不写 known_hosts；主机密钥
+  记录不符（轮换）经用户显式确认后更新 known_hosts 记录并连接（2026-12-17 补充，
+  用户决策：二次确认后由用户决定，替换最初的「不匹配一律拒绝」）；远程下不启动
+  watch 与 git（状态/diff/历史/搜索按无仓库空态，后续切片接 git-over-SSH）。
+  会话/最近列表的远程根编码为 `ssh://` 规格，凭据永不编码在内。
+  2026-12-18 切片 3/4 补充：远程 git 与写操作全面接入（见 architecture.md
+  切片 3/4 条目）；远程 tab 的配色规则匹配**剥掉 ssh:// 前缀的远程路径**
+  （用户按远程路径写规则，与本地目录规则同语义）。
 - **单文件持久化**：最近目录用 JSON（`App.Path(PathUserData)`），不引 SQLite。
 - **设计令牌层 theme.go**（2026-11-15 四次决策）：色调三层 + 字号阶梯 + 行度量收敛为
   `tokens` 结构——主色透传 MyGo `Accent`（观感不变）；状态色 4 个固定中调 hex
@@ -86,7 +132,17 @@
   捕获（原 goroutine 内读 allCommits 是潜在竞态）。三个例外不迁：watch 的
   事件泵与兜底循环（长驻循环非管线）、chooseDir 的最近目录持久化
   （headless 故意跳过副作用，迁了测试会写真用户数据）、setTitle/
-  openNewWindow（窗口 API 调用非状态应用）。
+  openNewWindow（窗口 API 调用非状态应用）。**与 ui.Async 的边界
+  （2026-12-14）**：`ui.Async` 是视图生命周期内按 key 取值的 memo，source
+  变化或组件卸载即取消并丢弃结果；本项目的扫描/历史/搜索/文件/diff/状态
+  刷新归 workspace 持久状态，必须跨视图、跨 tab、跨模态开合存活（后台 tab
+  的 scan/watch/fetch 不因切走而停），作废条件也不是单一 key（选中漂移、
+  关闭、同路径内容变化、分区变化），故继续统一走 loadAsync + apply 守卫；
+  仅未来纯视图局部、可随组件丢弃的数据用 `ui.Async`。2026-12-14 补：后台
+  load 的 panic 在管线内转成主线程错误弹窗（apply 不执行），headless 同步
+  路径仍让 panic 直接失败，借 ui.Async 的 panic 语义但不改状态归属。历史页
+  首次/全量加载从 view body 移到切页 Watch、构建后 Post 与搜索 OnChange；
+  `TestHistoryFirstLoadOutsideViewBody` 守 Tester `OwnedWrites` 为空。
 - **workspace 按视图分区拆解（2026-11-17 七次决策）**：61 字段的共享状态球
   拆为根层 + 四个视图分区（值字段，永远在场）：根层留窗口/会话（win/post/
   mode/root/recent）、扫描模型（repos/changes/activeRepo——两条生产者写入，
@@ -264,7 +320,9 @@
   tab 上，删除源后直接在目标原下标插入（向右拖过目标落在其右，向左落在其
   左），拖动中画 2px Accent 插入线；重排按 `*workspace` 身份入队、帧末
   `flushTabOps` 在关闭/新建之后落地，`active`/`lastActive` 按身份重新定位。
-  已知边界：不做拖拽边缘自动滚动，超宽时需先滚到目标附近。重命名用标签内
+  已知边界：不做拖拽边缘自动滚动，超宽时需先滚到目标附近。（2026-12-11 起
+  拖拽排序与关闭钮改由 `TabsBase.Reorder`/`OnClose` 承担，落点语义同
+  `ui.MoveItems`，拖动的 tab 落地即为选中项。）重命名用标签内
   `TextInputBase`（`c.Key(ws)`），双击或右键菜单进入，首帧聚焦并全选；
   Enter/失焦提交（trim，空串或等于自动名时清空覆盖），Esc 取消；输入框按
   上一帧 tab 宽度定宽，减少布局跳动。悬停概况口径：work 态全路径 +
@@ -286,7 +344,9 @@
 
 - **diff 列表按分区组连续排列（2026-11-24 二十二次决策）**：侧栏改动列表拆成
   「已暂存 / 未暂存」两组，组标题行可折叠并显示计数，组内保持现有层级树或
-  平铺布局；untracked 归未暂存。空组不显示标题。干净仓库不再作为空节点出现：
+  平铺布局；untracked 归未暂存。组标题走 `List.Header`，滚动时钉在列表顶部；
+  标题行不进键盘选区，箭头是独立可聚焦按钮，键盘仍可开合。空组不显示标题。
+  干净仓库不再作为空节点出现：
   两组各铺一份会重复，仓库总数由顶栏统计与 tab 悬停承担。行身份随组带分区
   （目录 `cd:<section>:<rel>`、仓库 `cd-repo:<section>:<abs>`，文件 id 原本含
   section），List 的 Key 保持唯一，两组的目录折叠独立；组折叠状态
@@ -305,7 +365,11 @@
   `TestReadStatusDoesNotRefreshIndex`（阴性对照证明夹具有效）、
   `TestHandleFsEventsFullHintSkipsCollect`、`TestCollectChangesDedupsInFlight`
   （手动排干队列模拟异步时序）三测试钉住。兜底扫描对已删除根目录停表
-  （os.Stat 失败即 return，root 在 startWatch 后不可变）。
+  （os.Stat 失败即 return，root 在 startWatch 后不可变）。**2026-12-14
+  修订**：全量扫描与 watch 采集是两条写入路径，扫描在途时采集结果不落
+  模型（仓库并入待采），扫描落地后补采；同根目录可能手动/焦点/兜底扫描
+  重叠，`scanSeq` 只让最新一轮落地。`TestWatchCollectWaitsForScan` 与
+  `TestApplyScanStateDropsStaleGeneration` 钉住两条顺序。
 
 - **tab 自动配色规则（2026-12-02 二十四次决策，2026-12-03 修订匹配语义）**：只做
   颜色标记，不改 tab 顺序/结构；入口是 tab 右键一级项「自动配色规则…」，
@@ -353,8 +417,15 @@
   「扫描中…」，已有模型的重扫保留上一版计数并标「刷新中…」。目录树根层随扫描
   就位，watch 的目录重读不再按侧栏模式门控；读取失败不覆盖缓存，根层失败时
   右栏显示「无法读取目录」及原因，下一次扫描/watch 自动重试。全局搜索从侧栏
-  内嵌改为居中 `ui.Modal` 浮层（Ctrl+Shift+F 或顶栏放大镜唤出）：点结果只收起浮层、保留词与
-  结果，清空钮保留浮层并回焦输入框；内容命中打开文件时切回工作区页。七次决策
+  内嵌改为居中 `ui.Modal` 浮层（Ctrl+Shift+F 或顶栏放大镜唤出）：输入框走
+  `ui.SearchField`（Esc 先清词，空框再关闭），点结果只收起浮层、保留词与
+  结果，清空钮保留浮层并回焦输入框；内容命中打开文件时切回工作区页。结果区
+  用稳定 List，行由 `rowsSig` 更新，`search.rev` 只驱动状态文案，避免快速
+  输入/内容搜索重造整棵结果树；行文本用 `TextHighlight` 标出当前搜索词
+  （大小写不敏感、固定子串），高亮挂在 Text 而非可点击的 List 行上；长内容
+  行围绕首个命中截取并加省略号，避免行尾裁掉命中位置。输入名搜索空闲后
+  首个输入立即跑、连续键入在窗口时钟上防抖 80ms，并取消被新输入取代的 git
+  搜索；跨仓库并发保持 8 换速度，CPU 由防抖和不叠轮次控制。七次决策
   横切字段中的 `sidebarTab`/`sidebarSize` 两项随之失效，`mainTab` 保留。
 
 - **右栏项目卡 + 文件树与仓库切换迁移（2026-12-07 二十七次决策）**：历史页
@@ -371,6 +442,10 @@
   文字。无分支、无上游、上游已删除禁用 pull（读取失败按未知处理），
   卡片显示「…」/「—」/「无分支」。分支状态从 historyPane 移入 repoPane，
   `invalidateCommits` 不再清空；扫描变化/切 tab 标记过期，渲染帧补读，
+  **2026-12-14 修订**：卡片列表的 DynamicOn 只按 `structureRev`（仓库集合/
+  顺序/展示名）重建，状态/忙碌/统计/当前项目在卡片内用绑定跟随 `rev`；
+  初始扫描、空态与 reveal 单独 bump 结构信号。避免状态到达时整列卡片
+  190 节点重造，触发框架 remake 预算诊断。
   手动/焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。扫描发现当前
   项目消失时自动切默认仓库并失效历史。单仓库远程操作
   按卡片仓库执行、不切当前项目，全局串行且与全部 fetch 互斥；失败在卡片
@@ -382,6 +457,33 @@
   右侧目录树口径；二十二次「干净仓库不显示」仍只作用于左栏改动树。
   历史页的 merge 开关同步改为正向语义：默认勾选=展示合并提交，取消勾选
   才隐藏（`showMerges` 取代 `hideMerges`）。
+
+- **目录选择器大目录虚拟化（2026-12-18 二十八次决策）**：dirPickList 从
+  ScrollView 全量建行换虚拟化 `ui.List`，实测先行（决策依据是数据不是直觉）。
+  实测（headless 探针，1180×800，fakeFS 注入 N 条目）：全量建行的落地/重建
+  帧成本随子目录数线性上涨且每次导航都付（正文按 rev 整体重建，每进一层
+  付一次）——reload 帧墙钟 2k=7ms、5k=60ms、10k=171ms、20k=275ms（落地帧
+  20-113-268ms 同量级），真机另加绘制更高；同一 5000 子目录的真实本地
+  ReadDir 仅 3ms、过滤+排序 0.5ms，滚动是纯平移近零成本——瓶颈唯一归因
+  建行，虚拟化正中靶心。换 List 与侧栏目录树同口径（五次决策「文件系统
+  任意大」的虚拟化是硬需求，选择器浏览的就是同一个文件系统，注记里
+  「典型规模数百」的假设被实测推翻：2 击内可达数千子目录的系统目录）。
+  实现钉死：List 不能放进 ScrollView（beta.13 文档：那样退化成全量建行、
+  上限 4096 行），卡片限高即激活虚拟化、List 本体 `Grow(1)` 占卡片剩余高；
+  `RowHeight(36)` 固定行高免逐行测量；行内自绘卡片外观（坑 8 同源：不嵌
+  可点控件，点击归 List 行元素），选中底色由行内 Dynamic 跟随（行底不透明，
+  框架选区高亮会被盖住必须自画）；键盘收进 Select 信号——↑↓/Home/End/
+  首字母跳行归框架，Enter 经自定义 OnKey 进入选中行并清选区（不挂
+  OnActivate：它同时听双击会与行点击重复触发；直接聚焦某行时 Enter 走框架
+  activateKey 的行激活，与 OnKey 两条路都落到 dirPickEnter，单飞兜住重复）；
+  key 带 cur 换目录重挂回顶部；数据源闭包直读 `p.entries`（前提：正文按
+  rev 整体重建、每次落地新建 List；若将来改信号增量更新必须换 Signal
+  数据源）。UX 变化两项：行键盘可达性从「逐行 Tab」变「列表单焦点 +
+  ↑↓ + Enter」；行间 2px 空隙改为行框紧贴（卡片边框相接）。**待真机冒烟
+  （unverified）**：滚动流畅度、选中高亮观感、行框紧贴的视觉、远程大目录
+  实际读取体验。测试：dirpicker_test 新增虚拟化行为测试（落地帧 Stats.Made
+  上界钉住「不落地全部行」+ 滚动到达末行 + 换目录回顶部）与键盘进入用例；
+  既有 21 个选择器用例全绿。
 
 ## 踩过的坑（后来者必读）
 

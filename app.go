@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/store"
 )
@@ -20,6 +21,12 @@ type application struct {
 	post   func(func())
 	tabs   []*workspace
 	active int
+	// rev 驱动应用壳（tab 条与激活内容）重建；activeSig 是 TabsBase 的选中信号
+	rev       *ui.Signal[int]
+	activeSig *ui.Signal[int]
+	// focusSink 是内容重建前的焦点落点：1.0 的 editor 在卸载后若仍持有
+	// 焦点，下一次 pointerDown 会在 onFocus 里对已清空的 c 调 Post 而崩溃。
+	focusSink ui.Element
 	// userDir 是配置与会话的持久化目录（userDataDir）；空（headless
 	// 测试）= 不读写磁盘
 	userDir string
@@ -30,24 +37,9 @@ type application struct {
 	tabGroups tabGroupsPane
 	// tabScroll 是 tab 滚动区的横向偏移（TrackScroll 契约：状态挂应用，
 	// 跨帧保持滚动位置；tab 增删后越界由滚动容器钳回）
-	tabScroll ui.ScrollState
+	tabScroll *ui.ScrollState
 	// lastActive 是上一次的激活下标：切 tab 时用来关掉旧 tab 的错误弹窗
 	lastActive int
-	// pendingCloses/pendingNew 收集本帧渲染中途的 ×/＋ 点击：构建中途改
-	// a.tabs 会让同帧 range 循环与 TabsBase 的 n 越界（实抓 panic：12 个
-	// tab 关一个，range 仍按旧长度 12 迭代 a.tabs[11]）；索引按帧开始时
-	// 的快照记，tabBar 渲染完 flushTabOps 统一应用
-	pendingCloses []int
-	pendingNew    bool
-	// pendingMoves 是本帧入队的 tab 重排。from/to 按 workspace 身份记录：
-	// 关闭会改变下标，帧末应用时不能再相信入队时的位置。
-	pendingMoves []tabMove
-}
-
-// tabMove 是一次重排：把 from 移到 to 所在的位置。
-type tabMove struct {
-	from *workspace
-	to   *workspace
 }
 
 // app 是应用壳单例：单窗口模型下整个进程只有一个实例，由 openAppWindow
@@ -86,12 +78,16 @@ func (a *application) saveConfig() {
 // workspace（只有根目录，扫描与监听由 openAppWindow 统一启动），激活项
 // 越界归 0；无会话/空会话落单个选择态 tab。
 func restoreApplication(sess *store.Session) *application {
-	a := &application{}
+	a := &application{
+		rev:       ui.NewSignal(0),
+		activeSig: ui.NewSignal(0),
+		tabScroll: ui.NewScrollState(),
+	}
 	if sess != nil {
 		for _, tab := range sess.Tabs {
 			ws := a.newTabWorkspace()
 			ws.root = tab.Root
-			ws.mode = "work"
+			ws.setMode("work")
 			ws.tabMeta.name = tab.Name
 			// 旧会话里的无效色键不阻断自动配色规则；none 与预设色保留
 			if tab.Color == tabColorNone || tabColorValid(tab.Color) {
@@ -110,6 +106,7 @@ func restoreApplication(sess *store.Session) *application {
 		a.tabs = append(a.tabs, a.newTabWorkspace())
 		a.active = 0
 	}
+	a.activeSig.Set(a.active)
 	return a
 }
 
@@ -140,17 +137,31 @@ func openAppWindow() {
 	app.bindWindow(win)
 	win.OnClosed(func() {
 		for _, ws := range app.tabs {
-			ws.stopWatch()
+			ws.shutdown()
 		}
 	})
 	for _, ws := range app.tabs {
-		if ws.mode == "work" {
+		if ws.mode != "work" {
+			ws.loadRecent()
+			continue
+		}
+		// 恢复入口按根规格分流：本地根走监听+扫描（原行为），远程根异步
+		// 建连（凭据不落盘，密码型远程失败回选择态）；无法解析的远程根
+		// （Windows 盘符路径）留在选择态并报错
+		remote, path, perr := parseRootSpec(ws.root)
+		if perr != nil {
+			ws.setErr("无法恢复远程根", perr.Error())
+			ws.loadRecent()
+			continue
+		}
+		if remote == nil {
+			ws.root = path
 			ws.startWatch()
 			// 记下重扫时间：随后的「窗口获得焦点」不再重复扫一遍
 			ws.lastRefresh = time.Now()
-			ws.rescan(ws.root)
+			ws.rescan(path)
 		} else {
-			ws.loadRecent()
+			ws.dialAndEnter(remote, path, "")
 		}
 	}
 	// 窗口获得焦点时刷新当前 tab：外部 git 操作（commit / add / stash）
@@ -179,14 +190,32 @@ func (a *application) bindWindow(win *mygo.Window) {
 	a.win = win
 	a.post = win.Update
 	for _, ws := range a.tabs {
-		ws.post = a.post
+		ws.post = a.postFor(ws)
+	}
+}
+
+// postFor 把 workspace 的后台回调包一层：落地后 bump 各数据面板，
+// 1.0 不再逐帧重读普通字段；文件/diff 内容重载走 loadAsyncView。
+// 取舍声明：这里 bump 的是全部五个数据面板（tree/hist/dirs/search/
+// projects），不是「对应面板」——面板 rows 都挂数据信号，重复 bump 只
+// 是多一次 DynamicOn 求值，不会重造行；按回调逐面板归位要给每条管线
+// 记目的地，收益不抵接线成本，故统一全量。
+func (a *application) postFor(ws *workspace) func(func()) {
+	if a.post == nil {
+		return nil
+	}
+	return func(f func()) {
+		a.post(func() {
+			f()
+			ws.bumpPanes()
+		})
 	}
 }
 
 // newTabWorkspace 构造挂到本应用的选择态 workspace，队列随绑定点同步。
 func (a *application) newTabWorkspace() *workspace {
 	ws := newWorkspace(a)
-	ws.post = a.post
+	ws.post = a.postFor(ws)
 	return ws
 }
 
@@ -195,16 +224,18 @@ func (a *application) newTabWorkspace() *workspace {
 func (a *application) newTab() {
 	for i, ws := range a.tabs {
 		if ws.mode == "pick" {
-			a.active = i
+			a.setActive(i)
 			a.tabChanged()
+			a.bump()
 			return
 		}
 	}
 	ws := a.newTabWorkspace()
 	ws.loadRecent()
 	a.tabs = append(a.tabs, ws)
-	a.active = len(a.tabs) - 1
+	a.setActive(len(a.tabs) - 1)
 	a.tabChanged()
+	a.bump()
 }
 
 // closeTab 关闭第 i 个 tab：停监听、移除。关掉的是最后一个 tab 时补一个
@@ -213,20 +244,30 @@ func (a *application) closeTab(i int) {
 	if i < 0 || i >= len(a.tabs) {
 		return
 	}
-	a.tabs[i].stopWatch()
+	oldActive, oldWS := a.active, a.activeTab()
+	a.tabs[i].shutdown()
 	a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
+	target := oldActive
 	switch {
 	case len(a.tabs) == 0:
 		ws := a.newTabWorkspace()
 		ws.loadRecent()
 		a.tabs = []*workspace{ws}
-		a.active = 0
-	case a.active > i:
-		a.active--
-	case a.active >= len(a.tabs):
-		a.active = len(a.tabs) - 1
+		target = 0
+	case oldActive > i:
+		target = oldActive - 1
+	case oldActive >= len(a.tabs):
+		target = len(a.tabs) - 1
+	}
+	a.setActive(target)
+	// 同下标换成了另一个 workspace：activeSig 的值没变，等值 Set 不会
+	// 唤醒内容绑定，但内容身份已经变了，必须显式唤醒并先落焦点。
+	if target == oldActive && a.activeTab() != oldWS {
+		a.blurContent()
+		a.activeSig.Notify()
 	}
 	a.tabChanged()
+	a.bump()
 }
 
 // tabChanged 是 tab 集合或激活项变化后的统一钩子：窗口标题与会话跟随。
@@ -260,80 +301,47 @@ func (a *application) tabAt(i int) *workspace {
 	return a.tabs[i]
 }
 
-// queueCloseTab/queueNewTab 是帧内 ×/＋ 点击的入口：只入队不改 a.tabs，
-// 由 tabBar 渲染完的 flushTabOps 统一应用（帧内直接改会同帧越界，见
-// pendingCloses 注释）。
-func (a *application) queueCloseTab(i int) {
-	a.pendingCloses = append(a.pendingCloses, i)
-}
-
-// closeActiveTab 是 Cmd/Ctrl+W（应用菜单「关闭标签页」）的入口：与 × 按钮
-// 同一条帧安全路径，只入队，由下一帧 flushTabOps 统一应用；应用菜单 Click
-// 不在帧构建中途，但复用入队路径让 tab 增删只有 flush 一个应用点。
+// closeActiveTab 是 Cmd/Ctrl+W（应用菜单「关闭标签页」）的入口。1.0 的
+// 菜单回调不在构建中途执行，直接落地即可。
 func (a *application) closeActiveTab() {
-	a.queueCloseTab(a.active)
-	a.invalidate()
+	a.closeTab(a.active)
 }
 
-func (a *application) queueNewTab() {
-	a.pendingNew = true
-}
-
-// queueMoveTab 入队一次拖拽重排；应用在帧末（flushTabOps），与关闭/新建
-// 共用唯一落地口，构建中途不改 a.tabs。
-func (a *application) queueMoveTab(from, to *workspace) {
-	if from == nil || to == nil || from == to {
+// moveTab 把 from 移到 to 之前（len(a.tabs) 为末尾），与 TabsBase.Reorder
+// 和 ui.MoveItems 的落点语义一致。Reorder 落地后会选中被拖动的 tab；这里
+// 提前按同一结果更新 active/activeSig，避免 Signal 的等值合并吞掉切换，
+// 也让真正换 tab 时照常走 blur/tabChanged。
+func (a *application) moveTab(from, to int) {
+	if from < 0 || from >= len(a.tabs) || to < 0 || to > len(a.tabs) || to == from || to == from+1 {
 		return
 	}
-	a.pendingMoves = append(a.pendingMoves, tabMove{from: from, to: to})
-}
-
-// moveTab 把 from 放到 to 当前所在的位置。删除源后直接在目标的原下标
-// 插入：向右拖过目标落在目标右侧，向左拖过目标落在目标左侧（越过语义）。
-// active/lastActive 按 workspace 身份重新定位，保证选中的仍是同一个 tab。
-func (a *application) moveTab(fromWS, toWS *workspace) {
-	from := slices.Index(a.tabs, fromWS)
-	to := slices.Index(a.tabs, toWS)
-	if from < 0 || to < 0 || from == to {
+	oldIndex := a.active
+	oldActive := a.activeTab()
+	lastWS := a.tabAt(a.lastActive)
+	draggedWS := a.tabs[from]
+	a.tabs = ui.MoveItems(a.tabs, []int{from}, to)
+	dragged := slices.Index(a.tabs, draggedWS)
+	if oldActive != nil && draggedWS != oldActive {
+		// 拖动非激活 tab：Reorder 会把选中项切到被拖动的 tab。
+		// 下标没变但 workspace 换了时，等值 Set 不会唤醒内容绑定，
+		// 与 closeTab 的同下标换 workspace 一样显式 Notify。
+		a.blurContent()
+		a.lastActive = slices.Index(a.tabs, oldActive)
+		a.active = dragged
+		a.activeSig.Set(dragged)
+		if dragged == oldIndex {
+			a.activeSig.Notify()
+		}
+		a.tabChanged()
 		return
 	}
-	activeWS, lastWS := a.activeTab(), a.tabAt(a.lastActive)
-	moved := a.tabs[from]
-	a.tabs = append(a.tabs[:from], a.tabs[from+1:]...)
-	a.tabs = slices.Insert(a.tabs, to, moved)
-	if activeWS != nil {
-		a.active = slices.Index(a.tabs, activeWS)
-	}
+	// 拖动激活 tab：只换顺序，active 跟着 workspace 换下标。
 	if lastWS != nil {
 		a.lastActive = slices.Index(a.tabs, lastWS)
 	}
-}
-
-// flushTabOps 应用本帧入队的 tab 增删与重排。关闭按降序执行：入队索引
-// 都是帧开始时的快照，先删大索引不会让小索引失效；重排按 workspace 身份
-// 落地，所以放在关闭/新建之后也不会错位。flush 后本帧剩余构建（内容区）
-// 读的是新 tab 集合；TabsBase 本帧仍按旧 n 建了 tab 元素，越界的 ids
-// 槽位为空、选中项由下一帧的 len 钳回，框架侧安全。
-func (a *application) flushTabOps() {
-	if len(a.pendingCloses) == 0 && !a.pendingNew && len(a.pendingMoves) == 0 {
-		return
-	}
-	for i := len(a.pendingCloses) - 1; i >= 0; i-- {
-		a.closeTab(a.pendingCloses[i])
-	}
-	a.pendingCloses = a.pendingCloses[:0]
-	if a.pendingNew {
-		a.pendingNew = false
-		a.newTab()
-	}
-	if len(a.pendingMoves) > 0 {
-		for _, mv := range a.pendingMoves {
-			a.moveTab(mv.from, mv.to)
-		}
-		a.pendingMoves = a.pendingMoves[:0]
-		// 关闭/新建会经 tabChanged 落盘；只有移动时补一次
-		a.saveSession()
-	}
+	a.active = dragged
+	a.activeSig.Set(dragged)
+	a.saveSession()
 }
 
 // activeTab 返回激活 tab；越界防御（closeTab/newTab 之外没有写点）。
@@ -347,22 +355,61 @@ func (a *application) activeTab() *workspace {
 // view 是窗口根视图：自绘标题栏 tab 条 + 激活 tab 的内容（pick/work
 // 两态路由在 workspace.view）。占「剩余高度」必须 Grow 而非 Fill
 // （Fill=父容器 100%，叠加 tab 条行后基数超限，见 docs 坑记录）。
-func (a *application) view(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		tabBar(c, a)
-		ui.Column(c).FillWidth().Grow(1).Children(func() {
-			if ws := a.activeTab(); ws != nil {
-				ws.view(c)
-			}
-		})
-		// 错误弹窗与 fetch 进度模态盖在整窗之上，都归产生它的 tab
-		if ws := a.activeTab(); ws != nil {
-			errDialog(c, ws)
-			fetchAllDialog(c, ws)
+func (a *application) view() {
+	a.ensureSignals()
+	// TabsBase 只写 activeSig；同步纯 Go 镜像并维护标题/会话。
+	ui.Watch(a.activeSig.Get, func(v, prev int) {
+		if v == a.active {
+			return
 		}
-		// 自动配色规则是应用级的，不随 tab 切换丢失
-		tabGroupDialog(c, a)
+		// 切走后旧编辑器会被卸载：先把焦点移到常驻 sink，避免下一次
+		// pointerDown 回调到已清空 c 的旧 editor。
+		a.blurContent()
+		a.active = v
+		a.tabChanged()
 	})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		// tab 集合变化才重建 tab 条；选中观感与标签文字在 tabView 内绑定信号。
+		ui.DynamicOn(a.rev.Get, func(int) { tabBar(a) })
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			// 内容只跟「当前 workspace 指针 + 它的结构版本」：不读 active
+			// 镜像、不经过固定多层的 Dynamic。这样文件/diff 编辑器只有
+			// 这一层重建祖先，MyGo 1.0 的 editor 才能正常量到视口。
+			type contentKey struct {
+				ws  *workspace
+				rev int
+			}
+			ui.DynamicOn(func() contentKey {
+				ws := a.tabAt(a.activeSig.Get())
+				rev := 0
+				if ws != nil && ws.rev != nil {
+					rev = ws.rev.Get()
+				}
+				return contentKey{ws: ws, rev: rev}
+			}, func(k contentKey) {
+				if k.ws == nil {
+					return
+				}
+				k.ws.view()
+				errDialog(k.ws)
+				fetchAllDialog(k.ws)
+			})
+		})
+		// 自动配色规则是应用级的，不随 tab 切换丢失；规则编辑会 bump a.rev。
+		ui.DynamicOn(a.rev.Get, func(int) { tabGroupDialog(a) })
+		ui.Box().
+			Style(s.Position(s.Absolute), s.Width(1), s.Height(1), s.Opacity(0)).
+			Focusable().AccessHidden(true).Label("focus-sink").Ref(&a.focusSink)
+	})
+}
+
+// blurContent 把焦点从即将卸载的内容区移到常驻的隐藏焦点节点；旧 editor
+// 因此能在组件还活着时收到失焦回调。
+func (a *application) blurContent() {
+	if a == nil || !a.focusSink.Valid() {
+		return
+	}
+	a.focusSink.Focus()
 }
 
 // syncTitle 让窗口标题跟随激活 tab：work 态是项目目录名，pick 态是应用名。
@@ -379,7 +426,8 @@ func (a *application) syncTitle() {
 		case ws.tabMeta.name != "":
 			title = ws.tabMeta.name
 		case ws.mode == "work":
-			title = filepath.Base(ws.root)
+			// 远程根剥 ssh:// 前缀：用户看远程路径，不是连接规格
+			title = filepath.Base(ws.pureRoot())
 		}
 	}
 	go a.win.SetTitle(title)
@@ -399,6 +447,7 @@ func (a *application) sessionState() store.Session {
 			active = len(tabs)
 		}
 		tabs = append(tabs, store.Tab{
+			// ws.root 对远程工作区已是 ssh:// 规格，本地是纯路径
 			Root:  ws.root,
 			Name:  ws.tabMeta.name,
 			Color: ws.tabMeta.color,
@@ -430,9 +479,50 @@ func (a *application) focus() {
 	go a.win.Focus()
 }
 
-// invalidate 请求重绘；nil 接收与 headless（无窗口）安全。
+// bump 请求应用壳重建（tab 集合、激活项等）；nil 接收安全。
+func (a *application) bump() {
+	if a == nil {
+		return
+	}
+	a.ensureSignals()
+	a.rev.Set(a.rev.Peek() + 1)
+}
+
+// ensureSignals 为直接构造的 application（测试）补齐信号，避免 nil 解引用。
+func (a *application) ensureSignals() {
+	if a.rev == nil {
+		a.rev = ui.NewSignal(0)
+	}
+	if a.activeSig == nil {
+		a.activeSig = ui.NewSignal(a.active)
+	}
+	if a.tabScroll == nil {
+		a.tabScroll = ui.NewScrollState()
+	}
+}
+
+// setActive 同时更新纯 Go 镜像与 TabsBase 的选中信号。
+func (a *application) setActive(i int) {
+	a.ensureSignals()
+	if i != a.active {
+		// 先落焦点再换激活项：contentKey 的 effect 可能先于 active 的
+		// Watch 卸载旧 editor，事后 blur 就只剩空 context 可回调。
+		a.blurContent()
+	}
+	a.active = i
+	a.activeSig.Set(i)
+}
+
+// invalidate 请求重建：1.0 的 Invalidate 只重绘，不重跑 view，状态必须经
+// 信号驱动。窗口仍收到一次重绘请求，兼容纯绘制变化。
 func (a *application) invalidate() {
-	if a != nil && a.win != nil {
+	if a == nil {
+		return
+	}
+	if ws := a.activeTab(); ws != nil {
+		ws.bumpPanes()
+	}
+	if a.win != nil {
 		a.win.Invalidate()
 	}
 }

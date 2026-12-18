@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 	"zhimareview/internal/git"
 )
 
@@ -149,8 +149,8 @@ func TestStatusRankAndColor(t *testing.T) {
 	if _, r := statusRank("D", "unstaged"); r != 5 {
 		t.Errorf("D rank = %d, want 5", r)
 	}
-	muted := ui.Hex("#999999")
-	tk := tokens{Muted: muted, StatusMod: ui.Hex("#f59e0b")}
+	muted := s.Hex("#999999")
+	tk := tokens{Muted: muted, StatusMod: s.Hex("#f59e0b")}
 	if tk.rankColor(0) != muted || tk.rankColor(1) != muted {
 		t.Error("rank 0/1 should be muted")
 	}
@@ -220,12 +220,12 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	}
 
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 

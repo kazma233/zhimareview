@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -20,7 +21,7 @@ func TestChangesGroupedBySection(t *testing.T) {
 	work := git.Change{RepoPath: root + "/demo", RepoRel: "demo", Path: "work.txt", Section: "unstaged", Code: "M"}
 	untracked := git.Change{RepoPath: root + "/demo", RepoRel: "demo", Path: "new.txt", Section: "untracked", Code: "?"}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.repos = repos
 	ws.changes = []git.Change{untracked, staged, work} // 输入顺序无关，按分区归组
@@ -61,7 +62,7 @@ func TestChangesSameFileInBothGroups(t *testing.T) {
 		{RepoPath: repo.Path, RepoRel: "demo", Path: "dup.txt", Section: "unstaged", Code: "M"},
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.repos = []git.Repo{repo}
 	ws.changes = changes
@@ -86,7 +87,7 @@ func TestChangesGroupCollapseAndDirToggle(t *testing.T) {
 	staged := git.Change{RepoPath: repo.Path, RepoRel: "demo", Path: "src/a.go", Section: "staged", Code: "M"}
 	work := git.Change{RepoPath: repo.Path, RepoRel: "demo", Path: "src/b.go", Section: "unstaged", Code: "M"}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.repos = []git.Repo{repo}
 	ws.changes = []git.Change{staged, work}
@@ -108,7 +109,7 @@ func TestChangesGroupCollapseAndDirToggle(t *testing.T) {
 	// 恢复目录展开，后续只验证组折叠
 	ws.toggleChange(dirID("staged", "demo/src"))
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	// 点组标题：组内行隐藏、标题保留，不打开 diff
@@ -149,13 +150,13 @@ func TestChangesFlatLayoutGrouped(t *testing.T) {
 		{RepoPath: repo.Path, RepoRel: "demo", Path: "work.txt", Section: "unstaged", Code: "M"},
 	}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.repos = []git.Repo{repo}
 	ws.changes = changes
 	ws.activeRepo = repo.Path
 	ws.rebuildDerived()
-	ws.tree.layout = true
+	ws.setTreeLayout(true)
 
 	var labels []string
 	for _, r := range ws.tree.flatRows {
@@ -166,7 +167,7 @@ func TestChangesFlatLayoutGrouped(t *testing.T) {
 		t.Fatalf("flat rows = %v, want %v", labels, want)
 	}
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("未暂存"); err != nil {
@@ -189,14 +190,14 @@ func TestGroupHeaderMenuAndFileClick(t *testing.T) {
 	staged := git.Change{RepoPath: repo.Path, RepoRel: "demo", Path: "staged.txt", Section: "staged", Code: "M"}
 	work := git.Change{RepoPath: repo.Path, RepoRel: "demo", Path: "work.txt", Section: "unstaged", Code: "M"}
 	ws := newWorkspace(nil)
-	ws.mode = "work"
+	ws.setMode("work")
 	ws.root = root
 	ws.repos = []git.Repo{repo}
 	ws.changes = []git.Change{staged, work}
 	ws.activeRepo = repo.Path
 	ws.rebuildDerived()
 
-	tt := ui.NewTester(ws.view, 1180, 800)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("已暂存"); err != nil {
 		t.Fatalf("right click group header: %v", err)
@@ -211,5 +212,87 @@ func TestGroupHeaderMenuAndFileClick(t *testing.T) {
 	}
 	if ws.diffv.open == nil || ws.diffv.open.Section != "staged" {
 		t.Fatalf("open diff = %+v, want staged.txt in staged section", ws.diffv.open)
+	}
+}
+
+// 组标题走 List.Header：滚动时钉在列表顶；标题行不进键盘选区，箭头按钮
+// 仍可聚焦开合（覆盖 List.Header 带来的键盘可达性缺口）。
+func TestGroupHeaderStickyAndKeyboardToggle(t *testing.T) {
+	root := "D:/repos"
+	repo := git.Repo{Path: root + "/demo", Name: "demo", Rel: "demo"}
+	var changes []git.Change
+	for i := range 40 {
+		changes = append(changes, git.Change{
+			RepoPath: repo.Path, RepoRel: "demo",
+			Path: fmt.Sprintf("s%02d.txt", i), Section: "staged", Code: "M",
+		})
+	}
+	changes = append(changes, git.Change{RepoPath: repo.Path, RepoRel: "demo", Path: "work.txt", Section: "unstaged", Code: "M"})
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.repos = []git.Repo{repo}
+	ws.changes = changes
+	ws.activeRepo = repo.Path
+	ws.rebuildDerived()
+
+	tt := newWorkspaceTester(ws, 1180, 600)
+	tt.Frame()
+	tt.Frame()
+	header, ok := tt.AccessNamed("已暂存")
+	if !ok {
+		t.Fatalf("group header missing: %v", tt.AccessAll())
+	}
+
+	if err := tt.Focus("折叠 已暂存"); err != nil {
+		t.Fatalf("focus group caret: %v", err)
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("s00.txt") {
+		t.Fatalf("keyboard toggle did not collapse: %q", tt.Texts())
+	}
+	if err := tt.Focus("展开 已暂存"); err != nil {
+		t.Fatalf("focus collapsed group caret: %v", err)
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("s00.txt") {
+		t.Fatal("keyboard toggle did not expand")
+	}
+
+	// 箭头按钮的鼠标路径：按钮吃掉点击，不能与行点击叠加成双翻转。
+	clickLeftPane(t, ws, tt, "折叠 已暂存")
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("s00.txt") {
+		t.Fatal("caret click did not collapse")
+	}
+	clickLeftPane(t, ws, tt, "展开 已暂存")
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("s00.txt") {
+		t.Fatal("caret click did not expand")
+	}
+
+	row, ok := tt.AccessNamed("s00.txt")
+	if !ok {
+		t.Fatalf("first staged row missing: %v", tt.AccessAll())
+	}
+	tt.Scroll(ui.Point{X: float32(row.Bounds.X + row.Bounds.W/2), Y: float32(row.Bounds.Y + row.Bounds.H/2)}, 0, 120)
+	tt.Frame()
+	tt.Frame()
+	pinned, ok := tt.AccessNamed("已暂存")
+	if !ok {
+		t.Fatal("group header missing after scroll")
+	}
+	if pinned.Bounds.Y != header.Bounds.Y {
+		t.Errorf("group header moved from %v to %v under scroll", header.Bounds.Y, pinned.Bounds.Y)
+	}
+	scrolled, _ := tt.AccessNamed("s00.txt")
+	if scrolled.Bounds.Y == row.Bounds.Y {
+		t.Errorf("staged row did not scroll: %v", scrolled.Bounds)
 	}
 }

@@ -1,37 +1,40 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// tokens 是应用的设计令牌：色调三层（主色 / 状态色 / 中性色）+ 字号阶梯 + 行度量。
+	// 视图只引用令牌、不直接取 MyGo 主题字段，调整观感或换肤只动这个文件。
+	//
+	// 每次视图构建经 appTokens 从 MyGo 主题派生：颜色用 style.Palette 令牌跟随系统深浅色。
+	// MyGo 的 Theme 本身就是官方 token 源（见 go doc ui.Theme），本结构只做应用层
+	// 命名与收敛，不复制框架的取值规则（hover/pressed 等仍由框架按 Accent 派生）。
+)
 
-// tokens 是应用的设计令牌：色调三层（主色 / 状态色 / 中性色）+ 字号阶梯 + 行度量。
-// 视图只引用令牌、不直接取 MyGo 主题字段，调整观感或换肤只动这个文件。
-//
-// 每帧经 appTokens 从 MyGo 主题派生：中性色透传框架语义色，自动跟随系统深浅色。
-// MyGo 的 Theme 本身就是官方 token 源（见 go doc ui.Theme），本结构只做应用层
-// 命名与收敛，不复制框架的取值规则（hover/pressed 等仍由框架按 Accent 派生）。
 type tokens struct {
 	// 主色：强调、选中、主按钮（历史页短哈希也用它）。
 	// 现沿用框架默认 Accent，观感不变；要换成应用专属色，在 view 根部加
 	// c.SetTheme(c.Theme().WithAccent(主色)) 一行即可全局生效（含原生控件）。
-	Accent ui.Color
+	Accent s.Color
 	// AccentText 是主色底上的文本色（下拉高亮项、选中徽标）。
-	AccentText ui.Color
+	AccentText s.Color
 
 	// 次要色：文件/目录状态色（M 橙 / D 红 / R·C 天蓝 / A·U 绿）。
 	// 固定中调：深浅色两套主题下与背景的对比都够读。
-	StatusMod ui.Color
-	StatusDel ui.Color
-	StatusRen ui.Color
-	StatusAdd ui.Color
+	StatusMod s.Color
+	StatusDel s.Color
+	StatusRen s.Color
+	StatusAdd s.Color
 
 	// 次次要色与中性色（透传 MyGo 语义字段）
-	Background   ui.Color
-	Surface      ui.Color
-	SurfaceHover ui.Color
-	Text         ui.Color
-	Muted        ui.Color // MyGo 的 TextMuted：次级文本、占位符
-	Border       ui.Color
-	Danger       ui.Color
-	Selection    ui.Color
+	Background   s.Color
+	Surface      s.Color
+	SurfaceHover s.Color
+	Text         s.Color
+	Muted        s.Color // MyGo 的 TextMuted：次级文本、占位符
+	Border       s.Color
+	Danger       s.Color
+	Selection    s.Color
 
 	// 字号阶梯：XS 徽标与元信息 / SM 次级文本与行内控件 / MD mono 路径与条目主文本 /
 	// LG 行标签与正文标题 / XL 入口大标题
@@ -56,28 +59,31 @@ func (tk tokens) Space(n float32) float32 {
 	return n * tk.SpaceUnit
 }
 
-// appTokens 每帧派生一次令牌；视图开头 tk := appTokens(c)。
-func appTokens(c *ui.Context) tokens {
-	t := c.Theme()
+// appTokens 每次视图构建派生一次令牌；视图开头 tk := appTokens()。
+func appTokens() tokens {
+	c := ui.Current()
+	// 主题是应用启动时的静态值，不随绑定重算；Untrack 避免开发期把它报成
+	// 「在绑定外读取窗口值」。
+	t := ui.Untrack(c.Theme)
 	space := t.Spacing
 	if space <= 0 {
 		space = 4
 	}
 	return tokens{
-		Accent:       t.Accent,
-		AccentText:   t.AccentText,
-		StatusMod:    ui.Hex("#f59e0b"),
-		StatusDel:    ui.Hex("#ef4444"),
-		StatusRen:    ui.Hex("#0ea5e9"),
-		StatusAdd:    ui.Hex("#10b981"),
-		Background:   t.Background,
-		Surface:      t.Surface,
-		SurfaceHover: t.SurfaceHover,
-		Text:         t.Text,
-		Muted:        t.TextMuted,
-		Border:       t.Border,
-		Danger:       t.Danger,
-		Selection:    t.Selection,
+		Accent:       s.Palette.Accent,
+		AccentText:   s.Palette.AccentText,
+		StatusMod:    s.Hex("#f59e0b"),
+		StatusDel:    s.Hex("#ef4444"),
+		StatusRen:    s.Hex("#0ea5e9"),
+		StatusAdd:    s.Hex("#10b981"),
+		Background:   s.Palette.Background,
+		Surface:      s.Palette.Surface,
+		SurfaceHover: s.Palette.SurfaceHover,
+		Text:         s.Palette.Text,
+		Muted:        s.Palette.TextMuted,
+		Border:       s.Palette.Border,
+		Danger:       s.Palette.Danger,
+		Selection:    s.Palette.Selection,
 		FontXS:       10,
 		FontSM:       11,
 		FontMD:       12,
@@ -120,7 +126,7 @@ func tabColorValid(key string) bool {
 
 // tabColor 把持久化的颜色键映射为令牌色；空键（自动）、none（显式不上色）
 // 与未知键返回 false（不画色条），旧会话里的无效值因此自然退化为默认外观。
-func (tk tokens) tabColor(key string) (ui.Color, bool) {
+func (tk tokens) tabColor(key string) (s.Color, bool) {
 	switch key {
 	case tabColorRed:
 		return tk.StatusDel, true
@@ -131,20 +137,20 @@ func (tk tokens) tabColor(key string) (ui.Color, bool) {
 	case tabColorBlue:
 		return tk.StatusRen, true
 	case tabColorPurple:
-		return ui.Hex("#a855f7"), true
+		return s.Hex("#a855f7"), true
 	case tabColorPink:
-		return ui.Hex("#ec4899"), true
+		return s.Hex("#ec4899"), true
 	case tabColorGray:
 		return tk.Muted, true
 	default:
-		return ui.Color{}, false
+		return s.Color{}, false
 	}
 }
 
 // rankColor 把状态等级映射为令牌色；无状态与其他（rankNone/rankOther）
 // 用弱化文本色。颜色归主题层：等级常量由 sidebar.go 单点定义（U 与 A
 // 同为 2，共享绿色）。
-func (tk tokens) rankColor(rank int) ui.Color {
+func (tk tokens) rankColor(rank int) s.Color {
 	switch rank {
 	case rankMod:
 		return tk.StatusMod
