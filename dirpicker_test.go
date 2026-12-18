@@ -18,10 +18,16 @@ type fakeFS struct {
 	// 调用计数：轮询刷新与懒加载的观察点（headless 同步，无竞态）
 	dirReads  int
 	fileReads int
+	// closes 记录 Close 调用次数：连接替换/作废路径的泄漏观察点
+	closes int
 }
 
 func (f *fakeFS) Roots() []string { return f.roots }
 func (f *fakeFS) Home() string    { return f.home }
+
+// Close 让假连接参与 discardDialConn 的关闭断言；真实 SSH 连接的关闭
+// 行为由 fsx 层测试覆盖。
+func (f *fakeFS) Close() error { f.closes++; return nil }
 
 func (f *fakeFS) ReadDir(dir string) ([]fsx.Entry, error) {
 	f.dirReads++

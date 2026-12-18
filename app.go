@@ -137,8 +137,7 @@ func openAppWindow() {
 	app.bindWindow(win)
 	win.OnClosed(func() {
 		for _, ws := range app.tabs {
-			ws.stopWatch()
-			ws.closeTransport()
+			ws.shutdown()
 		}
 	})
 	for _, ws := range app.tabs {
@@ -236,8 +235,7 @@ func (a *application) closeTab(i int) {
 		return
 	}
 	oldActive, oldWS := a.active, a.activeTab()
-	a.tabs[i].stopWatch()
-	a.tabs[i].closeTransport()
+	a.tabs[i].shutdown()
 	a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
 	target := oldActive
 	switch {

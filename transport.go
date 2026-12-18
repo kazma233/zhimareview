@@ -147,6 +147,12 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 		conn, err := dial(remote, password, false)
 		return dialResult{conn: conn, err: err}
 	}, func(r dialResult) {
+		// 关 tab/窗口时建连在途：结果作废，连接显式关闭——落地会在已
+		// 移除的 workspace 上注册连接、启动永不停止的轮询
+		if ws.closed {
+			discardDialConn(r.conn)
+			return
+		}
 		ws.connecting = false
 		if r.err != nil {
 			// 重连失败不给死端错误弹窗：回选择态并直接开连接模态（目标
@@ -157,6 +163,15 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 		}
 		ws.applyRemoteRoot(remote, path, r.conn)
 	})
+}
+
+// discardDialConn 关闭一次作废建连的连接：成功结果不再落地时必须显式
+// 关闭，否则连接悬空（注册表没有它，持有方也没有）。本地实现没有连接，
+// 无操作；具备 Close 的实现（SSH、测试假连接）走统一接口。
+func discardDialConn(conn fsx.FS) {
+	if c, ok := conn.(interface{ Close() error }); ok {
+		_ = c.Close()
+	}
 }
 
 // applyRemoteRoot 落地远程连接并进工作态。模型路径统一 ssh:// 规格
@@ -210,17 +225,32 @@ func (ws *workspace) pureRoot() string {
 	return ws.fsPath(ws.root)
 }
 
-// retryRemoteConnect 重连失败转连接模态：目标按远程预填，错误行内显示，
-// pendingRoot 记住目标根——连接成功后直接进入，不再绕浏览。
+// retryRemoteConnect 重连失败转连接模态：目标按远程预填，pendingRoot 记住
+// 目标根——连接成功后直接进入，不再绕浏览。主机密钥类失败的展示口径与
+// 首连一致：未知主机给指纹确认、记录不符给新旧指纹并列，不降级成错误文本。
 func (ws *workspace) retryRemoteConnect(remote *fsx.Remote, path string, dialErr error) {
 	p := &ws.connect
 	p.open, p.target = true, remote.User+"@"+remote.Host
 	if remote.Port != 0 && remote.Port != 22 {
 		p.target += ":" + strconv.Itoa(remote.Port)
 	}
-	p.pass, p.trust, p.err, p.fpr, p.khPath = "", false, dialErr.Error(), "", fsx.DefaultKnownHostsPath()
+	p.pass, p.trust, p.khPath = "", false, fsx.DefaultKnownHostsPath()
 	p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
+	p.fpr, p.err = "", dialErr.Error()
+	var uhe *fsx.UnknownHostError
+	var hme *fsx.HostKeyMismatchError
+	switch {
+	case errors.As(dialErr, &uhe):
+		p.fpr, p.err = uhe.Fingerprint, ""
+	case errors.As(dialErr, &hme):
+		p.fpr, p.err = "", ""
+		p.mismatchRecorded, p.mismatchNew, p.mismatchKey = hme.Recorded, hme.Fingerprint, hme.Key
+	}
 	p.pendingRoot = remote.EncodeRoot(path)
+	// 新模态会话：旧世代在途拨号作废，busy 复位（旧拨号落地也不会占着
+	// 新模态的「连接中…」）
+	p.gen++
+	p.busy = false
 	bumpSig(&p.rev)
 }
 
@@ -241,8 +271,17 @@ func (ws *workspace) rememberRoot(spec string) {
 	}()
 }
 
-// closeTransport 关闭远程连接（窗口关闭 / 标签页关闭时调用）。本地实现
-// 没有连接可关；连接关闭后在途读取会得到错误并按读失败呈现。
+// shutdown 关闭 workspace 的全部后台活动与连接：tab 关闭与窗口关闭共用
+// 同一份拆除规则。closed 先立起来，随后落地的在途异步结果（在途建连最
+// 典型）按它作废并自行关闭连接。
+func (ws *workspace) shutdown() {
+	ws.closed = true
+	ws.stopWatch()
+	ws.closeTransport()
+}
+
+// closeTransport 关闭远程连接（窗口关闭 / 标签页关闭时经 shutdown 调用）。
+// 本地实现没有连接可关；连接关闭后在途读取会得到错误并按读失败呈现。
 func (ws *workspace) closeTransport() {
 	if sshFS, ok := ws.fs.(*fsx.SSH); ok {
 		fsx.UnregisterRemote(sshFS)

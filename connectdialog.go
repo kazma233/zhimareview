@@ -33,6 +33,10 @@ type connectPane struct {
 	// pendingRoot 是重连重试的目标根（非空时连接成功直接进入该根，
 	// 不绕浏览）；仅与模态当前目标一致时生效
 	pendingRoot string
+	// gen 是模态会话世代：关闭/重开/重试转写都会 +1，在途拨号按它作废
+	// ——取消后的迟到成功不能把选择器顶开，重开后的旧失败也不能落到
+	// 新模态里
+	gen int
 }
 
 // openConnect 打开连接模态；目标用最近远程根预填（编码不含凭据）。
@@ -42,6 +46,9 @@ func (ws *workspace) openConnect() {
 		p.target, p.pass, p.trust, p.err, p.fpr, p.khPath = "", "", false, "", "", fsx.DefaultKnownHostsPath()
 		p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
 		p.pendingRoot = ""
+		// 全新模态会话：旧世代在途拨号作废，busy 复位
+		p.gen++
+		p.busy = false
 		for _, r := range ws.recent {
 			if remote, _, ok := fsx.ParseRoot(r); ok {
 				p.target = remote.User + "@" + remote.Host
@@ -77,66 +84,81 @@ func (ws *workspace) connectRemote() {
 	if dial == nil {
 		dial = defaultDialRemote
 	}
+	// 后台闭包不得读 workspace 状态（决策六）：密码与信任在发起前捕获
+	// ——拨号期间用户仍在输入框改密码、勾信任，读共享字段是数据竞争
+	password, trust := p.pass, p.trust || p.updateHK
+	gen := p.gen
 	loadAsync(ws, func() dialResult {
-		conn, err := dial(rp, p.pass, p.trust || p.updateHK)
+		conn, err := dial(rp, password, trust)
 		return dialResult{conn: conn, err: err}
-	}, func(r dialResult) {
-		p := &ws.connect
-		p.busy = false
-		if r.err != nil {
-			var uhe *fsx.UnknownHostError
-			var hme *fsx.HostKeyMismatchError
-			switch {
-			case errors.As(r.err, &uhe):
-				p.fpr = uhe.Fingerprint
-				p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
-				p.err = ""
-			case errors.As(r.err, &hme):
-				p.mismatchRecorded, p.mismatchNew, p.mismatchKey = hme.Recorded, hme.Fingerprint, hme.Key
-				p.updateHK = false
-				p.fpr, p.err = "", ""
-			default:
-				p.err = r.err.Error()
-			}
+	}, func(r dialResult) { ws.finishConnect(gen, rp, r) })
+}
+
+// finishConnect 是连接管线的落地段，仅当模态世代未变时生效：模态被关闭/
+// 重开/重试转写后，旧拨号结果整体作废——成功连接也要显式关闭（悬空连接
+// 注册表收不到，持有方也没有）。
+func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
+	p := &ws.connect
+	if gen != p.gen || ws.closed {
+		discardDialConn(r.conn)
+		return
+	}
+	p.busy = false
+	if r.err != nil {
+		var uhe *fsx.UnknownHostError
+		var hme *fsx.HostKeyMismatchError
+		switch {
+		case errors.As(r.err, &uhe):
+			p.fpr = uhe.Fingerprint
+			p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
+			p.err = ""
+		case errors.As(r.err, &hme):
+			p.mismatchRecorded, p.mismatchNew, p.mismatchKey = hme.Recorded, hme.Fingerprint, hme.Key
+			p.updateHK = false
+			p.fpr, p.err = "", ""
+		default:
+			p.err = r.err.Error()
+		}
+		bumpSig(&p.rev)
+		return
+	}
+	// 记录不符经用户确认重连的：更新 known_hosts 后才算完成，失败留在
+	// 模态里重试（连接显式关闭，不悬空等重试再拨一条）
+	if p.updateHK {
+		key := p.mismatchKey
+		if s, ok := r.conn.(*fsx.SSH); ok && s.HostKey() != nil {
+			key = s.HostKey()
+		}
+		if uerr := fsx.UpdateKnownHosts(p.khPath, rp, key); uerr != nil {
+			discardDialConn(r.conn)
+			p.err = "更新 known_hosts 失败：" + uerr.Error()
 			bumpSig(&p.rev)
 			return
 		}
-		// 记录不符经用户确认重连的：更新 known_hosts 后才算完成，失败
-		// 留在模态里重试（连接不打开，避免半确认状态）
-		if p.updateHK {
-			key := p.mismatchKey
-			if s, ok := r.conn.(*fsx.SSH); ok && s.HostKey() != nil {
-				key = s.HostKey()
-			}
-			if uerr := fsx.UpdateKnownHosts(p.khPath, rp, key); uerr != nil {
-				p.err = "更新 known_hosts 失败：" + uerr.Error()
-				bumpSig(&p.rev)
-				return
-			}
+	}
+	p.open = false
+	bumpSig(&p.rev)
+	// 重连重试路径：连接成功直接进入目标根（同一目标才有效，模态里
+	// 改过目标就回落浏览流程）
+	if p.pendingRoot != "" {
+		if pr, ppath := parseRootSpec(p.pendingRoot); sameRemote(pr, rp) {
+			ws.applyRemoteRoot(pr, ppath, r.conn)
+			return
 		}
-		p.open = false
-		bumpSig(&p.rev)
-		// 重连重试路径：连接成功直接进入目标根（同一目标才有效，模态里
-		// 改过目标就回落浏览流程）
-		if p.pendingRoot != "" {
-			if pr, ppath := parseRootSpec(p.pendingRoot); sameRemote(pr, rp) {
-				ws.applyRemoteRoot(pr, ppath, r.conn)
-				return
-			}
-		}
-		// 选择器切到远程传输：位置记忆按传输独立，回到远程主目录起步
-		dp := &ws.dirPick
-		dp.fs = r.conn
-		dp.remote = rp
-		dp.started = false
-		ws.openDirPicker()
-	})
+	}
+	// 选择器切到远程传输：位置记忆按传输独立，回到远程主目录起步
+	ws.dirPickSwapTransport(r.conn, rp)
+	ws.openDirPicker()
 }
 
 // closeConnect 取消连接（清错误与确认态，host/user 保留供下次预填）。
+// 世代 bump 让在途拨号的结果整体作废；busy 复位，重开模态不被旧拨号
+// 占住「连接中…」。
 func (ws *workspace) closeConnect() {
 	p := &ws.connect
 	p.open = false
+	p.busy = false
+	p.gen++
 	p.err = ""
 	p.fpr = ""
 	p.pendingRoot = ""

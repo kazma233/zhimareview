@@ -423,6 +423,125 @@ func TestConnectRemoteMismatchConfirm(t *testing.T) {
 	}
 }
 
+// 连接模态世代守卫：模态关闭后迟到的成功拨号不能把选择器顶开，连接关闭。
+func TestFinishConnectStaleGenDiscardsConn(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{home: "/home/u"}
+	rp := &fsx.Remote{User: "u", Host: "h"}
+	gen := ws.connect.gen
+	ws.closeConnect() // gen 已 bump：旧世代拨号作废
+	ws.finishConnect(gen, rp, dialResult{conn: f})
+
+	if f.closes != 1 {
+		t.Errorf("conn closes = %d, want 1 (stale dial conn discarded)", f.closes)
+	}
+	if ws.dirPick.open {
+		t.Error("stale dial must not open the picker")
+	}
+	if _, stillLocal := ws.dirPick.fs.(fsx.Local); !stillLocal {
+		t.Errorf("dirPick.fs = %T, want untouched local transport", ws.dirPick.fs)
+	}
+}
+
+// 关 tab/窗口时建连在途：落地作废，连接关闭、不换 fs、不启动轮询。
+func TestDialResultOnClosedWorkspaceDiscarded(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("proj")}}}
+	var dials int
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		dials++
+		return f, nil
+	}
+	ws.shutdown() // 模拟关 tab 发生在建连期间
+	ws.chooseDir("ssh://u@h/srv/proj")
+
+	if dials != 1 {
+		t.Fatalf("dial calls = %d, want 1 (load still runs after close)", dials)
+	}
+	if f.closes != 1 {
+		t.Errorf("conn closes = %d, want 1 (discarded dial closes conn)", f.closes)
+	}
+	if ws.pollCancel != nil {
+		t.Error("poll must not start on closed workspace")
+	}
+	if _, stillLocal := ws.fs.(fsx.Local); !stillLocal {
+		t.Errorf("ws.fs = %T, want untouched local transport", ws.fs)
+	}
+	if _, cached := ws.dirs.cache["ssh://u@h/srv/proj"]; cached {
+		t.Error("dir cache must not land on closed workspace")
+	}
+}
+
+// known_hosts 更新失败：连接显式关闭（不是悬空等重试再拨一条），错误留在模态里。
+func TestFinishConnectUpdateKnownHostsFailureClosesConn(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{home: "/home/u"}
+	rp := &fsx.Remote{User: "u", Host: "h"}
+	p := &ws.connect
+	p.open = true
+	p.updateHK = true
+	// khPath 空 + 无密钥本体：UpdateKnownHosts 必失败，制造失败分支
+	ws.finishConnect(p.gen, rp, dialResult{conn: f})
+
+	if f.closes != 1 {
+		t.Errorf("conn closes = %d, want 1 (no dangling conn)", f.closes)
+	}
+	if !strings.Contains(p.err, "更新 known_hosts 失败") {
+		t.Errorf("err = %q, want update failure inline", p.err)
+	}
+	if !p.open {
+		t.Error("modal should stay open for retry")
+	}
+}
+
+// 重连路径的主机密钥口径与首连一致：未知主机给指纹确认（不降级成错误
+// 文本），记录不符给新旧指纹并列。
+func TestRetryRemoteConnectKeyErrorsShowConfirmUI(t *testing.T) {
+	ws := newWorkspace(nil)
+	rp := &fsx.Remote{User: "u", Host: "h", Port: 2222}
+
+	ws.retryRemoteConnect(rp, "/srv/proj", &fsx.UnknownHostError{Fingerprint: "SHA256:abc"})
+	p := &ws.connect
+	if p.fpr != "SHA256:abc" || p.err != "" {
+		t.Errorf("fpr = %q err = %q, want fingerprint confirm", p.fpr, p.err)
+	}
+	if p.target != "u@h:2222" || p.pendingRoot != "ssh://u@h:2222/srv/proj" || !p.open {
+		t.Errorf("target = %q pendingRoot = %q open = %v, want prefilled retry modal", p.target, p.pendingRoot, p.open)
+	}
+
+	ws.retryRemoteConnect(rp, "/srv/proj", &fsx.HostKeyMismatchError{Recorded: "old-fp", Fingerprint: "new-fp"})
+	if p.mismatchRecorded != "old-fp" || p.mismatchNew != "new-fp" || p.fpr != "" || p.err != "" {
+		t.Errorf("mismatch = %q/%q fpr = %q err = %q, want mismatch confirm", p.mismatchRecorded, p.mismatchNew, p.fpr, p.err)
+	}
+}
+
+// 弃置连接：连 A 后再连 B，A 的连接必须关闭，不能悬空在注册表之外。
+func TestConnectRemoteReplacesStalePickerConn(t *testing.T) {
+	ws := newWorkspace(nil)
+	var dialed []*fakeFS
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		c := &fakeFS{home: "/home/x"}
+		dialed = append(dialed, c)
+		return c, nil
+	}
+	ws.connect.target = "u@h"
+	ws.connectRemote()
+	if len(dialed) != 1 || ws.dirPick.fs != fsx.FS(dialed[0]) {
+		t.Fatalf("first connect: dirPick.fs = %+v, want dialed conn", ws.dirPick.fs)
+	}
+	first := dialed[0]
+
+	// 用户取消后再次连接：旧选择器连接必须被替换关闭
+	ws.connect.target = "u@h"
+	ws.connectRemote()
+	if first.closes != 1 {
+		t.Errorf("stale picker conn closes = %d, want 1", first.closes)
+	}
+	if len(dialed) != 2 || ws.dirPick.fs != fsx.FS(dialed[1]) {
+		t.Fatalf("second connect: dirPick.fs = %+v, want new conn", ws.dirPick.fs)
+	}
+}
+
 // ed25519PubMain 是主包测试用的临时公钥生成。
 func ed25519PubMain(t *testing.T) ssh.PublicKey {
 	t.Helper()

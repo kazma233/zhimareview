@@ -127,6 +127,10 @@ type workspace struct {
 	remote     *fsx.Remote
 	connecting bool
 	pollCancel context.CancelFunc
+	// closed 是 tab/窗口已关闭标记：在途异步管线落地时据此作废并关闭
+	// 连接——否则关 tab 时的在途建连会把连接注册、轮询启动泄漏在已移除
+	// 的 workspace 上（连接永远不关、轮询永远不停）。唯一写点：shutdown。
+	closed bool
 	// dialRemote 可替换的建连函数（测试注入）；nil 用默认。
 	dialRemote func(*fsx.Remote, string, bool) (fsx.FS, error)
 }

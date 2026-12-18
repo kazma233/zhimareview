@@ -83,9 +83,6 @@ func (ws *workspace) applyRecent(recent []string) {
 // browse 打开本地目录选择器（读取与浏览经 fsx.FS）。选择器可能上一次
 // 连的是远程：切回本地传输并回到本地主目录起步。
 func (ws *workspace) browse() {
-	p := &ws.dirPick
-	p.fs = fsx.NewLocal()
-	p.remote = nil
-	p.started = false
+	ws.dirPickSwapTransport(fsx.NewLocal(), nil)
 	ws.openDirPicker()
 }

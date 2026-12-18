@@ -41,6 +41,19 @@ type dirPickLevel struct {
 	err     string
 }
 
+// dirPickSwapTransport 给选择器换传输：连接成功换远程、browse 切回本地
+// 共用同一份重置规则。被替换的连接显式关闭（workspace 已接管的除外，由
+// closeTransport 负责），否则弃置连接会悬空在注册表之外。
+func (ws *workspace) dirPickSwapTransport(fs fsx.FS, remote *fsx.Remote) {
+	p := &ws.dirPick
+	if p.fs != nil && p.fs != ws.fs {
+		discardDialConn(p.fs)
+	}
+	p.fs, p.remote = fs, remote
+	p.started = false
+	p.cur, p.draft, p.entries, p.err = "", "", nil, ""
+}
+
 // openDirPicker 打开选择器：首开起始在主目录（取不到落顶层根列表），
 // 同一 tab 再次打开延续上次位置。置 open 后先 bump 挂载模态（加载中
 // 状态先上屏），再发起读取，落地后经 rev bump 重绘列表。
