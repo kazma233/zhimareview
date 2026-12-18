@@ -30,7 +30,9 @@ systemctl restart ssh
 echo -n "e2e-ok" > /home/tester/e2e-probe.txt
 chown tester:tester /home/tester/e2e-probe.txt
 install -d -m 700 -o tester -g tester /home/tester/.ssh
-echo <测试公钥一行> >> /home/tester/.ssh/authorized_keys
+grep -v zhima-e2e /home/tester/.ssh/authorized_keys > /home/tester/.ssh/authorized_keys.new 2>/dev/null || true
+echo <测试公钥一行> >> /home/tester/.ssh/authorized_keys.new
+mv /home/tester/.ssh/authorized_keys.new /home/tester/.ssh/authorized_keys
 chown tester:tester /home/tester/.ssh/authorized_keys
 chmod 600 /home/tester/.ssh/authorized_keys
 '
@@ -122,3 +124,7 @@ git -c user.name=t -c user.email=t@t commit -qm nested-init
 - **x/crypto 与 OpenSSH 10.2 协商**：x/crypto v0.57 有共同 KEX
   （curve25519 等），Go 客户端连接无障碍；host key 出示哪把（RSA/ECDSA/
   Ed25519）由协商决定，指纹断言按集合包含。
+- **换测试密钥必须按注释整行替换 authorized_keys**：append-if-missing
+  会被旧同名注释行（zhima-e2e）骗过——grep 命中旧 key 的行就跳过追加，
+  新公钥实际未授权，`TestE2EKeyAuth` 报 `no supported methods remain`
+  而密码类用例照常通过（误导排查方向）。
