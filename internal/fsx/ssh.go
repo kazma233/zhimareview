@@ -412,11 +412,15 @@ func (s *SSH) Output(ctx context.Context, dir string, env []string, name string,
 	case <-ctx.Done():
 		// close 的是 channel 不是 ssh client：其他 session 与 SFTP 不受影响
 		session.Close()
+		// Wait 在 stdout/stderr 两个泵 goroutine 结束后才返回；不等它就
+		// 读缓冲，泵还在写入就与 out.String() 竞态（-race 实抓）
+		<-done
 		// ctx.Err() 不是 ExitError，reason 即 ctx 错误文本，与本地
 		// RunContext 取消/超时的 reason 同口径
 		return out.String(), errBuf.String(), wrapRemoteErr(name, args, ctx.Err(), "")
 	case <-time.After(remoteExecTimeout):
 		session.Close()
+		<-done // 同上：泵结束才读缓冲
 		return out.String(), errBuf.String(), errors.New("远程命令超时")
 	}
 	if err == nil {

@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -251,10 +252,12 @@ func (d *dirLister) ListAt(ls []os.FileInfo, offset int64) (int, error) {
 }
 
 // slowExecPattern/slowExecDelay 是慢命令钩子状态：完整命令串包含
-// pattern 时 serveExec 先睡 delay 再执行。钩子是进程级测试状态而非每
-// 服务器一份（exec 请求落在连接 goroutine 上），测试包内串行执行所以
-// 无竞态；设置与复原都走 SetSlowExec 的返回值。
+// pattern 时 serveExec 先睡 delay 再执行。进程级测试状态而非每服务器
+// 一份（exec 请求落在连接 goroutine 上），但该 goroutine 会活过测试
+// 函数返回——defer 的复原与在途 exec 并发，读写两端都过锁（-race 实抓，
+// 原「测试包内串行所以无竞态」的推理只对测试函数自身成立）。
 var (
+	slowExecMu      sync.Mutex
 	slowExecPattern string
 	slowExecDelay   time.Duration
 )
@@ -262,9 +265,15 @@ var (
 // SetSlowExec 注入慢命令钩子（pattern 命中命令串即睡 delay 再执行），
 // 返回恢复函数供 defer 复原。
 func SetSlowExec(pattern string, delay time.Duration) func() {
+	slowExecMu.Lock()
+	defer slowExecMu.Unlock()
 	oldPat, oldDelay := slowExecPattern, slowExecDelay
 	slowExecPattern, slowExecDelay = pattern, delay
-	return func() { slowExecPattern, slowExecDelay = oldPat, oldDelay }
+	return func() {
+		slowExecMu.Lock()
+		defer slowExecMu.Unlock()
+		slowExecPattern, slowExecDelay = oldPat, oldDelay
+	}
 }
 
 // serveExec 执行客户端命令串。不依赖 POSIX shell：客户端产物是受限
@@ -281,9 +290,13 @@ func serveExec(acc ssh.Channel, command string, pathMap func(string) string) {
 	}
 	// 慢命令钩子：SetSlowExec 注入，pattern 命中时先睡一段再执行——
 	// 制造「exec 在途」窗口供 ctx 取消测试；取消时客户端已关 channel，
-	// 这里的后续输出写入失败被忽略，不影响测试断言。
-	if slowExecPattern != "" && strings.Contains(command, slowExecPattern) {
-		time.Sleep(slowExecDelay)
+	// 这里的后续输出写入失败被忽略，不影响测试断言。钩子状态过锁读：
+	// 复原 defer 可能与本 goroutine 并发（见 slowExecMu 注释）
+	slowExecMu.Lock()
+	pat, delay := slowExecPattern, slowExecDelay
+	slowExecMu.Unlock()
+	if pat != "" && strings.Contains(command, pat) {
+		time.Sleep(delay)
 	}
 	dir := ""
 	i := 0
