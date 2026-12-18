@@ -1,6 +1,7 @@
 package fsx
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -211,7 +212,7 @@ func TestSSHOutput(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-b", "main", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	out, stderr, err := c.Output(repo, []string{"GIT_TERMINAL_PROMPT=0"}, "git", "rev-parse", "--show-toplevel")
+	out, stderr, err := c.Output(context.Background(), repo, []string{"GIT_TERMINAL_PROMPT=0"}, "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatalf("Output: %v (stderr %q)", err, stderr)
 	}
@@ -219,12 +220,76 @@ func TestSSHOutput(t *testing.T) {
 		t.Errorf("cwd = %q, want %q (cd semantics)", strings.TrimSpace(out), repo)
 	}
 
-	_, stderr, err = c.Output(repo, nil, "git", "rev-parse", "--verify", "refs/heads/missing")
+	_, stderr, err = c.Output(context.Background(), repo, nil, "git", "rev-parse", "--verify", "refs/heads/missing")
 	if err == nil {
 		t.Fatal("expected error for missing ref")
 	}
 	if !strings.Contains(stderr, "single revision") && !strings.Contains(err.Error(), "single revision") {
 		t.Errorf("err = %v stderr = %q, want missing-ref failure", err, stderr)
+	}
+}
+
+// Output 的 ctx 取消：慢命令在途时取消，立即返回错误而不是等命令跑完
+// （远程搜索可取消的传输层根基）。取消分支发生在夹具钩子的 sleep 期间，
+// 命令本体是否可执行无关紧要。
+func TestSSHOutputCancel(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	restore := sshtest.SetSlowExec("zz-cancel-marker", 2*time.Second)
+	defer restore()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, _, err = c.Output(ctx, "", nil, "echo", "zz-cancel-marker")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("canceled Output should error")
+	}
+	if !strings.Contains(err.Error(), "context canceled") {
+		t.Errorf("err = %v, want context canceled", err)
+	}
+	if elapsed >= 2*time.Second {
+		t.Errorf("Output returned after %v, want prompt return on cancel", elapsed)
+	}
+}
+
+// Output 的超时兜底：ctx 不取消、命令不结束，remoteExecTimeout 到点
+// 仍超时返回（取消能力加入后兜底不回归）。超时变量供注入缩短。
+func TestSSHOutputTimeout(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	oldTimeout := remoteExecTimeout
+	remoteExecTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { remoteExecTimeout = oldTimeout })
+	restore := sshtest.SetSlowExec("zz-slow-marker", 5*time.Second)
+	defer restore()
+
+	start := time.Now()
+	_, _, err = c.Output(context.Background(), "", nil, "echo", "zz-slow-marker")
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "远程命令超时") {
+		t.Fatalf("err = %v, want remote exec timeout", err)
+	}
+	if elapsed >= 5*time.Second {
+		t.Errorf("timeout took %v, want bounded by remoteExecTimeout", elapsed)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -249,6 +250,23 @@ func (d *dirLister) ListAt(ls []os.FileInfo, offset int64) (int, error) {
 	return copy(ls, d.entries[offset:]), nil
 }
 
+// slowExecPattern/slowExecDelay 是慢命令钩子状态：完整命令串包含
+// pattern 时 serveExec 先睡 delay 再执行。钩子是进程级测试状态而非每
+// 服务器一份（exec 请求落在连接 goroutine 上），测试包内串行执行所以
+// 无竞态；设置与复原都走 SetSlowExec 的返回值。
+var (
+	slowExecPattern string
+	slowExecDelay   time.Duration
+)
+
+// SetSlowExec 注入慢命令钩子（pattern 命中命令串即睡 delay 再执行），
+// 返回恢复函数供 defer 复原。
+func SetSlowExec(pattern string, delay time.Duration) func() {
+	oldPat, oldDelay := slowExecPattern, slowExecDelay
+	slowExecPattern, slowExecDelay = pattern, delay
+	return func() { slowExecPattern, slowExecDelay = oldPat, oldDelay }
+}
+
 // serveExec 执行客户端命令串。不依赖 POSIX shell：客户端产物是受限
 // 形状（cd 'dir' && env 'K=V'… 'cmd' 'arg'…，全部单引号令牌），这里按
 // 同一规则解包成 argv 直接跑——单引号转义的往返正确性被真实覆盖，
@@ -260,6 +278,12 @@ func serveExec(acc ssh.Channel, command string, pathMap func(string) string) {
 		fmt.Fprintf(acc.Stderr(), "sh: %v\n", err)
 		sendExit(acc, 127)
 		return
+	}
+	// 慢命令钩子：SetSlowExec 注入，pattern 命中时先睡一段再执行——
+	// 制造「exec 在途」窗口供 ctx 取消测试；取消时客户端已关 channel，
+	// 这里的后续输出写入失败被忽略，不影响测试断言。
+	if slowExecPattern != "" && strings.Contains(command, slowExecPattern) {
+		time.Sleep(slowExecDelay)
 	}
 	dir := ""
 	i := 0

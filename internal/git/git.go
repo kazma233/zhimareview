@@ -52,10 +52,11 @@ func Run(dir string, args ...string) (string, error) {
 
 // RunContext 是 Run 的可取消版本：搜索等可被新输入取代的后台读用它，
 // 用户改写查询时直接终止旧 git 进程，而不是等它扫完再丢弃结果。
-// 远程路径没有可取消的进程句柄（一次 ssh exec 即一次往返），不取消。
+// 远程路径的取消经 runRemote 关闭 ssh session channel：客户端立即放弃
+// 等待，真实 sshd 会随之终止远端子进程。
 func RunContext(ctx context.Context, dir string, args ...string) (string, error) {
 	if r, pure, perr := fsx.ParseRoot(dir); perr == nil && r != nil {
-		return runRemote(r, pure, args)
+		return runRemote(ctx, r, pure, args)
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()

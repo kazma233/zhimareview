@@ -352,6 +352,36 @@ func TestRemoteRunSearch(t *testing.T) {
 	}
 }
 
+// 远程搜索可取消：内容搜索在途（夹具慢钩子制造窗口）时取消 ctx，搜索
+// 立即返回空而不是等命令跑完——RunContext 的 ctx 经 runRemote 传到
+// SSH.Output 关闭 session，本地搜索的取消语义延伸到远程。
+func TestRemoteSearchCancel(t *testing.T) {
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
+	gitInitAt(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("zzslow needle here\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	restore := sshtest.SetSlowExec("zzslow-needle", 2*time.Second)
+	defer restore()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	hits := SearchContentsContext(ctx, spec("/repo"), "zzslow-needle")
+	elapsed := time.Since(start)
+	if len(hits) != 0 {
+		t.Errorf("hits = %+v, want none after cancel", hits)
+	}
+	if elapsed >= 2*time.Second {
+		t.Errorf("search returned after %v, want prompt return after cancel", elapsed)
+	}
+}
+
 // SFTP NoSuchFile 等价本地 NotExist：直接对夹具验证一次（ReadWorktreeFile
 // 的 not-exist 分支依赖它）。
 func TestSftpNoSuchFile(t *testing.T) {
