@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -74,6 +75,16 @@ func (f *fakeFS) ReadFile(path string) ([]byte, error) {
 }
 
 func fdir(name string) fsx.Entry { return fsx.Entry{Name: name, IsDir: true} }
+
+// manyDirs 造 n 个子目录条目：纯短名，排序即下标序（dir-0000 首行、
+// dir-4999 末行的哨兵断言依赖这一点）。
+func manyDirs(n int) []fsx.Entry {
+	out := make([]fsx.Entry, 0, n)
+	for i := range n {
+		out = append(out, fsx.Entry{Name: fmt.Sprintf("dir-%04d", i), IsDir: true})
+	}
+	return out
+}
 
 // pickTester 构造选择态 workspace（app 为 nil，不触发最近目录写盘）
 // 与测试帧；注入虚拟 FS。
@@ -710,5 +721,85 @@ func TestDirPickerConfirmIgnoredWhileLoading(t *testing.T) {
 	}
 	if ws.mode != "pick" {
 		t.Errorf("mode = %q, want still pick while loading", ws.mode)
+	}
+}
+
+// 大目录虚拟化（2026-12-18 实测决策）：列表只建可见行，落地帧工作量与
+// 子目录数无关（Stats.Made 上界钉住「不落地全部行」）；滚动能到达末行，
+// 换目录重挂回顶部。
+func TestDirPickerListVirtualizesLargeDir(t *testing.T) {
+	f := &fakeFS{home: "C:/Users/u", dirs: map[string][]fsx.Entry{
+		"C:/Users/u": manyDirs(5000),
+		"C:/other":   {fdir("other-a"), fdir("other-b")},
+	}}
+	ws, tt := pickTester(t, f)
+	tt.Frame()
+
+	s0 := tt.Stats()
+	openPicker(t, ws, tt)
+	s1 := tt.Stats()
+	// 1180×800 视口 ≈10 行 + overscan ≈20 行 × 2 节点 + 模态外壳 ≈ 81；
+	// 上界 300 留 overscan 与字体度量余量。全量建行在 5000 条目时
+	// made≈10000，一测即穿。
+	if made := s1.Made - s0.Made; made >= 300 {
+		t.Fatalf("land frame made %d nodes, want virtualized viewport only (<300)", made)
+	}
+	if !tt.HasText("dir-0000") {
+		t.Errorf("texts = %q, want first row listed", tt.Texts())
+	}
+
+	// 滚到底（滚轮格有滑行动画，Advance 等落定；与侧栏滚动回归同法）：
+	// 末行进入构建集，首行出视口
+	for i := 0; i < 150 && !tt.HasText("dir-4999"); i++ {
+		tt.Scroll(ui.Point{X: 590, Y: 400}, 0, 3000)
+		tt.Advance(300 * time.Millisecond)
+	}
+	if !tt.HasText("dir-4999") {
+		t.Fatal("last row never visible after scrolling")
+	}
+	if tt.HasText("dir-0000") {
+		t.Error("first row should be out of the viewport at the bottom")
+	}
+
+	// 换目录再回来：重挂回顶部，不残留旧偏移
+	ws.dirPickJump("C:/other")
+	tt.Frame()
+	if !tt.HasText("other-a") {
+		t.Errorf("texts = %q, want other dir listed", tt.Texts())
+	}
+	ws.dirPickJump("C:/Users/u")
+	tt.Frame()
+	if !tt.HasText("dir-0000") {
+		t.Error("want top of list after navigating back")
+	}
+	if tt.HasText("dir-4999") {
+		t.Error("stale bottom offset leaked into the new directory view")
+	}
+}
+
+// 键盘进入：选中行上回车进入并清选区。↑↓ 移动选区是框架行为不在此钉，
+// 选区按侧栏键盘测试（tree_toggle_test）同法直接置值。
+func TestDirPickerListKeyboardEnter(t *testing.T) {
+	f := &fakeFS{home: "C:/Users/u", dirs: map[string][]fsx.Entry{
+		"C:/Users/u":      {fdir("alpha"), fdir("beta"), fdir("gamma")},
+		"C:/Users/u/beta": {fdir("inner")},
+	}}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+
+	ws.dirPick.sel.Set("beta")
+	if err := tt.Focus("beta"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if ws.dirPick.cur != "C:/Users/u/beta" {
+		t.Errorf("cur = %q, want entered beta via keyboard", ws.dirPick.cur)
+	}
+	if sel := ws.dirPick.sel.Peek(); sel != "" {
+		t.Errorf("sel = %q, want cleared after enter", sel)
+	}
+	if !tt.HasText("inner") {
+		t.Errorf("texts = %q, want beta's listing", tt.Texts())
 	}
 }

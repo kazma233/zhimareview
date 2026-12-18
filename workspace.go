@@ -156,7 +156,7 @@ func newWorkspace(app *application) *workspace {
 		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
 		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
 		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
-		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal()},
+		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
 		connect:      connectPane{rev: ui.NewSignal(0)},
 		fs:           fsx.NewLocal(),
 	}

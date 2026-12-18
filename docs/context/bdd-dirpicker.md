@@ -18,6 +18,8 @@
 - 列表：当前位置的可见子目录，按名称排序。可见口径与目录树共用（`visibleEntry`）：
   symlink 不解析、`.git` 不展示、文件不出现。顶层（无上级）列根路径（Windows 盘符 / POSIX `/`）。
 - 点行：进入该目录。
+- 键盘：列表是单焦点（一个 Tab 停点），↑↓/Home/End/首字母移动选中行（`ui.List`
+  原生），回车进入选中行；点击与回车都是瞬时动作，落地即清空选区。
 - 「选择此目录」：以当前位置为工作区根（沿用 `chooseDir` 语义：扫描、最近列表、会话落盘）并关闭。
   远程根走连接复用通道（复用浏览时的连接，不重建），见 bdd-ssh-remote.md。
 - 「选择目录…」按钮固定浏览本地：即使选择器上次连过远程，也重置回本地传输
@@ -45,6 +47,13 @@ And 路径输入框显示主目录路径，列表只列出 alpha 与 beta
 Given 选择器在目录 A，A 有子目录 sub
 When 点击 sub 行
 Then 路径输入框显示 A/sub，列表变为 sub 的子目录
+```
+
+#### Scenario: 键盘进入子目录
+```gherkin
+Given 选择器在目录 A，A 有子目录 sub
+When 选中 sub 行并按回车
+Then 进入 A/sub，列表变为 sub 的子目录，选区归空
 ```
 
 #### Scenario: 上级返回
@@ -140,6 +149,8 @@ Then 选择器行为与本地一致（证明实现不直接依赖本地 os.*，S
 | 打开显示初始位置 | `TestDirPickerOpensAtHome` |
 | 主目录取不到落顶层根列表 | `TestDirPickerHomeUnavailableFallsToRoots` |
 | 点行进入子目录 | `TestDirPickerEnterSubDir` |
+| 键盘进入子目录 | `TestDirPickerListKeyboardEnter` |
+| 大目录虚拟化（视口外不建行、滚动到达末行、换目录回顶部） | `TestDirPickerListVirtualizesLargeDir` |
 | 上级返回 | `TestDirPickerGoUp` |
 | 顶层根路径列表 | `TestDirPickerTopRoots` |
 | 磁盘下拉切换 | `TestDirPickerDriveSelect` |

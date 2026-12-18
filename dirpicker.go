@@ -15,7 +15,7 @@ import (
 // 位置（"" 为顶层根列表），点行进入，「选择此目录」以 cur 落 chooseDir。
 // 可见口径与目录树共用 visibleEntry（symlink 不解析、.git 不展示）。
 // 字段唯一写点：openDirPicker/dirPickLoad/apply/dirPickConfirm/dirPickJump
-// 与渲染帧里的草稿回写（tabgroupdialog 的 draft 同款）。
+// 与渲染帧里的草稿回写；sel 由 newWorkspace 构造、列表交互清写。
 type dirPicker struct {
 	open bool
 	rev  *ui.Signal[int]
@@ -38,6 +38,10 @@ type dirPicker struct {
 	// pending 是加载期间最后一次导航请求：单飞丢弃在远程 RTT 下会让
 	// 点行/跳转静默无响应，落地续跑保住「交互与本地不变」
 	pending string
+	// sel 是列表键盘选区（行名）：空串=无选中。Go 零值会让 List 首行凭空
+	// 高亮并卡死滚轮（坑 11 家族），必须显式空串起步；点击/回车是瞬时
+	// 动作，落地即清空（与侧栏 selList 同语义）
+	sel *ui.Signal[string]
 }
 
 // dirPickLevel 打包一次目录读取：失败不落地 entries，位置退回 prev。
@@ -329,16 +333,21 @@ func dirPickListH(winH float32) float32 {
 
 // dirPickList 是当前层的目录列表：定高卡片内的加载中、错误、空目录与
 // 行四种状态，错误不遮住位置信息（顶层与空目录的空态文案区分）。
-// 已知边界：列表是 ScrollView 里的普通 Column 全量建行，数千子目录的
-// 大目录会一次落地全部行节点（侧栏目录树是虚拟化 List）——本地/远程
-// 大目录卡顿实测后再决定是否换虚拟化，先按目录选择器的典型规模（数百）实现。
+// 列表是虚拟化 ui.List（2026-12-18 实测决策，过程记录见 decisions.md）：
+// 原全量建行的落地/重建帧随子目录数线性上涨且每次导航都付（headless
+// 下限 reload：2k=7ms、5k=60ms、10k=171ms、20k=275ms，真机加绘制更高），
+// 同目录真实读取仅 3ms@5k、滚动为纯平移近零成本——瓶颈唯一归因建行，
+// 虚拟化后每帧只建可见行（与侧栏目录树同口径：文件系统任意大）。
+// 两个框架约束（beta.13 ui.List 文档）：List 不能放进 ScrollView，否则
+// 退化成全量建行、上限 4096 行——卡片自身限高即激活虚拟化，List 本体用
+// Grow 占卡片剩余高（框架文档口径）；行高固定（RowHeight）省逐行测量，
+// 行文本保持单行截断。换目录靠 key 重挂回顶部。
 func dirPickList(ws *workspace, tk tokens) {
 	p := &ws.dirPick
 	// 列表卡片高度按窗口内容高推导（50%，钳制 [280, 560]）：默认比固定
 	// 值高、小窗不挤大窗不吃满；随窗口缩放响应式更新，导航期间窗口尺寸
-	// 不变所以高度稳定。空态在卡片内垂直居中（ScrollView 里的
-	// Height(Fill) 解析不出，空态不进 ScrollView）。滚动键按目录区分：
-	// 换目录回顶部，不残留旧偏移。
+	// 不变所以高度稳定。空态在卡片内垂直居中（滚动容器里的 Height(Fill)
+	// 解析不出，空态不进滚动容器）。
 	centered := func(build func()) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(build)
 	}
@@ -365,16 +374,53 @@ func dirPickList(ws *workspace, tk tokens) {
 					ui.Text("（空目录）").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 				})
 			default:
-				ui.ScrollView().Key("dir-pick-list:"+p.cur).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-						for _, e := range p.entries {
-							row := ui.Button("").Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border))
-							row.Children(func() {
-								ui.Text(e.Name).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
-							})
-							row.OnClick(func() { ws.dirPickEnter(e.Name) })
-						}
+				// 行内容自绘卡片外观：点击归 List 行元素，行内不嵌可点
+				// 控件（坑 8 同源）；选中底色由行内 Dynamic 跟随 List 行
+				// 选区（sideRowView 同法）——行底不透明，框架选区高亮会被
+				// 盖住，必须自画
+				lst := ui.List(func() []fsx.Entry { return p.entries },
+					func(e fsx.Entry) string { return e.Name },
+					func(e fsx.Entry, r ui.ListRow) {
+						ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill),
+							s.Padding(8, 12), s.Radius(8),
+							s.Dynamic(func() s.Attr {
+								if r.Selected() {
+									return s.Background(tk.Selection)
+								}
+								return s.Background(tk.Background)
+							}),
+							s.BorderWidth(1), s.BorderColor(tk.Border)).Children(func() {
+							ui.Text(e.Name).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+						})
+						r.Element().OnClick(func() {
+							ws.dirPickEnter(e.Name)
+							// 点击是瞬时动作：进目录即让选区归空（坑 12 同源语义）
+							p.sel.Set("")
+						})
 					})
+				lst.Select(p.sel).RowLabel(func(e fsx.Entry) string { return e.Name })
+				// 行高固定：免逐行测量（大目录主路径），行间无空隙、卡片
+				// 边框相接（与旧 Gap(2) 的差异，真机冒烟确认观感）
+				lst.RowHeight(36)
+				lst.Style(s.Width(s.Fill), s.Grow(1))
+				// 换目录 key 变化强制重挂：回顶部，不残留旧偏移
+				lst.Key("dir-pick-list:" + p.cur)
+				// 回车进入选中行。不挂 OnActivate：它同时听双击，会与行
+				// 点击重复触发同一动作（侧栏 treeList 同规）
+				lst.OnKey(func(ev ui.KeyEvent) bool {
+					if ev.Key != ui.KeyEnter || ev.Mods != 0 {
+						return false
+					}
+					name := p.sel.Peek()
+					for _, e := range p.entries {
+						if e.Name != name {
+							continue
+						}
+						ws.dirPickEnter(e.Name)
+						p.sel.Set("")
+						return true
+					}
+					return false
 				})
 			}
 		})
