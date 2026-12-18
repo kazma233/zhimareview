@@ -27,3 +27,7 @@ _Avoid_: 仓库下拉、项目 tab
 **当前项目（current repo）**:
 `activeRepo` 的界面说法：项目卡点击或打开文件时切换，决定提交历史读哪个仓库；卡片高亮跟随它，扫描后消失时自动切默认仓库。
 _Avoid_: 当前 tab、当前目录、当前仓库
+
+**远程根规格（remote root spec）**:
+入口层的根表示法：本地根是纯路径，远程根编码为 `ssh://user@host[:port]/path`（默认端口省略，IPv6 主机带方括号）。最近列表、会话恢复、选择器确认都存规格；workspace 内部保存纯路径与连接目标，目录/文件读取经传输层按规格路由（git exec 同路）。行尾徽标 `ssh://user@host:port` 标连接目标。解析处拒绝 Windows 盘符远程路径（远程仅 POSIX）。
+_Avoid_: ssh 地址、连接串、远程路径（指规格时）

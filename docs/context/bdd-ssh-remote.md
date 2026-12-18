@@ -142,6 +142,13 @@ Then 改动树/项目卡列出远程仓库与其改动（一条 find 发现，po
 And 提交历史、文件 diff（含远程对象与工作区文件读取）可用
 ```
 
+#### Scenario: 远程搜索（切片 3）
+```gherkin
+Given 远程根 /srv/proj 内有 git 仓库
+When SearchNames/SearchContents（经 ssh:// 前缀路由远程 exec）
+Then 命中与本地同一解析口径（ls-files/grep 的 porcelain 输出一致，含未跟踪文件）
+```
+
 #### Scenario: 远程写操作（切片 4）
 ```gherkin
 Given 远程仓库有未暂存改动
@@ -176,20 +183,28 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 场景 | 测试 |
 |---|---|
 | 密码认证成功连接 | `TestSSHPasswordAuth` |
-| 默认密钥认证 | `TestSSHKeyAuth` |
+| 默认密钥认证 | `TestSSHKeyAuth` / `TestSSHKeyAuthTriesDefaultKeys` |
 | 认证失败 | `TestSSHAuthFailure` |
 | 主机不可达 | `TestSSHUnreachable` |
-| 未知主机指纹与信任 | `TestSSHUnknownHostFingerprint` / `TestSSHTrustUnknownHost` |
+| 未知主机指纹与信任 | `TestSSHUnknownHostFingerprint`（信任重连同场景覆盖） |
 | known_hosts 自动通过 | `TestSSHKnownHostsPass` |
-| 记录不符二次确认更新 | `TestSSHHostKeyMismatchFingerprints` / `TestUpdateKnownHosts` / `TestConnectRemoteMismatchConfirm` / `TestE2EHostKeyMismatchFlow` |
-| SFTP 目录语义 | `TestSSHReadDirAndReadFile` |
+| 建连超时盖住握手 | `TestSSHHandshakeTimeout` |
+| 记录不符二次确认更新 | `TestSSHHostKeyMismatchFingerprints` / `TestUpdateKnownHosts` / `TestUpdateKnownHostsCommaAlias` / `TestConnectRemoteMismatchConfirm` / `TestE2EHostKeyMismatchFlow` |
+| SFTP 目录语义 | `TestSSHPasswordAuth`（含 ReadDir 语义与 ReadFile 字节） |
 | 连接远程入口 | `TestConnectRemoteOpensPicker` |
 | 连接目标解析 | `TestParseSshTarget` |
 | 连接失败留模态 | `TestConnectRemoteFailureStaysOpen` |
 | 选定远程根进工作区 | `TestRemoteRootEnterWorkMode` |
 | 远程 git 退化（无注册连接按无仓库呈现） | `TestRemoteWorkModeGitEmpty` |
 | 远程 git 状态/历史 | `TestRemoteRunStatus` / WSL E2E `TestE2ERemoteGit*` |
-| 远程写操作 | `TestRemoteRunWrite` / `TestRemoteRestoreWrite` |
-| 轮询刷新 | `TestRemotePollRefresh` |
+| 远程搜索 | `TestRemoteRunSearch` |
+| 远程写操作 | `TestRemoteRunWrite` / `TestRemoteRestoreWrite` / `TestRemoteRunUnstage` |
+| index.lock 退避随写互斥生效 | `TestWriteGitLockBackoff` |
+| 轮询刷新 | `TestRemotePollRefresh`（含「内容没变不动」的缓存同一性断言） |
+| 关 tab 时建连在途 | `TestDialResultOnClosedWorkspaceDiscarded` |
+| 取消后迟到成功作废 | `TestFinishConnectStaleGenDiscardsConn` |
+| 模态里改过目标回落浏览 | `TestConnectRemoteChangedTargetFallsBackToBrowse` |
+| 重连路径主机密钥口径与首连一致 | `TestRetryRemoteConnectKeyErrorsShowConfirmUI` |
+| Windows 盘符远程明确报错 | `TestUnsupportedRemoteDrivePath` |
 | 最近列表与会话恢复远程根 | `TestRemoteRootRecentAndReconnect` |
 | 本地零变化 | 既有全部本地用例（回归网）+ spec 解析透传 `TestParseRootSpec` |

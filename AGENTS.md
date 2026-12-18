@@ -18,7 +18,7 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 - **editor 生命周期**：beta.11 起统一/分栏切换复用同一 `DiffState`，框架负责重挂绘制；内容变化仍换新的 `DiffState`，用来重置滚动、展开等会话状态。
 - **剩余高度**用 Grow 不用 Fill（Fill=父容器 100%，叠加其他行后基数超限）。
 - **git 写操作**走进程内写互斥 + `index.lock` 撞锁退避重试，不绕过互斥另起写进程。
-- **渲染组件只用官方**：diff/代码查看/Markdown 用 `ui/editor`、`ui/markdown`，不自研；定制点仅「还原此块」（按 hunk 行号落盘）。
+- **渲染组件只用官方**：diff/代码查看/Markdown 用 `ui/editor`、`ui/markdown`，不自研；官方回调定制点两处——「还原此块」（按 hunk 行号落盘）与折叠分隔条的分步展开（`renderSeparator`，逐段展开不整段全开）。
 - **不做提交功能**：暂存/取消暂存在侧栏列表行右键（文件/目录/仓库行），提交由外部工具完成。
 - **视觉令牌**统一走 `theme.go` 的 `tokens`；普通错误走 `errdialog.go` 模态弹窗，全部 fetch 的失败在 fetch 进度模态内展示（模态已关时回落错误弹窗）。
 - **框架口径**：MyGo 以 go.mod 固定版本 + `go doc` 为准；GitHub main 分支文档可能领先已发布版本，不按未发布文档写代码。

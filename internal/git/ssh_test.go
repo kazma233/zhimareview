@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/sshtest"
@@ -253,6 +255,100 @@ func TestRemoteRunWrite(t *testing.T) {
 	}
 	if len(st.Staged) == 0 || st.Staged[0].Path != "mod.txt" {
 		t.Errorf("staged = %+v, want mod.txt", st.Staged)
+	}
+}
+
+// 远程撤销暂存（UnstageFiles → reset）：index 回 HEAD，工作区不动，
+// 文件回到未暂存区。
+func TestRemoteRunUnstage(t *testing.T) {
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
+	gitInitAt(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "mod.txt"), []byte("mod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runWriteGit(spec("/repo"), "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UnstageFiles(spec("/repo"), []string{"mod.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ReadStatus(spec("/repo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Staged) != 0 {
+		t.Errorf("staged = %+v, want empty after unstage", st.Staged)
+	}
+	found := false
+	for _, f := range st.Untracked {
+		if f.Path == "mod.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("untracked = %+v, want mod.txt back unstaged", st.Untracked)
+	}
+}
+
+// index.lock 撞锁退避（runWriteGit）：外部持锁时写命令重试，锁及时
+// 释放则重试成功；始终持锁则在有限次尝试后带 index.lock 错误返回。
+func TestWriteGitLockBackoff(t *testing.T) {
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
+	gitInitAt(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "mod.txt"), []byte("mod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(repo, ".git", "index.lock")
+
+	// 持锁 100ms 后释放：第一次尝试撞锁，退避后重试成功
+	if err := os.WriteFile(lock, []byte("held"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		os.Remove(lock)
+	}()
+	if _, err := runWriteGit(spec("/repo"), "add", "-A"); err != nil {
+		t.Fatalf("write should succeed after lock release: %v", err)
+	}
+
+	// 锁不放：有限次尝试后失败，错误带 index.lock（不是静默挂起）
+	if err := os.WriteFile(lock, []byte("held"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(lock)
+	_, err := runWriteGit(spec("/repo"), "add", "-A")
+	if err == nil || !strings.Contains(err.Error(), "index.lock") {
+		t.Fatalf("err = %v, want index.lock failure after retries", err)
+	}
+}
+
+// 远程搜索路由（切片 3）：SearchNames/SearchContents 经 ssh:// 前缀
+// 走远程 exec，porcelain 输出与本地同一解析。
+func TestRemoteRunSearch(t *testing.T) {
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
+	gitInitAt(t, repo)
+	if err := os.MkdirAll(filepath.Join(repo, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "deep", "a.txt"), []byte("hello needle world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("untracked needle here\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	names := SearchNamesContext(context.Background(), spec("/repo"), "deep")
+	if len(names) != 1 || names[0] != "deep/a.txt" {
+		t.Errorf("names = %v, want deep/a.txt via remote exec", names)
+	}
+	hits := SearchContentsContext(context.Background(), spec("/repo"), "needle")
+	if len(hits) != 2 {
+		t.Fatalf("hits = %+v, want 2 lines (tracked + untracked) via remote exec", hits)
 	}
 }
 

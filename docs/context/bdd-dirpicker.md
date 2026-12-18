@@ -138,6 +138,7 @@ Then 选择器行为与本地一致（证明实现不直接依赖本地 os.*，S
 | 场景 | 测试 |
 |---|---|
 | 打开显示初始位置 | `TestDirPickerOpensAtHome` |
+| 主目录取不到落顶层根列表 | `TestDirPickerHomeUnavailableFallsToRoots` |
 | 点行进入子目录 | `TestDirPickerEnterSubDir` |
 | 上级返回 | `TestDirPickerGoUp` |
 | 顶层根路径列表 | `TestDirPickerTopRoots` |
@@ -148,7 +149,7 @@ Then 选择器行为与本地一致（证明实现不直接依赖本地 os.*，S
 | 读取失败位置不变 | `TestDirPickerReadFailKeepsPosition` |
 | 选择进入工作区 | `TestDirPickerConfirmChoosesDir` |
 | 本地按钮重置传输 | `TestBrowseResetsToLocalTransport` |
-| 取消不改根目录 | `TestDirPickerCancelKeepsPick` |
+| 取消不改根目录 | `TestDirPickerCancelKeepsPick` / `TestDirPickerEscKeepsPick`（Esc/点遮罩同一条 open-signal 关闭路径） |
 | 记忆上次位置 | `TestDirPickerRemembersLocation` |
 | 虚拟 FS 注入 | 上述全部用例经 fake FS 执行；`fsx` 包另有 Local 实现的真实 FS 测试 |
 

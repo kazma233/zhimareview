@@ -108,6 +108,41 @@ func TestSSHKeyAuth(t *testing.T) {
 	defer c.Close()
 }
 
+// 默认密钥逐个尝试：目录里的三把默认私钥只有一把被服务器接受
+// （id_ed25519 被拒、id_ecdsa 解析失败跳过、id_rsa 命中），连接仍成功。
+func TestSSHKeyAuthTriesDefaultKeys(t *testing.T) {
+	dir := t.TempDir()
+	accepted := sshtest.ClientKey(t, dir, "id_rsa")
+	sshtest.ClientKey(t, dir, "id_ed25519") // 服务器不接受
+	if err := os.WriteFile(filepath.Join(dir, "id_ecdsa"), []byte("not a pem"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setSSHDir(t, dir)
+	addr, hostKey := sshtest.StartServer(t, "", accepted)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
+
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "", false, kh)
+	if err != nil {
+		t.Fatalf("dial should fall through to the accepted key: %v", err)
+	}
+	defer c.Close()
+}
+
+// known_hosts 已登记的主机：trust=false 直接通过（不弹确认，登记即校验通过）。
+func TestSSHKnownHostsPass(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
+
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, kh)
+	if err != nil {
+		t.Fatalf("registered host should pass without confirm: %v", err)
+	}
+	defer c.Close()
+}
+
 // 认证失败：错误密码且无可用密钥，错误信息可读。
 func TestSSHAuthFailure(t *testing.T) {
 	setSSHDir(t, t.TempDir())

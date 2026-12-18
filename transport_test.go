@@ -564,6 +564,31 @@ func TestRetryRemoteConnectKeyErrorsShowConfirmUI(t *testing.T) {
 	}
 }
 
+// 模态里改过目标：不进 pendingRoot 旧根，回落浏览流程（选择器以新
+// 目标的远程主目录起步）。
+func TestConnectRemoteChangedTargetFallsBackToBrowse(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{home: "/home/other", dirs: map[string][]fsx.Entry{"/home/other": {fdir("proj")}}}
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return f, nil }
+	p := &ws.connect
+	p.pendingRoot = "ssh://u@h:2222/srv/proj"
+	p.target = "other@h"
+	ws.connectRemote()
+
+	if ws.mode == "work" || ws.root != "" {
+		t.Errorf("mode = %q root = %q, want browse fallback (old root not entered)", ws.mode, ws.root)
+	}
+	if !ws.dirPick.open {
+		t.Fatal("picker should open after changed-target connect")
+	}
+	if ws.dirPick.remote == nil || ws.dirPick.remote.User != "other" {
+		t.Errorf("picker remote = %+v, want the changed target", ws.dirPick.remote)
+	}
+	if ws.dirPick.cur != "/home/other" {
+		t.Errorf("cur = %q, want new target home", ws.dirPick.cur)
+	}
+}
+
 // 弃置连接：连 A 后再连 B，A 的连接必须关闭，不能悬空在注册表之外。
 func TestConnectRemoteReplacesStalePickerConn(t *testing.T) {
 	ws := newWorkspace(nil)
@@ -706,5 +731,17 @@ func TestRemotePollRefresh(t *testing.T) {
 	local.pollRefresh("D:/x")
 	if local.pollCancel != nil {
 		t.Error("local ws should not start poll")
+	}
+
+	// 内容没变不动：同一轮重读后再轮询，读取照发（重读-比对-落地），
+	// 缓存条目不被替换（下行 rowsSig 不重造，界面不闪）
+	before2, cached := f.dirReads, ws.dirs.cache["ssh://u@h:2222/home/tester"]
+	ws.pollRefresh("ssh://u@h:2222/home/tester")
+	if f.dirReads <= before2 {
+		t.Error("dir reads should still happen (重读-比对-落地)")
+	}
+	after := ws.dirs.cache["ssh://u@h:2222/home/tester"]
+	if len(after) != len(cached) || (len(cached) > 0 && &after[0] != &cached[0]) {
+		t.Error("unchanged content must not replace the cached entries")
 	}
 }
