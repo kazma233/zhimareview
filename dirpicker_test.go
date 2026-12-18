@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/fsx"
@@ -28,6 +30,30 @@ func (f *fakeFS) Home() string    { return f.home }
 // Close 让假连接参与 discardDialConn 的关闭断言；真实 SSH 连接的关闭
 // 行为由 fsx 层测试覆盖。
 func (f *fakeFS) Close() error { f.closes++; return nil }
+
+// Stat 探测路径：文件/目录返回对应类型位，不存在报错（与真实传输同语义）。
+func (f *fakeFS) Stat(path string) (os.FileInfo, error) {
+	if _, ok := f.dirs[path]; ok {
+		return fakeInfo{name: path, isDir: true}, nil
+	}
+	if _, ok := f.files[path]; ok {
+		return fakeInfo{name: path}, nil
+	}
+	return nil, errors.New("fake: no such file " + path)
+}
+
+// fakeInfo 是 Stat 的最小 os.FileInfo 实现。
+type fakeInfo struct {
+	name  string
+	isDir bool
+}
+
+func (i fakeInfo) Name() string       { return i.name }
+func (i fakeInfo) Size() int64        { return 0 }
+func (i fakeInfo) Mode() os.FileMode  { if i.isDir { return os.ModeDir }; return 0 }
+func (i fakeInfo) ModTime() time.Time { return time.Time{} }
+func (i fakeInfo) IsDir() bool        { return i.isDir }
+func (i fakeInfo) Sys() any           { return nil }
 
 func (f *fakeFS) ReadDir(dir string) ([]fsx.Entry, error) {
 	f.dirReads++

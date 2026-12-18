@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -101,19 +100,13 @@ func (ws *workspace) openFile(abs string) {
 	ws.openFileAt(abs, 0)
 }
 
-// fileExists 判断路径是否仍是可读取的普通文件：目录入口的 diff 改动
-// 消失后据此决定回落只读查看还是回到空态。远程规格走注册连接的 Stat。
-func fileExists(abs string) bool {
-	if r, pure, ok := fsx.ParseRoot(abs); ok {
-		conn := fsx.RemoteConn(r)
-		if conn == nil {
-			return false
-		}
-		fi, err := conn.Stat(pure)
-		return err == nil && !fi.IsDir()
-	}
-	info, err := os.Stat(abs)
-	return err == nil && !info.IsDir()
+// fsExists 判断传输上的路径是否仍是可读取的普通文件：目录入口的 diff
+// 改动消失后据此决定回落只读查看还是回到空态。路径是传输口径（远程为
+// fsPath 剥过前缀的纯路径，fs 是发起时捕获的工作区连接）；远程下这是
+// 网络 I/O，调用方必须在后台段调用，主线程不做 SFTP 往返。
+func fsExists(fs fsx.FS, readPath string) bool {
+	fi, err := fs.Stat(readPath)
+	return err == nil && !fi.IsDir()
 }
 
 // reloadOpenFile 是 watch 命中后的当前文件重读：不走 openFileAt 重新打开

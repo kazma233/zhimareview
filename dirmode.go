@@ -202,30 +202,68 @@ func parentDir(dir string) string {
 	return dir[:idx]
 }
 
-// reloadDirs 重读受影响的已展开目录（watch 事件联动）；
-// 目录内容没变的跳过，避免无变化的重绘。
+// dirReload 打包一个目录的重读结果：失败不覆盖缓存（由落地段决定展示）。
+type dirReload struct {
+	target  string
+	entries []fsEntry
+	err     error
+}
+
+// reloadDirs 重读受影响的已展开目录（watch 事件联动 / 远程轮询）。
+// 读取在后台段——远程下每个已展开目录是一次 SFTP 往返，主线程不做
+// 网络 I/O；落地按根对齐，期间换根的结果作废。目录内容没变的跳过，
+// 避免无变化的重绘。
 func (ws *workspace) reloadDirs(targets []string) {
-	changed := false
+	// 发起侧只取已缓存目录并捕获 fs 与传输路径（读 workspace 状态必须
+	// 在主线程；连接切换不污染在途读取）
+	var cached []string
+	readPaths := make([]string, 0, len(targets))
 	for _, target := range targets {
-		if _, cached := ws.dirs.cache[target]; !cached {
+		if _, ok := ws.dirs.cache[target]; ok {
+			cached = append(cached, target)
+			readPaths = append(readPaths, ws.fsPath(target))
+		}
+	}
+	if len(cached) == 0 {
+		return
+	}
+	fs := ws.fs
+	root := ws.root
+	loadAsync(ws, func() []dirReload {
+		out := make([]dirReload, 0, len(cached))
+		for i, target := range cached {
+			entries, err := readDirEntries(fs, target, readPaths[i])
+			out = append(out, dirReload{target: target, entries: entries, err: err})
+		}
+		return out
+	}, func(res []dirReload) { ws.applyReloadDirs(root, res) })
+}
+
+// applyReloadDirs 应用一轮目录重读：失败记错误保留旧缓存让根层报出来
+// 并重试；失败标记本身影响空态是否显示（见 renderDirPane 的 Show 条件），
+// 内容没变也要重建一次行，让错误空态随标记清除而退场。
+func (ws *workspace) applyReloadDirs(root string, res []dirReload) {
+	if ws.root != root {
+		return
+	}
+	changed := false
+	for _, r := range res {
+		if _, cached := ws.dirs.cache[r.target]; !cached {
+			// 期间缓存被清（换根重置）：丢弃
 			continue
 		}
-		entries, err := readDirEntries(ws.fs, target, ws.fsPath(target))
-		if err != nil {
-			// 失败不覆盖缓存：保留上一版内容，同时记错误让根层报出来并重试
+		if r.err != nil {
 			if ws.dirs.fail == nil {
 				ws.dirs.fail = map[string]string{}
 			}
-			ws.dirs.fail[target] = err.Error()
+			ws.dirs.fail[r.target] = r.err.Error()
 			changed = true
 			continue
 		}
-		// 失败标记本身影响空态是否显示（见 renderDirPane 的 Show 条件）：
-		// 内容没变也要重建一次行，让错误空态随标记清除而退场。
-		_, hadFail := ws.dirs.fail[target]
-		delete(ws.dirs.fail, target)
-		if !slices.Equal(ws.dirs.cache[target], entries) {
-			ws.dirs.cache[target] = entries
+		_, hadFail := ws.dirs.fail[r.target]
+		delete(ws.dirs.fail, r.target)
+		if !slices.Equal(ws.dirs.cache[r.target], r.entries) {
+			ws.dirs.cache[r.target] = r.entries
 			changed = true
 		}
 		if hadFail {

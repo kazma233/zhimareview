@@ -32,6 +32,9 @@ type FS interface {
 	ReadDir(dir string) ([]Entry, error)
 	// ReadFile 读整个文件（只读查看用）。
 	ReadFile(path string) ([]byte, error)
+	// Stat 探测路径的存在与类型（打开的文件被外部删除后的会话收尾判定）。
+	// 读不到返回错误；目录判定归调用方。
+	Stat(path string) (os.FileInfo, error)
 }
 
 // Join 以 `/` 分隔拼路径；dir 为空（顶层）时根行本身就是完整路径。
@@ -115,3 +118,6 @@ func (Local) ReadDir(dir string) ([]Entry, error) {
 
 // ReadFile 读整个文件。
 func (Local) ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
+
+// Stat 探测路径（跟随 symlink，与 os.Stat 同语义）。
+func (Local) Stat(path string) (os.FileInfo, error) { return os.Stat(path) }

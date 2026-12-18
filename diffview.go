@@ -477,9 +477,28 @@ func (ws *workspace) reconcileOpenDiff() {
 		}
 	}
 	// 目录入口的内容：文件仍在磁盘上就回落只读查看（用户从目录树来）；
-	// 已被删除则没有可看的内容，回到未选择空态
-	if abs := ws.diffv.target(); ws.diffv.fromDir && fileExists(abs) {
-		ws.openFile(abs)
+	// 已被删除则没有可看的内容，回到未选择空态。存在性判断远程下是
+	// 网络 I/O，进后台段；落地时条目已重新进改动模型（暂存/还原往返）
+	// 或会话被关掉/换开时作废
+	if ws.diffv.fromDir {
+		abs := ws.diffv.target()
+		open := ws.diffv.open
+		fs, readPath := ws.fs, ws.fsPath(abs)
+		loadAsyncView(ws, func() bool { return fsExists(fs, readPath) }, func(exists bool) {
+			if ws.diffv.open == nil || ws.diffv.open != open || ws.diffv.target() != abs {
+				return
+			}
+			for i := range ws.changes {
+				if fileID(ws.changes[i]) == fileID(*open) || sameChange(ws.changes[i], *open) {
+					return
+				}
+			}
+			if exists {
+				ws.openFile(abs)
+				return
+			}
+			ws.closeDiff()
+		})
 		return
 	}
 	ws.closeDiff()
@@ -610,11 +629,17 @@ func (ws *workspace) revertFile(v git.Change) {
 		}
 	}, "还原失败", func() {
 		// 回滚删除后只读查看没有可重读的目标；watch 重读会落成读取失败
-		// 弹窗，这里直接收掉会话
-		if ws.dirs.file != nil && ws.dirs.file.abs == abs && !fileExists(abs) {
-			// 删除打开中的文件：卸载编辑器前先重建路由（bumpMain 会先 blur）
-			ws.dirs.file = nil
-			ws.bumpMain()
+		// 弹窗，这里收掉会话。存在性判断远程下是网络 I/O，进后台段；
+		// 期间换开别的文件（新会话实例）后不作废判定目标
+		if f := ws.dirs.file; f != nil && f.abs == abs {
+			fs, readPath := ws.fs, ws.fsPath(abs)
+			loadAsyncView(ws, func() bool { return fsExists(fs, readPath) }, func(exists bool) {
+				if ws.dirs.file == f && !exists {
+					// 删除打开中的文件：卸载编辑器前先重建路由（bumpMain 会先 blur）
+					ws.dirs.file = nil
+					ws.bumpMain()
+				}
+			})
 		}
 		ws.rescan(ws.root)
 	})
