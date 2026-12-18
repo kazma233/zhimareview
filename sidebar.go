@@ -462,12 +462,8 @@ func (t *changeTreePane) rebuildRows() {
 		walk(g.roots, 0)
 	}
 	t.rebuildFlatRows()
-	if t.rowsSig != nil {
-		t.rowsSig.Set(slices.Clone(t.rows))
-	}
-	if t.flatRowsSig != nil {
-		t.flatRowsSig.Set(slices.Clone(t.flatRows))
-	}
+	t.rowsSig.Set(slices.Clone(t.rows))
+	t.flatRowsSig.Set(slices.Clone(t.flatRows))
 }
 
 // rebuildFlatRows 拼平铺布局行：组标题 + 组内文件行（组折叠时只留标题）。

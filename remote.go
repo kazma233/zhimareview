@@ -39,10 +39,11 @@ type fetchAllPane struct {
 	failed  int
 }
 
-// bump 让进度模态按仓库级回调增量重建，不依赖整页重建。
+// bump 让进度模态按仓库级回调增量重建，不依赖整页重建。零值起步
+// （测试直构）时惰性建 rev。
 func (f *fetchAllPane) bump() {
 	if f.rev == nil {
-		return
+		f.rev = ui.NewSignal(0)
 	}
 	f.rev.Set(f.rev.Peek() + 1)
 }
@@ -57,7 +58,6 @@ func (f *fetchAllPane) setOpen(open bool) {
 }
 
 func (f *fetchAllPane) start(repos []git.Repo) {
-	f.open = true
 	f.running = true
 	f.done = 0
 	f.failed = 0
@@ -66,9 +66,7 @@ func (f *fetchAllPane) start(repos []git.Repo) {
 		f.items[i] = fetchRepoItem{repo: repo}
 	}
 	f.bump()
-	if f.openSig != nil {
-		f.openSig.Set(true)
-	}
+	f.setOpen(true)
 }
 
 // markStart 把仓库从等待改为进行中；重复回调不覆盖已落地状态。

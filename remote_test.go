@@ -132,7 +132,8 @@ func TestFetchAllReposAggregatesErrors(t *testing.T) {
 	}
 }
 
-// 进度状态机：开始/完成/重复回调/最终校准都只计一次。
+// 进度状态机：开始/完成/重复回调/最终校准都只计一次（零值面板起步，
+// bump 的惰性 rev 建立在此路径上）。
 func TestFetchAllPaneTracksProgress(t *testing.T) {
 	repos := []git.Repo{{Path: "/a", Name: "a"}, {Path: "/b", Name: "b"}}
 	var f fetchAllPane

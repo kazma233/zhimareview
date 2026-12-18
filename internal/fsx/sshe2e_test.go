@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"zhimareview/internal/sshtest"
+
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -53,26 +55,8 @@ func e2eTarget(t *testing.T) e2eCfg {
 // e2eRemote 组装连接目标（addr 里的端口优先）。
 func e2eRemote(t *testing.T, c e2eCfg) *Remote {
 	t.Helper()
-	host, port, ok := splitHostPort(c.addr)
-	if !ok {
-		t.Fatalf("bad addr %q", c.addr)
-	}
+	host, port := sshtest.SplitHostPort(t, c.addr)
 	return &Remote{User: c.user, Host: host, Port: port}
-}
-
-func splitHostPort(addr string) (string, int, bool) {
-	i := strings.LastIndex(addr, ":")
-	if i < 0 {
-		return addr, 0, false
-	}
-	port := 0
-	for _, r := range addr[i+1:] {
-		if r < '0' || r > '9' {
-			return addr, 0, false
-		}
-		port = port*10 + int(r-'0')
-	}
-	return addr[:i], port, true
 }
 
 // e2eAssertions 是一遍连接后的通用验证：Home/ReadDir/ReadFile/Roots。

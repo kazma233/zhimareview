@@ -260,7 +260,7 @@ func (ws *workspace) rememberRoot(spec string) {
 	}
 	go func() {
 		recent := store.RememberRecent(userDataDir(), spec)
-		ws.post(func() { ws.recent = recent })
+		ws.post(func() { ws.applyRecent(recent) })
 	}()
 }
 

@@ -149,7 +149,7 @@ func newWorkspace(app *application) *workspace {
 		errRev:       ui.NewSignal(0),
 		leftSizeSig:  ui.NewSignal(float32(300)),
 		rightSizeSig: ui.NewSignal(float32(320)),
-		diffv:        diffPane{expandSig: ui.NewSignal(false), ed: &editor.DiffState{}},
+		diffv:        diffPane{rev: ui.NewSignal(0), expandSig: ui.NewSignal(false), ed: &editor.DiffState{}},
 		tree:         changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
 		hist:         historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
 		dirs:         dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
@@ -170,11 +170,7 @@ func (ws *workspace) setMainTab(v int) {
 		ws.app.blurContent()
 	}
 	ws.mainTab = v
-	if ws.mainTabSig == nil {
-		ws.mainTabSig = ui.NewSignal(v)
-	} else {
-		ws.mainTabSig.Set(v)
-	}
+	ws.mainTabSig.Set(v)
 	if v == 1 {
 		ws.projects.reveal = true
 		bumpSig(&ws.projects.rev)
@@ -199,9 +195,6 @@ func (ws *workspace) bumpMain() {
 	if ws == nil {
 		return
 	}
-	if ws.mainRev == nil {
-		ws.mainRev = ui.NewSignal(0)
-	}
 	if ws.app != nil {
 		ws.app.blurContent()
 	}
@@ -212,19 +205,17 @@ func (ws *workspace) bumpView() {
 	if ws == nil {
 		return
 	}
-	if ws.rev == nil {
-		ws.rev = ui.NewSignal(0)
-	}
 	if ws.app != nil {
 		ws.app.blurContent()
 	}
 	ws.rev.Set(ws.rev.Peek() + 1)
 }
 
+// bumpSig 是数据面板 rev 的统一写点。零值面板（测试直构与 fetchAllPane
+// 零值起步）的 rev 在这里惰性创建——这是有意保留的可达路径，不是防御
+// 兜底；workspace 级信号（rev/mainRev/mainTabSig）由 newWorkspace 统一
+// 构造，不在惰性范围。
 func bumpSig(sig **ui.Signal[int]) {
-	if sig == nil {
-		return
-	}
 	if *sig == nil {
 		*sig = ui.NewSignal(0)
 	}
@@ -556,9 +547,6 @@ func (ws *workspace) landingView() {
 
 // view 是 tab 的根视图：按两态路由。
 func (ws *workspace) view() {
-	if ws.rev == nil {
-		ws.rev = ui.NewSignal(0)
-	}
 	ui.Watch(ws.mainTabSig.Get, func(v, _ int) {
 		if v == 1 {
 			// 页面可能早已建好：切到历史页时再补一次触发；Post 让 headless

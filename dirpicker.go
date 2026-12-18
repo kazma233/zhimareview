@@ -329,6 +329,9 @@ func dirPickListH(winH float32) float32 {
 
 // dirPickList 是当前层的目录列表：定高卡片内的加载中、错误、空目录与
 // 行四种状态，错误不遮住位置信息（顶层与空目录的空态文案区分）。
+// 已知边界：列表是 ScrollView 里的普通 Column 全量建行，数千子目录的
+// 大目录会一次落地全部行节点（侧栏目录树是虚拟化 List）——本地/远程
+// 大目录卡顿实测后再决定是否换虚拟化，先按目录选择器的典型规模（数百）实现。
 func dirPickList(ws *workspace, tk tokens) {
 	p := &ws.dirPick
 	// 列表卡片高度按窗口内容高推导（50%，钳制 [280, 560]）：默认比固定

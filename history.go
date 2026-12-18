@@ -361,9 +361,6 @@ func (ws *workspace) bumpHistDetail() {
 	if ws.app != nil && ws.hist.detailEl.FocusWithin() {
 		ws.app.blurContent()
 	}
-	if ws.hist.detailRev == nil {
-		return
-	}
 	ws.hist.detailRev.Set(ws.hist.detailRev.Peek() + 1)
 }
 

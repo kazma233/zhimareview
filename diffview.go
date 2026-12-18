@@ -341,6 +341,10 @@ func diffLayout(seg int) editor.DiffLayout {
 // 开关也不受影响。外观与结构沿用官方样式。hunk 头分支只在 SetPatch 构建
 // diff 时出现，主 diff 视图用两侧缓冲构建不会触发；SetPatch 的历史视图
 // 未挂本渲染器，仍走官方默认。
+//
+// 颜色刻意取 style.Palette（编辑器内部主题）而非 theme.go 的应用令牌：
+// 本渲染器嵌在官方 DiffView 里，观感跟随编辑器内部口径（官方回调基线
+// 代码同样直取 Palette），不走应用令牌层。
 func (ws *workspace) renderSeparator(sep ui.Element, s *editor.DiffSeparator) {
 	c := ui.Current()
 	t := ui.Untrack(c.Theme)

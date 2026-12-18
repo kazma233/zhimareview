@@ -44,7 +44,7 @@ func (ws *workspace) fileMainView() {
 		// 路径 Grow 占剩余宽度且 ClipX 放弃 min-content 地板，宽度不够时
 		// 路径中间截断让位，按钮组不收缩
 		ui.Row().Style(s.Width(s.Fill), s.Height(48), s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(relPath(ws.root, v.abs)).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
+			ui.Text(ws.relPath(v.abs)).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
 			if isMd && v.kind == "text" {
 				// 渲染模式切换用开关（Segmented），不用会改文案的按钮
 				ws.mdPreviewSwitch("预览", "源码")
@@ -280,14 +280,12 @@ func (ws *workspace) jumpToFileLine() {
 	v.line = 0
 }
 
-// relPath 显示用：abs 去掉 root 前缀。远程规格先剥 ssh:// 前缀再算
-// （Windows 的 filepath 对 ssh: 前缀会按盘符误解析）。
-func relPath(root, abs string) string {
-	if r, rp, rerr := fsx.ParseRoot(root); rerr == nil && r != nil {
-		if ar, ap, aerr := fsx.ParseRoot(abs); aerr == nil && ar != nil {
-			root, abs = rp, ap
-		}
-	}
+// relPath 显示用：abs 去掉根前缀。剥前缀统一走 fsPath 口径（远程规格
+// 剥 ssh:// 前缀——Windows 的 filepath 对 ssh: 前缀会按盘符误解析），
+// 不在此处再拆一遍 ParseRoot。
+func (ws *workspace) relPath(abs string) string {
+	root := ws.fsPath(ws.root)
+	abs = ws.fsPath(abs)
 	rel, err := filepath.Rel(root, abs)
 	if err != nil {
 		return abs

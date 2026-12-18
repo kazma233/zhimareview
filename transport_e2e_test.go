@@ -6,23 +6,10 @@ import (
 	"testing"
 
 	"zhimareview/internal/fsx"
+	"zhimareview/internal/sshtest"
 )
 
 // e2eSplitHostPort 拆 "host:port"（应用层 E2E 本地助手）。
-func e2eSplitHostPort(addr string) (string, int, bool) {
-	i := strings.LastIndex(addr, ":")
-	if i < 0 {
-		return addr, 0, false
-	}
-	port := 0
-	for _, r := range addr[i+1:] {
-		if r < '0' || r > '9' {
-			return addr, 0, false
-		}
-		port = port*10 + int(r-'0')
-	}
-	return addr[:i], port, true
-}
 
 // 应用层远程 git 全链路（真实 sshd）：连接 → 远程发现 → 改动模型 →
 // 文件查看 → 轮询。环境变量门控同 fsx/git 的 E2E（runbook 见
@@ -35,10 +22,7 @@ func TestE2ERemoteWorkspace(t *testing.T) {
 	if addr == "" || user == "" || password == "" || root == "" {
 		t.Skip("ZHIMA_SSH_E2E_* not set")
 	}
-	host, port, ok := e2eSplitHostPort(addr)
-	if !ok {
-		t.Fatalf("bad addr %q", addr)
-	}
+	host, port := sshtest.SplitHostPort(t, addr)
 	spec := "ssh://" + user + "@" + addr + root
 
 	ws := newWorkspace(nil)

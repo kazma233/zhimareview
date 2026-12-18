@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,25 +43,25 @@ func searchRepo(t *testing.T) string {
 func TestSearchNames(t *testing.T) {
 	dir := searchRepo(t)
 
-	hits := SearchNames(dir, "needle")
+	hits := SearchNamesContext(context.Background(), dir, "needle")
 	if len(hits) != 0 {
 		t.Fatalf("names = %v, want no path contains 'needle'", hits)
 	}
-	hits = SearchNames(dir, "deep")
+	hits = SearchNamesContext(context.Background(), dir, "deep")
 	if len(hits) != 1 || hits[0] != "utils/deep/a.txt" {
 		t.Fatalf("names = %v, want utils/deep/a.txt", hits)
 	}
 	// 不分大小写
-	hits = SearchNames(dir, "UTILS")
+	hits = SearchNamesContext(context.Background(), dir, "UTILS")
 	if len(hits) != 1 {
 		t.Fatalf("names = %v, want case-insensitive match", hits)
 	}
 	// 未跟踪文件也在结果里
-	hits = SearchNames(dir, "u.txt")
+	hits = SearchNamesContext(context.Background(), dir, "u.txt")
 	if len(hits) != 1 {
 		t.Fatalf("names = %v, want untracked file", hits)
 	}
-	if hits := SearchNames(dir, "zzz"); len(hits) != 0 {
+	if hits := SearchNamesContext(context.Background(), dir, "zzz"); len(hits) != 0 {
 		t.Fatalf("names = %v, want empty for no match", hits)
 	}
 }
@@ -76,7 +77,7 @@ func TestSearchContents(t *testing.T) {
 	if !colonFile {
 		want = 2
 	}
-	hits := SearchContents(dir, "needle")
+	hits := SearchContentsContext(context.Background(), dir, "needle")
 	if len(hits) != want {
 		t.Fatalf("hits = %+v, want %d lines (tracked + colon file + untracked)", hits, want)
 	}
@@ -100,10 +101,10 @@ func TestSearchContents(t *testing.T) {
 		t.Fatalf("untracked hit = %+v", h)
 	}
 	// 不分大小写
-	if hits := SearchContents(dir, "NEEDLE"); len(hits) != want {
+	if hits := SearchContentsContext(context.Background(), dir, "NEEDLE"); len(hits) != want {
 		t.Fatalf("NEEDLE hits = %d, want %d (case-insensitive)", len(hits), want)
 	}
-	if hits := SearchContents(dir, "zzz"); len(hits) != 0 {
+	if hits := SearchContentsContext(context.Background(), dir, "zzz"); len(hits) != 0 {
 		t.Fatalf("zzz hits = %v, want empty", hits)
 	}
 }
@@ -117,11 +118,11 @@ func TestSearchContentsEmptyRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 空仓库（无提交）：--untracked 下仍能搜到未跟踪文件（git 的回退行为）
-	hits := SearchContents(dir, "needle")
+	hits := SearchContentsContext(context.Background(), dir, "needle")
 	if len(hits) != 1 || hits[0].Path != "x.txt" {
 		t.Fatalf("hits = %+v, want the untracked file in empty repo", hits)
 	}
-	if hits := SearchContents(dir, "zzz"); len(hits) != 0 {
+	if hits := SearchContentsContext(context.Background(), dir, "zzz"); len(hits) != 0 {
 		t.Fatalf("hits = %+v, want empty for no match", hits)
 	}
 }
@@ -132,7 +133,7 @@ func TestSearchAllConcurrent(t *testing.T) {
 	if len(repos) != 1 {
 		t.Fatalf("repos = %d, want 1", len(repos))
 	}
-	names := SearchNamesAll(repos, "deep")
+	names := SearchNamesAllContext(context.Background(), repos, "deep")
 	if len(names[dir]) != 1 {
 		t.Fatalf("names = %v", names)
 	}
@@ -141,7 +142,7 @@ func TestSearchAllConcurrent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		want = 2
 	}
-	contents := SearchContentsAll(repos, "needle")
+	contents := SearchContentsAllContext(context.Background(), repos, "needle")
 	if len(contents[dir]) != want {
 		t.Fatalf("contents = %v", contents)
 	}

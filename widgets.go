@@ -358,7 +358,7 @@ func (ws *workspace) mdPreviewSwitch(preview, other string) {
 // layoutSwitch 是统一/分栏的分段切换控件：主 diff 与历史详情共用同一个
 // 全局布局偏好，调用方负责在显式切换后落盘。
 func layoutSwitch(seg *ui.Signal[int]) {
-	ui.Segmented(seg, "统一", "分栏").Label("diff 布局")
+	ui.Segmented(seg, "统一", "分栏").Key("diff-layout").Label("diff 布局")
 }
 
 // diffLayoutSwitch 是统一/分栏的全局偏好切换：主 diff 与历史详情都用它，
@@ -429,8 +429,7 @@ func layoutToggle(ws *workspace) {
 			}
 		}).OnClick(func() {
 		layout = !layout
-		ws.tree.layout = layout
-		ws.tree.layoutSig.Set(layout)
+		ws.setTreeLayout(layout)
 	})
 }
 

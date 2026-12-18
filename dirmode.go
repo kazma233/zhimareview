@@ -182,9 +182,7 @@ func (d *dirPane) rebuildRows(root string, changes []git.Change) {
 		}
 	}
 	walk(root, 0)
-	if d.rowsSig != nil {
-		d.rowsSig.Set(slices.Clone(d.rows))
-	}
+	d.rowsSig.Set(slices.Clone(d.rows))
 }
 
 // dirAgg 是目录聚合的改动状态。

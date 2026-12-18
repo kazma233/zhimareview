@@ -56,7 +56,9 @@ func (s *watchSched) flush(now time.Time) ([]string, bool) {
 	return paths, true
 }
 
-// startWatch 启动根目录递归监听与仓库结构兜底；换目录或窗口关闭时停止。// HintsOnly 让 Windows/macOS 用单个树句柄监听（无 per-entry 快照），避开
+// startWatch 启动根目录递归监听与仓库结构兜底；换目录或窗口关闭时停止。
+//
+// HintsOnly 让 Windows/macOS 用单个树句柄监听（无 per-entry 快照），避开
 // 非 HintsOnly 模式 8192 条目的 ErrWatchLimit——大根目录必踩。代价是事件
 // 粗化为目录级 hint（"." 表示全量），而本应用的刷新本就是「提示后重读」
 // 模型（收到事件重新采集 status），粗粒度无损。

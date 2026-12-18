@@ -3,13 +3,21 @@ package main
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	// errInfo 是错误弹窗的内容：title 是短分类（"pull 失败"），body 是原始
-	// 细节（git 的多行提示原样保留）。两者分开：标题给对话框，正文给复制。
 )
 
+// errInfo 是错误弹窗的内容：title 是短分类（"pull 失败"），body 是原始
+// 细节（git 的多行提示原样保留）。两者分开：标题给对话框，正文给复制。
 type errInfo struct {
 	title string
 	body  string
+}
+
+// bumpErr 通知错误弹窗与 tab 红点重画；headless（app=nil）没有整页可 bump。
+func (ws *workspace) bumpErr() {
+	if ws.app != nil {
+		ws.app.bump()
+	}
+	ws.errRev.Set(ws.errRev.Peek() + 1)
 }
 
 // setErr 记录错误并弹出对话框。错误归 tab 所有：切到别的 tab 不弹，
@@ -19,10 +27,7 @@ func (ws *workspace) setErr(title, body string) {
 	ws.errOpen = true
 	// 未读：tab 上的红点标记着它，等用户看过弹窗才消失
 	ws.errSeen = false
-	if ws.app != nil {
-		ws.app.bump()
-	}
-	ws.errRev.Set(ws.errRev.Peek() + 1)
+	ws.bumpErr()
 }
 
 // recordErr 记录错误但不弹窗、不点未读红点：错误已由产生它的界面（fetch
@@ -31,10 +36,7 @@ func (ws *workspace) recordErr(title, body string) {
 	ws.err = &errInfo{title: title, body: body}
 	ws.errOpen = false
 	ws.errSeen = true
-	if ws.app != nil {
-		ws.app.bump()
-	}
-	ws.errRev.Set(ws.errRev.Peek() + 1)
+	ws.bumpErr()
 }
 
 // clearErr 清掉错误（成功路径）：内容与弹窗一起消失。
@@ -42,10 +44,7 @@ func (ws *workspace) clearErr() {
 	ws.err = nil
 	ws.errOpen = false
 	ws.errSeen = true
-	if ws.app != nil {
-		ws.app.bump()
-	}
-	ws.errRev.Set(ws.errRev.Peek() + 1)
+	ws.bumpErr()
 }
 
 // closeErr 关闭弹窗并标记错误已读：红点消失，错误内容仍留在 tab 上
@@ -53,10 +52,7 @@ func (ws *workspace) clearErr() {
 func (ws *workspace) closeErr() {
 	ws.errOpen = false
 	ws.errSeen = true
-	if ws.app != nil {
-		ws.app.bump()
-	}
-	ws.errRev.Set(ws.errRev.Peek() + 1)
+	ws.bumpErr()
 }
 
 // errText 是错误的完整文本（标题 + 正文），复制与断言都用它。

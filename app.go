@@ -196,6 +196,10 @@ func (a *application) bindWindow(win *mygo.Window) {
 
 // postFor 把 workspace 的后台回调包一层：落地后 bump 各数据面板，
 // 1.0 不再逐帧重读普通字段；文件/diff 内容重载走 loadAsyncView。
+// 取舍声明：这里 bump 的是全部五个数据面板（tree/hist/dirs/search/
+// projects），不是「对应面板」——面板 rows 都挂数据信号，重复 bump 只
+// 是多一次 DynamicOn 求值，不会重造行；按回调逐面板归位要给每条管线
+// 记目的地，收益不抵接线成本，故统一全量。
 func (a *application) postFor(ws *workspace) func(func()) {
 	if a.post == nil {
 		return nil

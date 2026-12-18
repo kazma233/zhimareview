@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"zhimareview/internal/fsx"
+	"zhimareview/internal/sshtest"
 )
 
 // 真实 sshd（WSL ssh_e2e_server）上的远程 git 端到端：发现、porcelain、
@@ -50,10 +51,7 @@ func e2eGitCfg(t *testing.T) e2eAddrEnv {
 func e2eGitEnv(t *testing.T) {
 	t.Helper()
 	c := e2eGitCfg(t)
-	host, port, ok := e2eSplitAddr(c.addr)
-	if !ok {
-		t.Fatalf("bad addr %q", c.addr)
-	}
+	host, port := sshtest.SplitHostPort(t, c.addr)
 	conn, err := fsx.Dial(&fsx.Remote{User: c.user, Host: host, Port: port}, c.password, false, os.Getenv("ZHIMA_SSH_E2E_KNOWNHOSTS"))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -63,22 +61,6 @@ func e2eGitEnv(t *testing.T) {
 		fsx.UnregisterRemote(conn)
 		conn.Close()
 	})
-}
-
-// e2eSplitAddr 拆 "host:port"。
-func e2eSplitAddr(addr string) (string, int, bool) {
-	i := strings.LastIndex(addr, ":")
-	if i < 0 {
-		return addr, 0, false
-	}
-	port := 0
-	for _, r := range addr[i+1:] {
-		if r < '0' || r > '9' {
-			return addr, 0, false
-		}
-		port = port*10 + int(r-'0')
-	}
-	return addr[:i], port, true
 }
 
 // e2eRemote 把环境拼成连接规格（user 来自环境，与注册连接一致）。
