@@ -32,6 +32,12 @@ type dirPicker struct {
 	err     string
 	loading bool
 	started bool // 首开起始位置已初始化（主目录），此后记忆上次位置
+	// seq 是载入世代：传输切换（swap）时 +1，在途读取落地按它作废——
+	// 否则迟到的远程列表会落进本地传输（串台）
+	seq int
+	// pending 是加载期间最后一次导航请求：单飞丢弃在远程 RTT 下会让
+	// 点行/跳转静默无响应，落地续跑保住「交互与本地不变」
+	pending string
 }
 
 // dirPickLevel 打包一次目录读取：失败不落地 entries，位置退回 prev。
@@ -43,7 +49,9 @@ type dirPickLevel struct {
 
 // dirPickSwapTransport 给选择器换传输：连接成功换远程、browse 切回本地
 // 共用同一份重置规则。被替换的连接显式关闭（workspace 已接管的除外，由
-// closeTransport 负责），否则弃置连接会悬空在注册表之外。
+// closeTransport 负责），否则弃置连接会悬空在注册表之外。重置是强制的：
+// 在途读取经 seq 作废、单飞解除——否则「选择目录…」在远程加载中被单飞
+// 吞掉，迟到的远程列表落进本地传输（串台）。
 func (ws *workspace) dirPickSwapTransport(fs fsx.FS, remote *fsx.Remote) {
 	p := &ws.dirPick
 	if p.fs != nil && p.fs != ws.fs {
@@ -51,6 +59,9 @@ func (ws *workspace) dirPickSwapTransport(fs fsx.FS, remote *fsx.Remote) {
 	}
 	p.fs, p.remote = fs, remote
 	p.started = false
+	p.seq++
+	p.loading = false
+	p.pending = ""
 	p.cur, p.draft, p.entries, p.err = "", "", nil, ""
 }
 
@@ -73,18 +84,21 @@ func (ws *workspace) openDirPicker() {
 	ws.dirPickLoad(p.cur)
 }
 
-// dirPickLoad 后台读一层目录。单飞：在途时忽略新导航（本地读取快，
-// 远程实现进来后这也是防乱序落地的前提）。失败退回 prev——跳转打错
-// 路径时位置不变，草稿保留在输入框里。
+// dirPickLoad 后台读一层目录。单飞：在途时只记住最后一次导航请求，落地
+// 后续跑（本地毫秒级无感；远程 RTT 下点行/跳转不再静默丢失）。失败退回
+// prev——跳转打错路径时位置不变，草稿保留在输入框里。
 func (ws *workspace) dirPickLoad(dir string) {
 	p := &ws.dirPick
 	if p.loading {
+		p.pending = dir
 		return
 	}
 	prev := p.cur
 	p.loading = true
 	p.err = ""
 	p.entries = nil
+	p.seq++
+	seq := p.seq
 	bumpSig(&p.rev)
 	fs := p.fs
 	loadAsync(ws, func() dirPickLevel {
@@ -108,19 +122,31 @@ func (ws *workspace) dirPickLoad(dir string) {
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 		return dirPickLevel{dir: dir, entries: out}
-	}, func(res dirPickLevel) {
-		p := &ws.dirPick
-		p.loading = false
-		p.entries = res.entries
-		p.err = res.err
-		if res.err != "" {
-			p.cur = prev
-		} else {
-			p.cur = res.dir
-			p.draft = res.dir
-		}
-		bumpSig(&p.rev)
-	})
+	}, func(res dirPickLevel) { ws.dirPickLand(seq, prev, res) })
+}
+
+// dirPickLand 是载入管线的落地段：世代不符（传输已切换）整包作废，不碰
+// loading——新世代的读取正持有它；落地后把加载期间的最后导航续跑。
+func (ws *workspace) dirPickLand(seq int, prev string, res dirPickLevel) {
+	p := &ws.dirPick
+	if seq != p.seq {
+		return
+	}
+	p.loading = false
+	p.entries = res.entries
+	p.err = res.err
+	if res.err != "" {
+		p.cur = prev
+	} else {
+		p.cur = res.dir
+		p.draft = res.dir
+	}
+	pend := p.pending
+	p.pending = ""
+	bumpSig(&p.rev)
+	if pend != "" && pend != p.cur {
+		ws.dirPickLoad(pend)
+	}
 }
 
 // dirPickEnter 进入条目目录。

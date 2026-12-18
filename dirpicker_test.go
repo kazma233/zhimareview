@@ -532,3 +532,157 @@ func TestNormalizeDirPath(t *testing.T) {
 		}
 	}
 }
+
+// 加载期间的导航不丢：单飞只记住最后一次请求，落地后续跑（远程 RTT 下
+// 点行/跳转与本地同效，不静默丢弃）。
+func TestDirPickPendingNavigationContinuesAfterLand(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":   {fdir("a")},
+			"/home/u/a": {fdir("b")},
+		},
+	}
+	ws := newWorkspace(nil)
+	ws.dirPick.fs = f
+	ws.openDirPicker() // 落在 /home/u，载入世代 1
+	live := ws.dirPick.seq
+
+	// 模拟在途读取：手动置 loading，导航请求应进 pending 而不是被丢弃
+	ws.dirPick.loading = true
+	ws.dirPickEnter("a")
+	if ws.dirPick.pending != "/home/u/a" {
+		t.Fatalf("pending = %q, want queued nav", ws.dirPick.pending)
+	}
+
+	// 在途读取落地：pending 被消费并续跑（headless 同步直达 /home/u/a）
+	ws.dirPickLand(live, "/home/u", dirPickLevel{dir: "/home/u", entries: []fsx.Entry{fdir("a")}})
+	if ws.dirPick.cur != "/home/u/a" || ws.dirPick.draft != "/home/u/a" {
+		t.Errorf("cur = %q draft = %q, want pending nav landed", ws.dirPick.cur, ws.dirPick.draft)
+	}
+	if ws.dirPick.pending != "" || ws.dirPick.loading {
+		t.Errorf("pending = %q loading = %v, want consumed", ws.dirPick.pending, ws.dirPick.loading)
+	}
+}
+
+// 世代守卫：传输切换后落地的旧读取整包作废，不串台、不动新世代的 loading。
+func TestDirPickStaleLandDiscarded(t *testing.T) {
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("a")}}}
+	ws := newWorkspace(nil)
+	ws.dirPick.fs = f
+	ws.openDirPicker()
+	// 模拟一次在途读取的发起态（dirPickLoad 起步会清 entries）
+	ws.dirPick.loading = true
+	ws.dirPick.entries = nil
+	stale := ws.dirPick.seq - 1
+
+	ws.dirPickLand(stale, "", dirPickLevel{dir: "/somewhere/else", entries: []fsx.Entry{fdir("x")}})
+	if ws.dirPick.cur != "/home/u" || ws.dirPick.entries != nil {
+		t.Errorf("cur = %q entries = %v, want stale land discarded", ws.dirPick.cur, ws.dirPick.entries)
+	}
+	if !ws.dirPick.loading {
+		t.Error("loading must stay owned by the live load")
+	}
+}
+
+// browse 的传输重置是强制的：在途远程读取作废、旧连接关闭、单飞解除，
+// 本地首读立刻发起——「选择目录…」在远程加载中不再被吞、结果不再串台。
+func TestBrowseSwapInvalidatesInflightRemoteLoad(t *testing.T) {
+	ws := newWorkspace(nil)
+	rf := &fakeFS{
+		home: "/remote/home",
+		dirs: map[string][]fsx.Entry{"/remote/home": {fdir("proj")}},
+	}
+	ws.dirPick.fs = rf
+	ws.dirPick.remote = &fsx.Remote{User: "u", Host: "h"}
+	ws.dirPick.started = true
+	ws.dirPick.cur = "/remote/home"
+	ws.dirPick.loading = true
+	ws.dirPick.seq = 4
+	ws.dirPick.pending = "/remote/other"
+
+	ws.browse()
+
+	if rf.closes != 1 {
+		t.Errorf("old remote conn closes = %d, want 1", rf.closes)
+	}
+	if _, isLocal := ws.dirPick.fs.(fsx.Local); !isLocal {
+		t.Errorf("dirPick.fs = %T, want local", ws.dirPick.fs)
+	}
+	if ws.dirPick.remote != nil || ws.dirPick.pending != "" {
+		t.Errorf("remote=%v pending=%q, want fully reset", ws.dirPick.remote, ws.dirPick.pending)
+	}
+	// 强制重置后本地首读已发起并落地（headless 同步）：落在本地主目录
+	if ws.dirPick.cur != fsx.NewLocal().Home() {
+		t.Errorf("cur = %q, want local home", ws.dirPick.cur)
+	}
+}
+
+// 主目录取不到：首开落顶层根列表起步（不是停在无条目的空位置）。
+func TestDirPickerHomeUnavailableFallsToRoots(t *testing.T) {
+	f := &fakeFS{roots: []string{"C:/"}, home: ""}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+
+	if ws.dirPick.cur != "" {
+		t.Errorf("cur = %q, want top-level roots", ws.dirPick.cur)
+	}
+	if !tt.HasText("C:/") {
+		t.Errorf("texts = %q, want root listing", tt.Texts())
+	}
+}
+
+// Esc 关闭选择器：取消语义，根目录不变，再次打开延续位置（与「取消」
+// 按钮同一条 open-signal 关闭路径，点遮罩同路）。
+func TestDirPickerEscKeepsPick(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":       {fdir("alpha")},
+			"/home/u/alpha": {fdir("inner")},
+		},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+
+	if err := tt.Click("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ws.dirPick.cur != "/home/u/alpha" {
+		t.Fatalf("cur = %q, want entered alpha", ws.dirPick.cur)
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if ws.dirPick.open {
+		t.Error("picker should close on Esc")
+	}
+	if ws.root != "" {
+		t.Errorf("root = %q, want unchanged (still pick mode)", ws.root)
+	}
+
+	openPicker(t, ws, tt)
+	if ws.dirPick.cur != "/home/u/alpha" {
+		t.Errorf("cur = %q, want remembered location after Esc", ws.dirPick.cur)
+	}
+}
+
+// 加载中「选择此目录」是 no-op：不进工作态、不关模态（落地后按钮生效）。
+func TestDirPickerConfirmIgnoredWhileLoading(t *testing.T) {
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("alpha")}}}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+
+	ws.dirPick.loading = true
+	if err := tt.Click("选择此目录"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !ws.dirPick.open {
+		t.Error("confirm must not close the modal while loading")
+	}
+	if ws.mode != "pick" {
+		t.Errorf("mode = %q, want still pick while loading", ws.mode)
+	}
+}
