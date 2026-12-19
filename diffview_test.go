@@ -757,8 +757,8 @@ func TestApplicationDiffViewOpensAfterViewRan(t *testing.T) {
 	}
 }
 
-// 程序化切 tab 时 diff 编辑器持有焦点：必须先 blur 再卸载，否则下一次
-// pointerDown 会回调已卸载 editor 的 onFocus(false)，对空 context 调 Post。
+// 程序化切 tab 时 diff 编辑器持有焦点：框架在清理前把焦点移出，下一次
+// pointerDown 不能回调到已卸载 editor 的空 context。
 func TestTabSwitchWhileDiffFocusedDoesNotCrash(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	body := "one\ntwo\nthree\nfour\nfive\n"
@@ -792,7 +792,7 @@ func TestTabSwitchWhileDiffFocusedDoesNotCrash(t *testing.T) {
 
 // 打开另一个 diff 时不能复用旧的 DiffState：editor 的 cleanup 会把 c 置空，
 // 旧 cleanup 若晚于新 mount 执行，会留下一个仍挂载但 c 为 nil 的编辑器，
-// 下一次 pointerDown 就会闪退。
+// 下一次 pointerDown 就会闪退（框架在清理前把焦点移出旧内容）。
 func TestOpenAnotherDiffWhileFocusedDoesNotCrash(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	for _, name := range []string{"a.txt", "b.txt"} {

@@ -149,7 +149,7 @@ func newWorkspace(app *application) *workspace {
 		errRev:       ui.NewSignal(0),
 		leftSizeSig:  ui.NewSignal(float32(300)),
 		rightSizeSig: ui.NewSignal(float32(320)),
-		diffv:        diffPane{rev: ui.NewSignal(0), expandSig: ui.NewSignal(false), ed: &editor.DiffState{}},
+		diffv:        diffPane{rev: ui.NewSignal(0), ed: &editor.DiffState{}},
 		tree:         changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
 		hist:         historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
 		dirs:         dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
@@ -164,11 +164,6 @@ func newWorkspace(app *application) *workspace {
 
 // setMainTab 同时更新镜像、Tabs 选中信号并重建视图。
 func (ws *workspace) setMainTab(v int) {
-	if ws.app != nil {
-		// 程序化翻页会卸载当前页的编辑器；先把焦点移出，避免旧 editor
-		// 留在焦点链里。
-		ws.app.blurContent()
-	}
 	ws.mainTab = v
 	ws.mainTabSig.Set(v)
 	if v == 1 {
@@ -195,18 +190,12 @@ func (ws *workspace) bumpMain() {
 	if ws == nil {
 		return
 	}
-	if ws.app != nil {
-		ws.app.blurContent()
-	}
 	ws.mainRev.Set(ws.mainRev.Peek() + 1)
 }
 
 func (ws *workspace) bumpView() {
 	if ws == nil {
 		return
-	}
-	if ws.app != nil {
-		ws.app.blurContent()
 	}
 	ws.rev.Set(ws.rev.Peek() + 1)
 }

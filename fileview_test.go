@@ -520,9 +520,9 @@ func zoomUntilVerticalPan(t *testing.T, tt *ui.Tester, ws *workspace, x, y float
 	}
 }
 
-// 内容重建时如果 editor 仍持有焦点，1.0 的 editor 在卸载后还会收到
-// onFocus(false)，此时 ed.c 已空，下一次点击会 nil panic。根视图重建前
-// 必须先把焦点移到常驻的 focus sink。
+// 内容重建时旧 editor 仍持有焦点：beta.14 起框架在清理旧内容前先把焦点
+// 移出，旧 editor 在存活期收到 onFocus(false)，重建后点击不再崩。
+// 本测试守住该生命周期（不再需要应用层手工 focus sink）。
 func TestAppContentRemountWhileEditorFocusedDoesNotCrash(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	write(t, root+"/note.txt", "one\ntwo\nthree\n")
@@ -547,8 +547,8 @@ func TestAppContentRemountWhileEditorFocusedDoesNotCrash(t *testing.T) {
 	tt.Frame()
 }
 
-// 程序化切 tab（Cmd+W 关 tab、恢复会话等）时，旧 editor 可能仍持有焦点。
-// 切走前必须 blur，否则下一次点击会命中已卸载 editor 的 onFocus(false)。
+// 程序化切 tab 时旧 editor 可能仍持有焦点：框架在卸载前先把焦点移出，
+// 下一次点击不能回调到已卸载 editor 的空 Context。
 func TestTabSwitchWhileEditorFocusedDoesNotCrash(t *testing.T) {
 	rootA := filepath.ToSlash(t.TempDir())
 	write(t, rootA+"/note.txt", "one\ntwo\nthree\n")

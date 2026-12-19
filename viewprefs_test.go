@@ -122,8 +122,8 @@ func TestDiffViewPrefsPersistAcrossRestart(t *testing.T) {
 	waitDiffLoaded(t, ws2)
 	tt2 := ui.NewTester(a2.view, 1180, 800)
 	tt2.Frame()
-	if !ws2.diffv.expand || ws2.diffv.ed.Layout != editor.DiffSplit {
-		t.Errorf("restored view = expand:%v layout:%v, want expanded/split", ws2.diffv.expand, ws2.diffv.ed.Layout)
+	if !ws2.diffv.ed.Expanded() || ws2.diffv.ed.Layout != editor.DiffSplit {
+		t.Errorf("restored view = expanded:%v layout:%v, want expanded/split", ws2.diffv.ed.Expanded(), ws2.diffv.ed.Layout)
 	}
 	// 「查看 diff」也是全局的：目录入口的带改动文件直接进 diff
 	ws2.openFile(root + "/b.txt")

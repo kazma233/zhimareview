@@ -15,10 +15,6 @@ type tabGroupsPane struct {
 	path  string
 	color string
 	err   string
-	// deletePath 暂存本帧点击的删除规则：列表正在 range cfg.TabGroups，
-	// 当场删会让后续下标越界；模态构建完再按路径统一落地。空串=无动作，
-	// 不用零值合法的下标哨兵（直构 application 时容易误删第一条）。
-	deletePath string
 }
 
 // openTabGroupsDialog 打开规则模态；从某个 tab 进入时用它的根路径预填，
@@ -32,7 +28,6 @@ func (a *application) openTabGroupsDialog(root string) {
 	// 该 tab（含 [ * ? 这类合法目录名）。用户可继续编辑成通配规则。
 	a.tabGroups.path = tabGroupPatternLiteral(root)
 	a.tabGroups.err = ""
-	a.tabGroups.deletePath = ""
 	if !tabColorValid(a.tabGroups.color) {
 		a.tabGroups.color = tabColorBlue
 	}
@@ -142,16 +137,6 @@ func tabGroupDialogBody(tk tokens, a *application) {
 					}
 				})
 			})
-		}
-		// 列表 range 结束再删，避免同一帧内下标迁移
-		if p.deletePath != "" {
-			for i := range a.cfg.TabGroups {
-				if a.cfg.TabGroups[i].Path == p.deletePath {
-					a.removeTabGroupRule(i)
-					break
-				}
-			}
-			p.deletePath = ""
 		}
 		ui.Divider()
 		ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {

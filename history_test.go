@@ -408,8 +408,8 @@ func TestHistoryFirstLoadOutsideViewBody(t *testing.T) {
 	assertNoUntracked(t, tt)
 }
 
-// 搜索逐键过滤时必须保住搜索框焦点：详情重建前的落焦点只针对详情内的
-// 旧 editor，不能把正在输入的搜索框抢走。
+// 搜索逐键过滤时必须保住搜索框焦点：详情重建不能把正在输入的搜索框抢走
+// （旧详情里的编辑器由框架在清理前移出焦点）。
 func TestHistorySearchKeepsFocus(t *testing.T) {
 	a := workApp("/tmp/repo")
 	ws := a.activeTab()

@@ -24,9 +24,6 @@ type application struct {
 	// rev 驱动应用壳（tab 条与激活内容）重建；activeSig 是 TabsBase 的选中信号
 	rev       *ui.Signal[int]
 	activeSig *ui.Signal[int]
-	// focusSink 是内容重建前的焦点落点：1.0 的 editor 在卸载后若仍持有
-	// 焦点，下一次 pointerDown 会在 onFocus 里对已清空的 c 调 Post 而崩溃。
-	focusSink ui.Element
 	// userDir 是配置与会话的持久化目录（userDataDir）；空（headless
 	// 测试）= 不读写磁盘
 	userDir string
@@ -261,9 +258,8 @@ func (a *application) closeTab(i int) {
 	}
 	a.setActive(target)
 	// 同下标换成了另一个 workspace：activeSig 的值没变，等值 Set 不会
-	// 唤醒内容绑定，但内容身份已经变了，必须显式唤醒并先落焦点。
+	// 唤醒内容绑定，但内容身份已经变了，必须显式唤醒。
 	if target == oldActive && a.activeTab() != oldWS {
-		a.blurContent()
 		a.activeSig.Notify()
 	}
 	a.tabChanged()
@@ -325,7 +321,6 @@ func (a *application) moveTab(from, to int) {
 		// 拖动非激活 tab：Reorder 会把选中项切到被拖动的 tab。
 		// 下标没变但 workspace 换了时，等值 Set 不会唤醒内容绑定，
 		// 与 closeTab 的同下标换 workspace 一样显式 Notify。
-		a.blurContent()
 		a.lastActive = slices.Index(a.tabs, oldActive)
 		a.active = dragged
 		a.activeSig.Set(dragged)
@@ -362,9 +357,6 @@ func (a *application) view() {
 		if v == a.active {
 			return
 		}
-		// 切走后旧编辑器会被卸载：先把焦点移到常驻 sink，避免下一次
-		// pointerDown 回调到已清空 c 的旧 editor。
-		a.blurContent()
 		a.active = v
 		a.tabChanged()
 	})
@@ -397,19 +389,7 @@ func (a *application) view() {
 		})
 		// 自动配色规则是应用级的，不随 tab 切换丢失；规则编辑会 bump a.rev。
 		ui.DynamicOn(a.rev.Get, func(int) { tabGroupDialog(a) })
-		ui.Box().
-			Style(s.Position(s.Absolute), s.Width(1), s.Height(1), s.Opacity(0)).
-			Focusable().AccessHidden(true).Label("focus-sink").Ref(&a.focusSink)
 	})
-}
-
-// blurContent 把焦点从即将卸载的内容区移到常驻的隐藏焦点节点；旧 editor
-// 因此能在组件还活着时收到失焦回调。
-func (a *application) blurContent() {
-	if a == nil || !a.focusSink.Valid() {
-		return
-	}
-	a.focusSink.Focus()
 }
 
 // syncTitle 让窗口标题跟随激活 tab：work 态是项目目录名，pick 态是应用名。
@@ -504,11 +484,6 @@ func (a *application) ensureSignals() {
 // setActive 同时更新纯 Go 镜像与 TabsBase 的选中信号。
 func (a *application) setActive(i int) {
 	a.ensureSignals()
-	if i != a.active {
-		// 先落焦点再换激活项：contentKey 的 effect 可能先于 active 的
-		// Watch 卸载旧 editor，事后 blur 就只剩空 context 可回调。
-		a.blurContent()
-	}
 	a.active = i
 	a.activeSig.Set(i)
 }

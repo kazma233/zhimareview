@@ -41,9 +41,6 @@ type historyPane struct {
 	splitSig *ui.Signal[float32]
 	// detailRev 只重建右侧详情：列表滚动与选中不被细节加载打断。
 	detailRev *ui.Signal[int]
-	// detailEl 是右侧详情容器：重建前只有焦点在详情里才需要移走，
-	// 搜索框输入时不能把焦点抢到 focus sink。
-	detailEl ui.Element
 	// restore 是列表重建后要复位的提交 hash：重载（焦点刷新/fetch/pull）时
 	// 记下当前选中，列表回来后按 hash 找回——提交还在就保持选中与详情，
 	// 没了或被过滤掉才回到未选中。用户自己改选/改过滤时清空。
@@ -355,12 +352,8 @@ func (ws *workspace) restoreSelection() {
 	}
 }
 
-// bumpHistDetail 重建右侧详情；卸载的编辑器若还持有焦点，1.0 会在下一次
-// 点击回调到空 Context。焦点在搜索框时不落焦点，否则每敲一个字就丢焦点。
+// bumpHistDetail 重建右侧详情。
 func (ws *workspace) bumpHistDetail() {
-	if ws.app != nil && ws.hist.detailEl.FocusWithin() {
-		ws.app.blurContent()
-	}
 	ws.hist.detailRev.Set(ws.hist.detailRev.Peek() + 1)
 }
 

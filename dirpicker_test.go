@@ -49,9 +49,14 @@ type fakeInfo struct {
 	isDir bool
 }
 
-func (i fakeInfo) Name() string       { return i.name }
-func (i fakeInfo) Size() int64        { return 0 }
-func (i fakeInfo) Mode() os.FileMode  { if i.isDir { return os.ModeDir }; return 0 }
+func (i fakeInfo) Name() string { return i.name }
+func (i fakeInfo) Size() int64  { return 0 }
+func (i fakeInfo) Mode() os.FileMode {
+	if i.isDir {
+		return os.ModeDir
+	}
+	return 0
+}
 func (i fakeInfo) ModTime() time.Time { return time.Time{} }
 func (i fakeInfo) IsDir() bool        { return i.isDir }
 func (i fakeInfo) Sys() any           { return nil }
@@ -267,7 +272,7 @@ func TestDirPickerJumpPath(t *testing.T) {
 	if err := tt.Focus("路径"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("C:/Users")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
@@ -278,7 +283,7 @@ func TestDirPickerJumpPath(t *testing.T) {
 	if err := tt.Focus("路径"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("C:/Program")
 	if err := tt.Click("跳转"); err != nil {
 		t.Fatal(err)
@@ -303,7 +308,7 @@ func TestDirPickerJumpBadPath(t *testing.T) {
 	if err := tt.Focus("路径"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("/no/such/dir")
 	if err := tt.Click("跳转"); err != nil {
 		t.Fatal(err)

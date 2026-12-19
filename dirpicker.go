@@ -1,7 +1,6 @@
 package main
 
 import (
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -211,8 +210,9 @@ func (ws *workspace) dirPickConfirm() {
 
 // normalizeDirPath 归一化手输路径：`/` 分隔、去空白、去多余的尾 `/`；
 // 裸盘符 `D:` 指向驱动器当前目录而非根，补成 `D:/`。空串原样返回。
+// 反斜杠按 Windows 分隔符统一转换，不依赖宿主平台的 filepath.Separator。
 func normalizeDirPath(p string) string {
-	p = strings.TrimSpace(filepath.ToSlash(p))
+	p = strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")
 	if p == "" || p == "/" {
 		return p
 	}

@@ -29,6 +29,29 @@
 > 新能力暂未使用。`Grow(1)` + `FitContent` 在 beta.13 仍复现撑高，提交详情继续
 > 不叠加 Grow。`go build`、`go vet`、`go tool mygo vet`、`go test -race ./...`
 > 与 `go tool mygo build` 均通过。窗口内渲染与交互需人工冒烟。
+>
+> 2026-12-19：依赖升级到 MyGo 1.0.0-beta.14；无本项目所用 API 的破坏性变更。
+> 用框架新能力收拢三处自写逻辑：内容重建前的常驻 focus sink / `blurContent`
+> 与详情焦点守卫删除（beta.14 在 Dynamic/Show 清理旧内容前先移出焦点，
+> #3907/#3906；对应 Tester 崩溃回归测试继续通过，但 A/B 下 beta.13 禁用
+> `blurContent` 该用例也未复现崩溃，Tester 无法证明旧崩溃路径，真实窗口
+> 行为 unverified）；diff 头部展开状态删除 `diffv.expand` /
+> `expandSig` 手工镜像，图标与文案直接绑定 `DiffState.Expanded()`（含分隔条
+> 分步展开的真实展开态，全局偏好仍决定新会话初始态）；搜索结果打开 diff
+> 的定位从构建期 `ViewportHeight()>0` 守卫 + `invalidate` 改为
+> `ui.AfterFrame` 在首帧布局后按真实视口滚一次。顺带删除 beta.4 迁移遗留的
+> `tabGroups.deletePath` 帧内暂存（1.0 交互回调本就在构建结束后执行）。
+> beta.14 的 `DiffState.IgnoreWhitespace` / `NoCaretFind` / `BarOpen` /
+> `Flagged`、编辑器 `Minimap` / `BracketColors` / `KeepFoldMarkers`、Markdown `Headings` / `Menu`、`s.HitSlop`、
+> `Split.LimitsFunc`、`FocusInOverlay` / `PopoverMenuOpen` 等新能力暂未采用。
+> `go build`、`go tool mygo vet .` 通过；`go tool mygo migrate-ui .` 只把
+> `dirpicker_test.go` 的旧式单行改写排版规范化。全量测试暴露的 4 个跨平台
+> 问题一并修复：`normalizeDirPath` 不再依赖 `filepath.ToSlash`（macOS/Linux
+> 下不转 `\`，改显式把反斜杠转 `/`）；dirpicker 测试的全选用平台快捷键
+> `ui.Cmd` 而非 `ui.Ctrl`；`TestSSHOutput` 期望值经 `filepath.EvalSymlinks`
+> 归一（macOS `/var` 临时目录是 `/private/var` 软链）。
+> `CGO_ENABLED=0 go test ./...` 全通过，焦点/diff 定位相关用例 `-race` 通过。
+> 窗口内渲染与交互需人工冒烟。
 
 ## 项目定位
 

@@ -160,10 +160,6 @@ type diffPane struct {
 	zoomHandle   ui.Element
 	edEl         ui.Element
 	focusPending bool
-	// expand 是当前打开 diff 的展开态；expandSig 让头部按钮单独更新，
-	// 不重建编辑器（ExpandAll/CollapseAll 直接作用在已建缓冲上）。
-	expand    bool
-	expandSig *ui.Signal[bool]
 	// fromDir 标记是否目录列表入口打开：「查看 diff」开关翻转时只切换
 	// 目录入口的内容，diff 列表打开的 diff 不受该开关管辖
 	fromDir bool
@@ -236,8 +232,6 @@ func (ws *workspace) openDiffAs(v git.Change, line int) {
 	ws.diffv.seq++
 	seq := ws.diffv.seq
 	// 展开未修改是全局偏好：打开只读配置，不写盘
-	ws.diffv.expand = ws.diffPrefs().Expand
-	ws.diffv.expandSig.Set(ws.diffv.expand)
 	ws.diffv.loading = true
 	ws.diffv.sides = nil
 	ws.diffv.jumpLine = line
@@ -268,17 +262,13 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	}
 	// 内容变化换一个新的 DiffState：滚动、展开、选区都属于旧内容，
 	// 新内容从默认态展示。框架已支持换缓冲复用状态，这里是要显式重置。
-	ws.diffv.ed = &editor.DiffState{HunkActions: v.Section != "staged"}
+	ws.diffv.ed = &editor.DiffState{HunkActions: v.Section != "staged", ExpandUnchanged: ws.diffPrefs().Expand}
 	ws.diffv.sides = sides
 	ws.diffv.loading = false
 	ws.diffv.bitmapOld = nil
 	ws.diffv.bitmapNew = nil
 	// 内容变化即归位图片缩放：缩放属于旧内容，新内容从适配态重新看
 	ws.diffv.imgZoom.reset()
-	if ws.diffv.jumpLine > 0 {
-		// 定位等布局量好行高后的下一帧：请求重绘，别让跳转停在悬空状态
-		ws.app.invalidate()
-	}
 	// Markdown 预览的本地图片按文件所在目录解析
 	ws.mdOpts.LoadImage = markdown.FileImages(dirOf(changeAbs(v)))
 	// 焦点随打开请求进内容区，落地时一次性消费（Focus 的 pending 语义
@@ -318,7 +308,6 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	lang := editor.LanguageFor(v.Path) // 未知扩展名返回 nil，按纯文本
 	ws.diffv.ed.Old.SetLanguage(lang)
 	ws.diffv.ed.New.SetLanguage(lang)
-	ws.diffv.ed.ExpandUnchanged = ws.diffv.expand
 	ws.diffv.ed.RenderHunkActions = ws.renderHunkActions
 	// 折叠分隔条走应用版渲染：官方默认的「N unmodified lines」按钮一次
 	// 点击全展开整段折叠行，这里改为分步展开（见 renderSeparator）
@@ -417,11 +406,11 @@ func (ws *workspace) renderSeparator(sep ui.Element, s *editor.DiffSeparator) {
 
 // expandToggle 是 diff 头部的展开/收起图标开关：收起态画上下外扩双尖角
 // （点击全展开），展开态上下尖角相向（点击收起全部），方向即语义，无
-// 文字文案；悬停提示只保可发现性，不占版面。初始态由打开入口给定
-// （openDiffAs），reloadDiff 按此态恢复展开。
-func (ws *workspace) expandToggle() {
+// 文字文案；悬停提示只保可发现性，不占版面。初始展开态取全局偏好，图标
+// 与文案由 DiffState.Expanded() 绑定真实展开态（含分隔条分步展开）。
+func (ws *workspace) expandToggle(expanded bool) {
 	tip := "展开未修改"
-	if ws.diffv.expand {
+	if expanded {
 		tip = "收起未修改"
 	}
 	b := ui.ButtonBase().Label(tip).Style(style.Width(24), style.Height(24), style.Radius(4), style.Cursor(style.CursorPointer), style.Hover(style.Background(style.Palette.Text.Alpha(0.08)))).Key("expand-unchanged").Tooltip(tip)
@@ -431,7 +420,7 @@ func (ws *workspace) expandToggle() {
 	b.Draw(func(p *ui.Painter, r ui.Rect) {
 		cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(3.5)
 		var path ui.Path
-		if ws.diffv.expand {
+		if expanded {
 			path.MoveTo(cx-d, cy-d-2).LineTo(cx, cy-2).LineTo(cx+d, cy-d-2)
 			path.MoveTo(cx-d, cy+d+2).LineTo(cx, cy+2).LineTo(cx+d, cy+d+2)
 		} else {
@@ -441,16 +430,15 @@ func (ws *workspace) expandToggle() {
 		p.StrokePath(&path, 1.5, style.Palette.TextMuted)
 	})
 	b.OnClick(func() {
-		ws.diffv.expand = !ws.diffv.expand
+		expanded := ws.diffv.ed.Expanded()
 		// 展开未修改是全局偏好：显式切换即写内存并落盘
-		ws.diffPrefs().Expand = ws.diffv.expand
+		ws.diffPrefs().Expand = !expanded
 		ws.app.saveConfig()
-		if ws.diffv.expand {
+		if !expanded {
 			ws.diffv.ed.ExpandAll()
 		} else {
 			ws.diffv.ed.CollapseAll()
 		}
-		ws.diffv.expandSig.Set(ws.diffv.expand)
 	})
 }
 
@@ -645,7 +633,7 @@ func (ws *workspace) revertFile(v git.Change) {
 			fs, readPath := ws.fs, ws.fsPath(abs)
 			loadAsyncView(ws, func() bool { return fsExists(fs, readPath) }, func(exists bool) {
 				if ws.dirs.file == f && !exists {
-					// 删除打开中的文件：卸载编辑器前先重建路由（bumpMain 会先 blur）
+					// 删除打开中的文件：先切路由卸载编辑器
 					ws.dirs.file = nil
 					ws.bumpMain()
 				}
@@ -744,7 +732,7 @@ func (ws *workspace) diffView() {
 			// 外扩=点击全展开，展开态尖角相向=点击收起；打开时的初始态
 			// 取全局偏好，切换即写回并落盘
 			if ws.diffv.sides != nil && !ws.diffv.sides.binary {
-				ui.DynamicOn(ws.diffv.expandSig.Get, func(bool) { ws.expandToggle() })
+				ui.DynamicOn(func() bool { return ws.diffv.ed.Expanded() }, func(expanded bool) { ws.expandToggle(expanded) })
 			}
 		})
 
@@ -766,11 +754,14 @@ func (ws *workspace) diffView() {
 			// 控件处逐视图回写
 			ws.diffv.ed.Layout = diffLayout(ws.diffPrefs().Layout)
 			editor.DiffView(ws.diffv.ed).Style(style.Width(style.Fill), style.Grow(1)).Ref(&ws.diffv.edEl)
-			// 搜索结果定位排在 diff 构建之后：分栏的共享滚动由构建过程
-			// 装配，先滚会落在空的共享滚动上被钳回 0。等布局量过一帧
-			// （视口高度）再滚，首帧的行高还没量好
-			if line := ws.diffv.jumpLine; line > 0 && ws.diffv.ed.ViewportHeight() > 0 {
-				ws.jumpDiffLine(line)
+			// 搜索结果定位排在 diff 构建之后：等这一帧量好视口与行高，
+			// AfterFrame 里再按真实几何滚动一次
+			if ws.diffv.jumpLine > 0 {
+				ui.AfterFrame(func() {
+					if line := ws.diffv.jumpLine; line > 0 {
+						ws.jumpDiffLine(line)
+					}
+				})
 			}
 		}
 	})

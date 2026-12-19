@@ -216,8 +216,14 @@ func TestSSHOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Output: %v (stderr %q)", err, stderr)
 	}
-	if strings.TrimSpace(out) != repo {
-		t.Errorf("cwd = %q, want %q (cd semantics)", strings.TrimSpace(out), repo)
+	// git 会把仓库路径解析为真实路径（macOS 的 /var 临时目录实际是
+	// /private/var 软链），期望值按同一口径归一后再比较
+	want := repo
+	if resolved, rerr := filepath.EvalSymlinks(repo); rerr == nil {
+		want = filepath.ToSlash(resolved)
+	}
+	if strings.TrimSpace(out) != want {
+		t.Errorf("cwd = %q, want %q (cd semantics)", strings.TrimSpace(out), want)
 	}
 
 	_, stderr, err = c.Output(context.Background(), repo, nil, "git", "rev-parse", "--verify", "refs/heads/missing")

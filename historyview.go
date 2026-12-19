@@ -136,7 +136,7 @@ func (ws *workspace) historyView() {
 	}, func() {
 		// 右侧：提交详情 + 逐文件补丁，从页面顶端占满高度
 		ui.DynamicOn(ws.hist.detailRev.Get, func(int) {
-			ui.Column().Ref(&ws.hist.detailEl).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				if ws.hist.sel < 0 || ws.hist.sel >= len(ws.hist.commits) {
 					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
 						ui.Text("提交详情").Style(s.FontSize(tk.FontLG), s.FontWeight(600))
