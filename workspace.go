@@ -131,6 +131,14 @@ type workspace struct {
 	// 连接——否则关 tab 时的在途建连会把连接注册、轮询启动泄漏在已移除
 	// 的 workspace 上（连接永远不关、轮询永远不停）。唯一写点：shutdown。
 	closed bool
+	// restoreDial 标记在途建连来自重启恢复：失败的出口是提醒模态（重连/
+	// 取消关 tab）而非选择页+直连模态——恢复的 tab 没有选择页上下文。
+	// 落地即消费（成功/失败/作废都清），不跨建连存活。
+	restoreDial bool
+	// restoreFail 非空时挂恢复失败提醒模态：重连转连接模态（可解析根
+	// 预填目标续接 pendingRoot），取消关 tab。
+	restoreFail    *restoreFailInfo
+	restoreFailRev *ui.Signal[int]
 	// dialRemote 可替换的建连函数（测试注入）；nil 用默认。
 	dialRemote func(*fsx.Remote, string, bool) (fsx.FS, error)
 }
@@ -140,25 +148,26 @@ type workspace struct {
 // 是自成一套的 ui.List（非 sideRow 渲染），初值在此一并集中。
 func newWorkspace(app *application) *workspace {
 	return &workspace{
-		app:          app,
-		mode:         "pick",
-		rev:          ui.NewSignal(0),
-		recentRev:    ui.NewSignal(0),
-		mainRev:      ui.NewSignal(0),
-		mainTabSig:   ui.NewSignal(0),
-		errRev:       ui.NewSignal(0),
-		leftSizeSig:  ui.NewSignal(float32(300)),
-		rightSizeSig: ui.NewSignal(float32(320)),
-		diffv:        diffPane{ed: &editor.DiffState{}},
-		tree:         changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
-		hist:         historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
-		dirs:         dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
-		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
-		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
-		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
-		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
-		connect:      connectPane{rev: ui.NewSignal(0)},
-		fs:           fsx.NewLocal(),
+		app:            app,
+		mode:           "pick",
+		rev:            ui.NewSignal(0),
+		recentRev:      ui.NewSignal(0),
+		mainRev:        ui.NewSignal(0),
+		mainTabSig:     ui.NewSignal(0),
+		errRev:         ui.NewSignal(0),
+		restoreFailRev: ui.NewSignal(0),
+		leftSizeSig:    ui.NewSignal(float32(300)),
+		rightSizeSig:   ui.NewSignal(float32(320)),
+		diffv:          diffPane{ed: &editor.DiffState{}},
+		tree:           changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
+		hist:           historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
+		dirs:           dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
+		search:         searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		projects:       repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
+		fetchAll:       fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
+		dirPick:        dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
+		connect:        connectPane{rev: ui.NewSignal(0)},
+		fs:             fsx.NewLocal(),
 	}
 }
 
@@ -564,4 +573,5 @@ func (ws *workspace) view() {
 	// app.content 的层数时自然可见
 	dirPickDialog(ws)
 	connectDialog(ws)
+	restoreFailDialog(ws)
 }

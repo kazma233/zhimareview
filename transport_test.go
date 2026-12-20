@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
@@ -87,8 +88,8 @@ func TestParseSshTarget(t *testing.T) {
 		{"root@10.0.0.5:2222", "root", "10.0.0.5", 2222, false},
 		{"ssh root@10.0.0.5:2222", "root", "10.0.0.5", 2222, false},
 		{"ssh://root@10.0.0.5:2222/some/path", "root", "10.0.0.5", 2222, false},
-		{"root@[::1]:2222", "root", "::1", 2222, false},   // IPv6 带端口
-		{"root@[::1]", "root", "::1", 0, false},           // IPv6 默认端口
+		{"root@[::1]:2222", "root", "::1", 2222, false}, // IPv6 带端口
+		{"root@[::1]", "root", "::1", 0, false},         // IPv6 默认端口
 		{"ssh://u@[::1]:2222/srv/x", "u", "::1", 2222, false},
 		{"ssh://u@h", "u", "h", 0, false},
 		{"ssh@example.com", "ssh", "example.com", 0, false}, // 无空格不算 ssh 命令前缀
@@ -766,5 +767,90 @@ func TestRemotePollRefresh(t *testing.T) {
 	after := ws.dirs.cache["ssh://u@h:2222/home/tester"]
 	if len(after) != len(cached) || (len(cached) > 0 && &after[0] != &cached[0]) {
 		t.Error("unchanged content must not replace the cached entries")
+	}
+}
+
+// 重启恢复的远程拨号失败：出口是提醒模态（原因显式交代），[重连] 转连接
+// 模态（目标预填、pendingRoot 续接、类型化错误原样转交）——不再直接弹
+// 重连框。选择页入口（最近列表）的行为不变，由 TestRemoteRootRecentAndReconnect 钉住。
+func TestRestoreRemoteFailModalAndRetry(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "ssh://u@h:2222/srv/proj"
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		return nil, errors.New("connection refused")
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
+	tt.Frame()
+	if ws.mode != "pick" {
+		t.Errorf("mode = %q, want pick after restore failure", ws.mode)
+	}
+	if ws.restoreFail == nil {
+		t.Fatal("want restore fail modal after dial failure")
+	}
+	if ws.connect.open {
+		t.Fatal("retry modal must wait for the fail modal's 重连")
+	}
+	if !tt.HasText("无法恢复远程工作区") || !tt.HasText("connection refused") {
+		t.Fatalf("texts = %q, want fail modal with reason", tt.Texts())
+	}
+
+	if err := tt.Click("重连"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ws.restoreFail != nil {
+		t.Error("fail modal state should clear on 重连")
+	}
+	if !ws.connect.open {
+		t.Fatal("want connect modal after 重连")
+	}
+	if ws.connect.target != "u@h:2222" {
+		t.Errorf("target = %q, want prefilled from failed remote", ws.connect.target)
+	}
+	if ws.connect.pendingRoot != "ssh://u@h:2222/srv/proj" {
+		t.Errorf("pendingRoot = %q, want the failed root", ws.connect.pendingRoot)
+	}
+}
+
+// 提醒模态取消（按钮/Esc/点背景同路）关 tab：恢复失败的 tab 留着只会
+// 重复失败；关最后一个 tab 回选择态（closeTab 既有语义）。
+func TestRestoreRemoteFailCancelClosesTab(t *testing.T) {
+	a := newApplication(t.TempDir())
+	ws := a.newTabWorkspace()
+	ws.root = "ssh://u@h:2222/srv/proj"
+	ws.setMode("work")
+	a.tabs = []*workspace{ws}
+	a.active = 0
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		return nil, errors.New("connection refused")
+	}
+	tt := ui.NewTester(func() {
+		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
+	}, 1180, 800)
+	tt.Frame()
+
+	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
+	tt.Frame()
+	if ws.restoreFail == nil {
+		t.Fatal("want restore fail modal after dial failure")
+	}
+
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ws.restoreFail != nil {
+		t.Error("fail modal state should clear on 取消")
+	}
+	if !ws.closed {
+		t.Error("workspace should be shut down with its tab")
+	}
+	if len(a.tabs) != 1 || a.tabs[0].mode != "pick" {
+		t.Fatalf("tabs = %d mode %q, want fresh pick tab after closing last one",
+			len(a.tabs), a.tabs[len(a.tabs)-1].mode)
 	}
 }

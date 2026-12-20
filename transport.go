@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/store"
 )
@@ -149,14 +150,90 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 			return
 		}
 		ws.connecting = false
+		restore := ws.restoreDial
+		ws.restoreDial = false
 		if r.err != nil {
+			ws.setMode("pick")
+			ws.loadRecent()
+			if restore {
+				// 恢复失败的出口：提醒模态（重连/取消关 tab）。恢复的
+				// tab 没有选择页上下文，直接弹重连框缺少失败原因的显式
+				// 交代，用户也无法「先看看错误再决定」
+				ws.restoreFailModal(remote, path, r.err)
+				return
+			}
 			// 重连失败不给死端错误弹窗：回选择态并直接开连接模态（目标
 			// 预填、错误行内显示），密码型远程输入密码即可直接进入目标根
-			ws.setMode("pick")
 			ws.retryRemoteConnect(remote, path, r.err)
 			return
 		}
 		ws.applyRemoteRoot(remote, path, r.conn)
+	})
+}
+
+// restoreRemoteRoot 是重启恢复入口：与选择页入口同一建连管线，失败的
+// 出口不同（提醒模态，取消关 tab）。
+func (ws *workspace) restoreRemoteRoot(remote *fsx.Remote, path string) {
+	ws.restoreDial = true
+	ws.dialAndEnter(remote, path, "")
+}
+
+// restoreFailInfo 是恢复失败提醒模态的状态：err 展示原因，也供重连按钮
+// 原样转交 retryRemoteConnect（未知主机指纹等类型化错误依赖它）；remote
+// 为 nil 表示根规格无法解析，重连只能手输目标。
+type restoreFailInfo struct {
+	remote *fsx.Remote
+	path   string
+	err    error
+}
+
+// restoreFailModal 记录恢复失败并弹提醒模态。
+func (ws *workspace) restoreFailModal(remote *fsx.Remote, path string, err error) {
+	ws.restoreFail = &restoreFailInfo{remote: remote, path: path, err: err}
+	bumpSig(&ws.restoreFailRev)
+}
+
+// restoreFailDialog 挂载恢复失败提醒模态：[重连] 转连接模态（类型化错误
+// 原样转交，未知主机指纹等确认流程不断），[取消]/Esc/点背景关 tab——
+// 恢复失败的工作区留在 tab 列表里只会重复失败。
+func restoreFailDialog(ws *workspace) {
+	ui.DynamicOn(ws.restoreFailRev.Get, func(int) {
+		f := ws.restoreFail
+		if f == nil {
+			return
+		}
+		tk := appTokens()
+		open := ui.NewSignal(true)
+		ui.Watch(open.Get, func(v, _ bool) {
+			if !v && ws.restoreFail != nil {
+				ws.restoreFail = nil
+				if ws.app != nil {
+					ws.app.closeTabOf(ws)
+				}
+			}
+		})
+		showDialog(open, dialogOptions{
+			title:    "无法恢复远程工作区",
+			subtitle: "重启后需要重新建立连接",
+			tone:     tk.Danger,
+			body: func() {
+				dialogCard("restore-fail-body", 120, func() {
+					dialogMonoLines(f.err.Error(), tk.FontMD, tk.Text)
+				})
+			},
+			actions: func() {
+				ui.Button("取消").OnClick(func() { open.Set(false) })
+				ui.PrimaryButton("重连").OnClick(func() {
+					ws.restoreFail = nil
+					bumpSig(&ws.restoreFailRev)
+					if f.remote != nil {
+						ws.retryRemoteConnect(f.remote, f.path, f.err)
+						return
+					}
+					ws.openConnect()
+				})
+			},
+		})
 	})
 }
 

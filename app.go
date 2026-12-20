@@ -144,11 +144,12 @@ func openAppWindow() {
 		}
 		// 恢复入口按根规格分流：本地根走监听+扫描（原行为），远程根异步
 		// 建连（凭据不落盘，密码型远程失败回选择态）；无法解析的远程根
-		// （Windows 盘符路径）留在选择态并报错
+		//（Windows 盘符路径）与拨号失败同一提醒模态，重连只能手输目标
 		remote, path, perr := parseRootSpec(ws.root)
 		if perr != nil {
-			ws.setErr("无法恢复远程根", perr.Error())
+			ws.setMode("pick")
 			ws.loadRecent()
+			ws.restoreFailModal(nil, "", perr)
 			continue
 		}
 		if remote == nil {
@@ -158,7 +159,7 @@ func openAppWindow() {
 			ws.lastRefresh = time.Now()
 			ws.rescan(path)
 		} else {
-			ws.dialAndEnter(remote, path, "")
+			ws.restoreRemoteRoot(remote, path)
 		}
 	}
 	// 窗口获得焦点时刷新当前 tab：外部 git 操作（commit / add / stash）
@@ -267,6 +268,17 @@ func (a *application) closeTab(i int) {
 }
 
 // tabChanged 是 tab 集合或激活项变化后的统一钩子：窗口标题与会话跟随。
+// closeTabOf 关闭 ws 所在的 tab：恢复失败的取消路径用（workspace 手里
+// 只有 app 句柄，没有自己的下标）。找不到（已关）不动。
+func (a *application) closeTabOf(ws *workspace) {
+	for i, t := range a.tabs {
+		if t == ws {
+			a.closeTab(i)
+			return
+		}
+	}
+}
+
 func (a *application) tabChanged() {
 	// 切走时关掉旧 tab 的错误弹窗并标记已读：切回来不再弹（红点也消失），
 	// 错误内容仍留在该 tab 上
