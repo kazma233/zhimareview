@@ -408,6 +408,16 @@ func emptyState(title, hint string) ui.Element {
 	})
 }
 
+// loadingState 是内容区的加载态：中心 spinner 动画 + 文案，文件/diff
+// 点击后落地前的占位（切换先过去，内容后到）。
+func loadingState() ui.Element {
+	tk := appTokens()
+	return ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+		ui.Spinner().Style(s.Width(16), s.Height(16))
+		ui.Text("加载中…").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
+	})
+}
+
 // layoutToggle 是 diff 列表布局的图标按钮，嵌在 diff 面板头行：点击在
 // 层级树（默认）与平铺列表间切换，图标跟随当前展示的结构。按钮是行内
 // 独立可点元素，吃掉自己的点击，不触发所在行的其他交互（同侧栏行披露

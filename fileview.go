@@ -58,7 +58,7 @@ func (ws *workspace) fileMainView() {
 
 		switch {
 		case v.loading:
-			emptyState("加载中…", "")
+			loadingState()
 		case v.kind == "image" && v.bitmap != nil:
 			// 可缩放图片（滚轮/捏合缩放、拖拽平移、双击重置）。非 Clip/滚动
 			// 的列不许收缩（min-content=图片自然高），高图会把列底撑出

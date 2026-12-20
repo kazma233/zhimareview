@@ -829,3 +829,92 @@ func TestOpenAnotherDiffWhileFocusedDoesNotCrash(t *testing.T) {
 	}
 	tt.Frame()
 }
+
+// 二进制改动落地也要重建主区：主区只跟 mainRev 重建，applyDiffState 的
+// 二进制分支漏 bump 时，右侧停在上一个文件、行高亮不动——点击看起来
+// 没反应（BMP/zip 等二进制的实测症状）。
+func TestBinaryDiffLandingRerendersMain(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	write(t, root+"/base.txt", "base\nchanged\n")
+	if err := os.WriteFile(filepath.Join(root, "blob.bin"), []byte("bin\x00ary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	// 先开文本 diff（主区渲染文本），再切二进制：落地必须换到二进制空态
+	ws.openDiff(changeAt(t, ws, "base.txt"))
+	waitDiffLoaded(t, ws)
+	tt.Frame()
+	if !tt.HasText("base") {
+		t.Fatalf("texts = %q, want text diff rendered first", tt.Texts())
+	}
+
+	ws.openDiff(changeAt(t, ws, "blob.bin"))
+	waitDiffLoaded(t, ws)
+	tt.Frame()
+	if !tt.HasText("二进制文件") {
+		t.Errorf("texts = %q, want binary placeholder rendered after landing", tt.Texts())
+	}
+}
+
+// 切到与当前内容相同的另一个文件也要落地：打开即切加载态（bump 主区），
+// 落地清 loading——否则内容恰相同时早退守卫把新会话拦下，视图永远停在
+// 加载动画。watch 重读的不闪重建由「同一会话」守卫保住。
+func TestEqualContentSwitchLands(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	write(t, root+"/a.txt", "same\n")
+	write(t, root+"/b.txt", "same\n")
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+
+	ws.openDiff(changeAt(t, ws, "a.txt"))
+	waitDiffLoaded(t, ws)
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	ws.openDiff(changeAt(t, ws, "b.txt"))
+	waitDiffLoaded(t, ws)
+	tt.Frame()
+	if ws.diffv.loading {
+		t.Error("loading stuck after switching to equal-content file")
+	}
+	if ws.diffv.open == nil || ws.diffv.open.Path != "b.txt" {
+		t.Errorf("open = %+v, want b.txt session landed", ws.diffv.open)
+	}
+}
+
+// 加载态渲染：切换先过去——loading 期间主区渲染中心加载动画（spinner +
+// 文案）。headless 管线同步落地看不到中间帧，手动置加载态断言渲染。
+func TestDiffLoadingStateRender(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	ws.diffv.open = &git.Change{RepoPath: root, Path: "x.txt", Section: "unstaged"}
+	ws.diffv.loading = true
+	ws.bumpMain()
+	tt.Frame()
+	if !tt.HasText("加载中…") {
+		t.Errorf("texts = %q, want centered loading state while diff loads", tt.Texts())
+	}
+}

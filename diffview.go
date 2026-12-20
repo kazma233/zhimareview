@@ -139,7 +139,6 @@ func isBinary(content string) bool {
 // 的打开与加载、toggleStageFile 的分区翻转、flip/adopt 的会话对齐、
 // closeDiff/reloadDiff、渲染帧里的布局与展开开关。
 type diffPane struct {
-	rev  *ui.Signal[int]
 	open *git.Change // 当前打开的 diff（nil=未打开）
 	// seq 是打开会话世代：openDiffAs 递增并捕获，applyDiffState 校验
 	// 相等才落地。替代旧的结构体值相等判定——不依赖 git.Change 可比较
@@ -240,7 +239,10 @@ func (ws *workspace) openDiffAs(v git.Change, line int) {
 	ws.diffv.focusPending = true
 	ws.diffv.zoomHandle = ui.Element{}
 	ws.diffv.edEl = ui.Element{}
-	bumpSig(&ws.diffv.rev)
+	// 主区立即切到新会话的加载态：头部与内容区先过去，加载动画居中，
+	// 不再停留在上一个文件等落地（远程 RTT 下是秒级空窗）。主区只跟
+	// mainRev 重建，这里的切换必须 bump 它
+	ws.bumpMain()
 
 	loadAsyncView(ws, func() *diffSides { return loadSides(v) },
 		func(sides *diffSides) { ws.applyDiffState(seq, v, sides) })
@@ -256,8 +258,12 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	// index 同为一份内容），能力仍须跟着新分区走
 	ws.diffv.ed.HunkActions = v.Section != "staged"
 	// 两侧内容没变（watch 重读）：不动已建缓冲与解码结果——滚动、展开态
-	// 与图片都属于已打开的会话，重复重建会让界面持续闪烁
-	if sidesContentEqual(ws.diffv.sides, sides) {
+	// 与图片都属于已打开的会话，重复重建会让界面持续闪烁。只对同一会话
+	// 的重读生效（身份用 fileID，含分区：同文件 staged/unstaged 并存时
+	// 是两个会话）：新打开的会话即便内容恰好相同也必须落地，否则
+	// loading 永不清、视图停在加载动画
+	if ws.diffv.sides != nil && !ws.diffv.loading && fileID(*ws.diffv.open) == fileID(v) &&
+		sidesContentEqual(ws.diffv.sides, sides) {
 		return
 	}
 	// 内容变化换一个新的 DiffState：滚动、展开、选区都属于旧内容，
@@ -293,6 +299,10 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 		if takeFocus {
 			ws.diffv.focusPending = true
 		}
+		// 主区只跟 mainRev 重建（diffv.rev 无订阅者）：二进制落地不 bump
+		// 的话右侧停在上一个文件，点击看起来没反应（文本分支的 bump 在
+		// 函数尾部，二进制提前 return 也要给）
+		ws.bumpMain()
 		return
 	}
 	// 文本 diff：官方 API 把键盘给活动侧编辑器（下次构建生效），方向键
@@ -740,7 +750,7 @@ func (ws *workspace) diffView() {
 
 		switch {
 		case ws.diffv.loading:
-			emptyState("加载中…", "")
+			loadingState()
 		case ws.diffv.sides != nil && ws.diffv.sides.binary:
 			// 二进制：图片旧/新两侧并排对比（新增/删除单侧占满），非图片维持空态
 			ws.binaryDiffView(tk)
