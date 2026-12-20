@@ -223,7 +223,7 @@ func (ws *workspace) applyCommits(gen int, repo string, commits []git.CommitRow,
 	ws.hist.all = commits
 	ws.refilterCommits()
 	ws.hist.sel = -1
-	ws.hist.detailText = ""
+	ws.clearDetail()
 	// 不足一页：仓库的提交全部加载完毕
 	ws.hist.done = len(commits) < commitPageSize
 	ws.hist.allLoaded = ws.hist.done
@@ -251,7 +251,17 @@ func (ws *workspace) refilterCommits() {
 	}
 	ws.setCommits()
 	ws.setHistSel(-1)
+	ws.clearDetail()
+}
+
+// clearDetail 释放选中提交的详情：补丁文本与逐文件 diff 状态是按选中加载
+// 的派生数据，只有新选中会重写它们，选中消失后必须一起释放——大补丁提交
+// 的残留可达十几 MB，且 UI 上已不可见。恢复选中走 loadCommitDetail 重读，
+// 不依赖这里清掉的状态。
+func (ws *workspace) clearDetail() {
 	ws.hist.detailText = ""
+	ws.hist.files = nil
+	ws.hist.diffs = nil
 	ws.bumpHistDetail()
 }
 
@@ -274,10 +284,8 @@ func (ws *workspace) invalidateCommits() {
 	ws.hist.commits = nil
 	ws.setCommits()
 	ws.setHistSel(-1)
-	ws.hist.detailText = ""
+	ws.clearDetail()
 	ws.hist.detailLoading = false
-	ws.hist.files = nil
-	ws.hist.diffs = nil
 	ws.hist.loading = false
 	ws.hist.fetching = false
 	ws.hist.done = false

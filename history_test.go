@@ -618,3 +618,81 @@ func TestCommitClickDoesNotLoop(t *testing.T) {
 		t.Fatalf("selection = %d %q, want first commit", ws.hist.sel, ws.hist.selSig.Peek())
 	}
 }
+
+// 历史夹具：真实 git 仓库（一个文件提交），选中首条提交并加载详情。
+func seedHistoryDetail(t *testing.T, ws *workspace) {
+	t.Helper()
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-m", "one")
+
+	commits, err := git.LogCommits(root, 0, 0)
+	if err != nil || len(commits) == 0 {
+		t.Fatalf("LogCommits = %v, %v", commits, err)
+	}
+	ws.setMode("work")
+	ws.activeRepo = root
+	ws.setMainTab(1)
+	ws.hist.all = commits
+	ws.refilterCommits()
+	ws.setHistSel(0)
+	ws.loadCommitDetail(ws.hist.commits[0])
+	if len(ws.hist.files) == 0 || ws.hist.detailText == "" || ws.hist.detailLoading {
+		t.Fatalf("detail not loaded: files=%d detailText=%q loading=%v",
+			len(ws.hist.files), ws.hist.detailText, ws.hist.detailLoading)
+	}
+	}
+
+// 重过滤清掉选中后，补丁必须随详情一起释放：补丁是按选中加载的派生数据，
+// 选中消失后留在模型里是纯内存占用（大补丁提交可到十几 MB）。
+func TestRefilterReleasesCommitPatch(t *testing.T) {
+	ws := newWorkspace(nil)
+	seedHistoryDetail(t, ws)
+
+	ws.hist.query = "no-match-xyz"
+	ws.refilterCommits()
+	if ws.hist.sel != -1 || ws.hist.detailText != "" {
+		t.Fatalf("sel=%d detailText=%q, want selection and detail cleared", ws.hist.sel, ws.hist.detailText)
+	}
+	if ws.hist.files != nil || ws.hist.diffs != nil {
+		t.Fatalf("patch retained after refilter: files=%d diffs=%d",
+			len(ws.hist.files), len(ws.hist.diffs))
+	}
+}
+
+// invalidateCommits 的全清是既有行为，守住不回归。
+func TestInvalidateReleasesCommitPatch(t *testing.T) {
+	ws := newWorkspace(nil)
+	seedHistoryDetail(t, ws)
+
+	ws.invalidateCommits()
+	if ws.hist.files != nil || ws.hist.diffs != nil || ws.hist.detailText != "" || ws.hist.detailLoading {
+		t.Fatalf("files=%d diffs=%d detailText=%q loading=%v, want all cleared",
+			len(ws.hist.files), len(ws.hist.diffs), ws.hist.detailText, ws.hist.detailLoading)
+	}
+}
+
+// fetch/pull 后的重载：详情先释放，restore 按 hash 找回后补丁重新加载——
+// 释放不得破坏「提交还在就保持选中与详情」。
+func TestReloadRestoreReloadsCommitPatch(t *testing.T) {
+	ws := newWorkspace(nil)
+	seedHistoryDetail(t, ws)
+	hash := ws.hist.commits[0].Hash
+	repo := ws.activeRepo
+	commits := ws.hist.all
+
+	ws.invalidateCommits()
+	ws.hist.restore = hash
+	ws.applyCommits(ws.hist.gen, repo, commits, nil)
+	if ws.hist.sel != 0 || ws.hist.selSig.Peek() != hash {
+		t.Fatalf("sel=%d %q, want restored to %q", ws.hist.sel, ws.hist.selSig.Peek(), hash)
+	}
+	if len(ws.hist.files) == 0 || ws.hist.detailText == "" {
+		t.Fatalf("patch not reloaded after restore: files=%d detailText=%q",
+			len(ws.hist.files), ws.hist.detailText)
+	}
+}
