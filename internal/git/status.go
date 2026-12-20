@@ -33,7 +33,9 @@ type Change struct {
 }
 
 // ReadStatus 读取一个仓库的分支名与三区改动。
-// -uall 让未跟踪目录展开成逐个文件，避免出现 "dir/" 这种无法打开的条目。
+// -uall 让未跟踪目录展开成逐个文件；唯一下探不了的例外是嵌套仓库
+//（.git 子目录），porcelain 固定输出 "dir/"——尾斜杠在解析处归一，
+// 否则侧栏按 "/" 切路径得到空名行，条目也无法当普通路径打开。
 func ReadStatus(repoPath string) (*RepoStatus, error) {
 	out, err := Run(repoPath, "status", "--porcelain=v1", "--branch", "-uall")
 	if err != nil {
@@ -61,7 +63,7 @@ func ReadStatus(repoPath string) (*RepoStatus, error) {
 			continue
 		}
 		x, y := line[0], line[1]
-		f := StatusFile{X: x, Y: y, Path: line[3:], Untracked: x == '?' && y == '?'}
+		f := StatusFile{X: x, Y: y, Path: strings.TrimSuffix(line[3:], "/"), Untracked: x == '?' && y == '?'}
 		// 改名/复制一行描述两个路径：Path 取新路径（文件现所在），旧路径
 		// 单独携带。porcelain v1 无字段分隔符，文件名真含 " -> " 时本格式
 		// 有固有歧义，按首个分隔拆分（该场景极罕见，v2 的 TAB 分隔才能根治）
