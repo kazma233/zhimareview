@@ -10,8 +10,8 @@ import (
 )
 
 // connectPane 是连接远程的模态状态。target 是单个输入框（user@host，
-// 兼容 ssh 前缀与 :端口）；记住最近一次成功值（从最近列表里的远程根预填）。
-// 密码与信任态只在模态生命周期内存在，不落盘。
+// 兼容 ssh 前缀与 :端口）；每次打开空着起步，重连重试除外（由转模态
+// 路径按失败根预填）。密码与信任态只在模态生命周期内存在，不落盘。
 // 字段唯一写点：openConnect/connectRemote 与渲染帧里的草稿回写。
 type connectPane struct {
 	open   bool
@@ -38,7 +38,8 @@ type connectPane struct {
 	gen int
 }
 
-// openConnect 打开连接模态；目标用最近远程根预填（编码不含凭据）。
+// openConnect 打开连接模态；目标每次空着起步（远程根可从最近列表直接
+// 进，重连重试的预填在转模态路径）。
 func (ws *workspace) openConnect() {
 	p := &ws.connect
 	if !p.open {
@@ -48,12 +49,6 @@ func (ws *workspace) openConnect() {
 		// 全新模态会话：旧世代在途拨号作废，busy 复位
 		p.gen++
 		p.busy = false
-		for _, r := range ws.recent {
-			if remote, _, perr := fsx.ParseRoot(r); perr == nil && remote != nil {
-				p.target = remote.Target()
-				break
-			}
-		}
 	}
 	p.open = true
 	bumpSig(&p.rev)

@@ -252,6 +252,29 @@ func TestRemoteRootRecentAndReconnect(t *testing.T) {
 	}
 }
 
+// 连接模态每次打开目标空着起步：最近列表里有远程根也不预填（预填只在
+// 重连失败的转模态路径，见 TestRemoteRootRecentAndReconnect）；关闭重开
+// 同样为空。
+func TestConnectOpensEmpty(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.recent = []string{"ssh://tester@127.0.0.1:2222/home/tester", "D:/projects"}
+
+	ws.openConnect()
+	if !ws.connect.open {
+		t.Fatal("connect modal should open")
+	}
+	if ws.connect.target != "" {
+		t.Errorf("target = %q, want empty on open", ws.connect.target)
+	}
+
+	ws.connect.target = "u@h:22"
+	ws.connect.open = false
+	ws.openConnect()
+	if ws.connect.target != "" {
+		t.Errorf("target = %q, want empty on reopen", ws.connect.target)
+	}
+}
+
 // 连接模态：表单连接成功后关闭并打开远程目录选择器（起始在远程主目录）。
 func TestConnectRemoteOpensPicker(t *testing.T) {
 	ws := newWorkspace(nil)
