@@ -44,6 +44,9 @@
 - 重连失败：回选择态并自动打开连接模态（目标预填、错误行内显示），输入密码
   连接成功后直接进入目标根，不绕浏览；模态里改过目标则回落浏览流程
   （2026-12-17 修订，替代初版错误弹窗死端）。
+- 重启恢复的远程根建连失败（含根规格无法解析）：先弹「无法恢复远程工作区」
+  提醒模态交代原因，[重连] 转上述连接模态（目标预填续接），[取消]/Esc/点背景
+  关闭该 tab——恢复失败的 tab 留着只会重复失败（2026-12-20 修订）。
 - 远程下不启动文件监听（本地 watch 语义不适用），刷新走 15s 轮询；
   git 扫描照常——远程发现/采集经 ssh:// 路由（切片 4）。
 
@@ -181,6 +184,17 @@ When 重启后点击该最近行
 Then 重新建连并进入工作区；建连失败时自动打开连接模态（目标预填）重试，留在选择态
 ```
 
+#### Scenario: 重启恢复失败先交代原因再重连
+```gherkin
+Given session.json 有远程根 tab，重启后自动拨号
+When 建连失败（或根规格无法解析）
+Then tab 回选择态，弹「无法恢复远程工作区」提醒模态显示原因
+When 点击 [重连]
+Then 打开连接模态（目标预填、pendingRoot 续接），连接成功直达目标根
+When 点击 [取消]（或 Esc/点背景）
+Then 关闭该 tab（关最后一个回选择态）
+```
+
 #### Scenario: 本地行为零变化
 ```gherkin
 Given 本地根（无 ssh:// 前缀）
@@ -219,4 +233,7 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 重连路径主机密钥口径与首连一致 | `TestRetryRemoteConnectKeyErrorsShowConfirmUI` |
 | Windows 盘符远程明确报错 | `TestUnsupportedRemoteDrivePath` |
 | 最近列表与会话恢复远程根 | `TestRemoteRootRecentAndReconnect` |
+| 重启恢复失败提醒模态与重连 | `TestRestoreRemoteFailModalAndRetry` |
+| 恢复失败取消关 tab | `TestRestoreRemoteFailCancelClosesTab` |
+| 连接模态打开目标为空 | `TestConnectOpensEmpty` |
 | 本地零变化 | 既有全部本地用例（回归网）+ spec 解析透传 `TestParseRootSpec` |
