@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -16,8 +17,8 @@ import (
 // 名字，回车搜内容；结果按目录层级树展示，目录名命中独立成行；改动文件
 // 命中带 git 状态；点击命中打开并收起浮层（词与结果保留），Esc 关闭并全清。
 
-// 搜索浮层正文宽 560，面板还有 20px 内边距：面板 MaxWidth 必须容下两侧
-// 内边距，否则正文向右溢出、清空钮贴到面板右缘。
+// 搜索浮层正文宽随窗口缩放，面板有 20px 内边距：面板 MaxWidth 必须容下
+// 两侧内边距，否则正文向右溢出、清空钮贴到面板右缘。
 func TestSearchDialogContentFitsPanel(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
@@ -43,6 +44,66 @@ func TestSearchDialogContentFitsPanel(t *testing.T) {
 	}
 	if center := panel.Bounds.X + panel.Bounds.W/2; abs32(center-653) > 1 {
 		t.Errorf("dialog center = %v, want window center 653", center)
+	}
+}
+
+// 搜索浮层尺寸随窗口缩放：正文宽高取窗口 72%，小窗保底、大窗封顶；
+// 渲染层面板宽高跟随计算结果并保持居中（不再是固定的 560×400）。
+func TestSearchDialogSizeFollowsWindow(t *testing.T) {
+	sizeCases := []struct {
+		winW, winH, wantW, wantH float32
+	}{
+		{1000, 600, 720, 432},
+		{1180, 800, 849.6, 576},
+		{1500, 1000, 1040, 720}, // 大窗封顶
+		{400, 400, 560, 400},    // 矮窗保底
+	}
+	for _, c := range sizeCases {
+		if got := searchDialogWidthFor(c.winW); abs32(got-c.wantW) > 0.01 {
+			t.Errorf("searchDialogWidthFor(%v) = %v, want %v", c.winW, got, c.wantW)
+		}
+		if got := searchDialogHeightFor(c.winH); abs32(got-c.wantH) > 0.01 {
+			t.Errorf("searchDialogHeightFor(%v) = %v, want %v", c.winH, got, c.wantH)
+		}
+	}
+
+	for _, dims := range []struct{ w, h float32 }{
+		{1000, 600},
+		{1180, 800},
+		{1500, 1000},
+	} {
+		ws := newWorkspace(nil)
+		ws.setMode("work")
+		ws.root = "/tmp/x"
+		tt := newWorkspaceTester(ws, dims.w, dims.h)
+		tt.Frame()
+		ws.openSearch()
+		tt.Frame()
+		tt.Frame()
+
+		panel, ok := tt.AccessByRole(ui.RoleDialog, "")
+		if !ok {
+			t.Fatalf("dialog panel missing at %vx%v: %v", dims.w, dims.h, tt.AccessAll())
+		}
+		wantW := searchDialogWidthFor(dims.w) + 2*dialogPanelPad
+		wantH := searchDialogHeightFor(dims.h) + 2*dialogPanelPad
+		// 面板按内容定高，边框另占 2px；宽度受 MaxWidth 钳制不计边框。
+		if abs32(panel.Bounds.W-wantW) > 2.5 {
+			t.Errorf("panel width at %vx%v = %v, want %v", dims.w, dims.h, panel.Bounds.W, wantW)
+		}
+		if abs32(panel.Bounds.H-wantH) > 2.5 {
+			t.Errorf("panel height at %vx%v = %v, want %v", dims.w, dims.h, panel.Bounds.H, wantH)
+		}
+		row, ok := tt.AccessNamed("全局搜索 搜索文件 / 目录，回车搜内容")
+		if !ok {
+			t.Fatalf("search row missing at %vx%v: %v", dims.w, dims.h, tt.AccessAll())
+		}
+		if abs32(row.Bounds.W-searchDialogWidthFor(dims.w)) > 1 {
+			t.Errorf("search row width at %vx%v = %v, want %v", dims.w, dims.h, row.Bounds.W, searchDialogWidthFor(dims.w))
+		}
+		if center := panel.Bounds.X + panel.Bounds.W/2; abs32(center-dims.w/2) > 1 {
+			t.Errorf("panel center at %vx%v = %v, want %v", dims.w, dims.h, center, dims.w/2)
+		}
 	}
 }
 
@@ -263,6 +324,9 @@ func TestSearchContentOnSubmit(t *testing.T) {
 	if !ws.search.contentDone {
 		t.Fatalf("contentDone = false after submit")
 	}
+	if len(ws.search.hits) != 0 {
+		t.Fatalf("name hits still present after content search: %+v", ws.search.hits)
+	}
 	paths := map[string]bool{}
 	for _, h := range ws.search.contentHits {
 		paths[h.path] = true
@@ -294,7 +358,7 @@ func TestSearchOpenFileHit(t *testing.T) {
 	}
 }
 
-// 搜索浮层交互：常态没有浮层；点顶栏放大镜或 Ctrl+Shift+F 唤出（输入框
+// 搜索浮层交互：常态没有浮层；点顶栏放大镜或 Cmd/Ctrl+Shift+F 唤出（输入框
 // 聚焦）；SearchField 的 Esc 先清词，空框再按 Esc 由 Dialog 关闭，open
 // signal 的 Watch 清空全部搜索状态。
 func TestSearchOpenClose(t *testing.T) {
@@ -305,12 +369,12 @@ func TestSearchOpenClose(t *testing.T) {
 		t.Fatalf("search overlay visible in normal state")
 	}
 
-	// Ctrl+Shift+F 唤出浮层
-	tt.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+	// Cmd/Ctrl+Shift+F 唤出浮层
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyF)
 	tt.Frame()
 	tt.Frame()
 	if !ws.search.open {
-		t.Fatalf("open = false after Ctrl+Shift+F")
+		t.Fatalf("open = false after Cmd/Ctrl+Shift+F")
 	}
 	if !tt.HasText("输入搜索文件与目录") {
 		t.Fatalf("empty hint not shown, texts=%v", tt.Texts())
@@ -366,7 +430,7 @@ func TestSearchOpenClose(t *testing.T) {
 // 点遮罩的事）；回焦后用键盘输入能继续搜。
 func TestSearchClearKeepsOverlayAndRefocuses(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
-	tt.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyF)
 	tt.Frame()
 	tt.Frame()
 	tt.Type("needle")
@@ -584,7 +648,7 @@ func TestSearchOverlayDismissKeepsResults(t *testing.T) {
 	if ws.search.open {
 		t.Fatal("overlay did not yield after opening the hit")
 	}
-	if ws.search.query != "needle" || len(ws.search.hits) == 0 || len(ws.search.contentHits) == 0 {
+	if ws.search.query != "needle" || len(ws.search.contentHits) == 0 || len(ws.search.hits) != 0 {
 		t.Fatalf("search state lost on dismiss: query=%q hits=%d content=%d",
 			ws.search.query, len(ws.search.hits), len(ws.search.contentHits))
 	}
@@ -640,24 +704,224 @@ func TestSearchResultListStableAcrossRev(t *testing.T) {
 	}
 }
 
-// 长内容行围绕首个匹配截取：匹配靠后也保留在可见区域，前后有省略号。
-func TestSearchSnippetKeepsMatchVisible(t *testing.T) {
-	text := strings.Repeat("prefix-", 12) + "ne" + "edle" + strings.Repeat("-suffix", 12)
-	got := searchSnippet(text, "needle")
-	if !strings.Contains(got, "needle") {
-		t.Fatalf("snippet = %q, want match kept", got)
+// 长内容行不再预截断：结果行保留完整原文（SingleLine 负责在超出浮层宽时
+// 在行尾省略），窗口大小变化也不改变文本长度。
+func TestSearchContentRowShowsFullText(t *testing.T) {
+	long := "needle " + strings.Repeat("x", 240)
+	hit := searchHit{
+		repoPath: "/tmp/x/repo", path: "long.txt", abs: "/tmp/x/repo/long.txt",
+		line: 1, text: long,
 	}
-	if !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "…") {
-		t.Fatalf("snippet = %q, want ellipses on both sides", got)
+	rows := buildSearchRows([]searchHit{hit}, nil)
+	want := "1 " + long
+	found := false
+	for _, r := range rows {
+		if r.label == want {
+			found = true
+			break
+		}
 	}
-	short := searchSnippet("a needle b", "needle")
-	if short != "a needle b" {
-		t.Fatalf("short snippet = %q, want unchanged", short)
+	if !found {
+		t.Fatalf("rows = %+v, want full content line %q (no manual truncation)", rows, want)
 	}
-	// 不分大小写，和搜索语义一致；原始大小写保留。
-	upper := searchSnippet(strings.Repeat("x", 30)+"WeakerAccess"+strings.Repeat("y", 30), "cc")
-	if !strings.Contains(upper, "cc") || !strings.Contains(upper, "WeakerAccess") {
-		t.Fatalf("snippet = %q, want match inside WeakerAccess", upper)
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "/tmp/x"
+	repo := git.Repo{Path: "/tmp/x/repo", Name: "repo", Rel: "repo"}
+	ws.repos = []git.Repo{repo}
+	ws.activeRepo = repo.Path
+	ws.rebuildDerived()
+	ws.search.query = "needle"
+	ws.search.active = "needle"
+	ws.search.nameDone = true
+	ws.search.contentDone = true
+	ws.search.contentHits = []searchHit{hit}
+	ws.refreshSearchRows()
+	tt := newWorkspaceTester(ws, 1000, 600)
+	tt.Frame()
+	ws.openSearch()
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText(want) {
+		t.Fatalf("full content line missing from rendered rows: %q", tt.Texts())
+	}
+	rect, ok := tt.Find(want)
+	if !ok {
+		t.Fatalf("full content line has no rendered box: %q", tt.Texts())
+	}
+	if rect.W > searchDialogWidthFor(1000)+1 {
+		t.Errorf("content line box W = %v, want clipped within dialog width %v", rect.W, searchDialogWidthFor(1000))
+	}
+}
+
+// 命中在长行靠后时，渲染按当前行宽裁掉前缀让高亮留在可见范围（前导 …），
+// 窗口变宽保留更多前文；不再用固定字数按比例截取。
+func TestSearchContentLabelKeepsMatchVisible(t *testing.T) {
+	text := strings.Repeat("a", 200) + "needle" + strings.Repeat("z", 200)
+	ms, me := matchRange(text, "needle")
+	if ms != 200 || me != 206 {
+		t.Fatalf("matchRange = (%d,%d), want byte offsets (200,206)", ms, me)
+	}
+	uni := "前needle后"
+	us, ue := matchRange(uni, "NEEDLE")
+	if us != len("前") || ue != len("前needle") {
+		t.Fatalf("matchRange(unicode) = (%d,%d), want byte offsets (%d,%d)", us, ue, len("前"), len("前needle"))
+	}
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "/tmp/x"
+	repo := git.Repo{Path: "/tmp/x/repo", Name: "repo", Rel: "repo"}
+	ws.repos = []git.Repo{repo}
+	ws.activeRepo = repo.Path
+	ws.rebuildDerived()
+	ws.search.query = "needle"
+	ws.search.active = "needle"
+	ws.search.nameDone = true
+	ws.search.contentDone = true
+	ws.search.contentHits = []searchHit{{
+		repoPath: repo.Path, path: "long.txt", abs: repo.Path + "/long.txt",
+		line: 1, text: text, matchStart: ms, matchEnd: me,
+	}}
+	ws.refreshSearchRows()
+	tt := newWorkspaceTester(ws, 1000, 600)
+	tt.Frame()
+	ws.openSearch()
+	tt.Frame()
+	tt.Frame()
+
+	contentLabel := func() string {
+		best := ""
+		for _, s := range tt.Texts() {
+			if strings.HasPrefix(s, "1 …") && strings.Contains(s, "needle") && len(s) > len(best) {
+				best = s
+			}
+		}
+		if best == "" {
+			t.Fatalf("trimmed content label with visible match missing: %q", tt.Texts())
+		}
+		return best
+	}
+	narrow := contentLabel()
+	if !strings.HasPrefix(narrow, "1 …") || !strings.Contains(narrow, "needle") {
+		t.Fatalf("narrow label = %q, want leading ellipsis and visible match", narrow)
+	}
+	if got := ws.search.highlight.Count(); got != 1 {
+		t.Fatalf("highlighted matches = %d, want 1 for the visible content hit", got)
+	}
+	rect, ok := tt.Find(narrow)
+	if !ok {
+		t.Fatalf("trimmed content label has no box: %q", narrow)
+	}
+	if rect.W > searchDialogWidthFor(1000)+1 {
+		t.Errorf("trimmed label W = %v, want within dialog width %v", rect.W, searchDialogWidthFor(1000))
+	}
+
+	tt.Resize(1500, 1000)
+	tt.Frame()
+	tt.Frame()
+	wide := contentLabel()
+	if len([]rune(wide)) <= len([]rune(narrow)) {
+		t.Fatalf("wide label %q not longer than narrow %q", wide, narrow)
+	}
+	if !strings.Contains(wide, "needle") {
+		t.Fatalf("wide label lost match: %q", wide)
+	}
+}
+
+// 超长单行内容（minified 文件等）不能整行 shape/复制：滚动结果列表时
+// 行文本与无障碍名字保持有界，避免 CoreText 布局与行模型把内存吃爆。
+func TestSearchContentLongLineLabelsStayBounded(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "/tmp/x"
+	repo := git.Repo{Path: "/tmp/x/repo", Name: "repo", Rel: "repo"}
+	ws.repos = []git.Repo{repo}
+	ws.activeRepo = repo.Path
+	ws.rebuildDerived()
+	ws.search.query = "needle"
+	ws.search.active = "needle"
+	ws.search.nameDone = true
+	ws.search.contentDone = true
+	long := strings.Repeat("a", 50000) + "needle" + strings.Repeat("z", 50000)
+	ms, me := matchRange(long, "needle")
+	for i := range 30 {
+		ws.search.contentHits = append(ws.search.contentHits, searchHit{
+			repoPath: repo.Path, path: fmt.Sprintf("f%02d.txt", i),
+			abs:  repo.Path + fmt.Sprintf("/f%02d.txt", i),
+			line: 1, text: long, matchStart: ms, matchEnd: me,
+		})
+	}
+	ws.refreshSearchRows()
+	tt := newWorkspaceTester(ws, 1000, 600)
+	tt.Frame()
+	ws.openSearch()
+	tt.Frame()
+	tt.Frame()
+
+	assertBounded := func(stage string) {
+		t.Helper()
+		for _, s := range tt.Texts() {
+			if len(s) > 1024 {
+				t.Fatalf("%s: rendered/a11y text length %d exceeds bound (300KB line leaked into text)", stage, len(s))
+			}
+		}
+	}
+	assertBounded("initial")
+	for range 12 {
+		tt.Scroll(ui.Point{X: 500, Y: 350}, 0, 120)
+		tt.Advance(300 * time.Millisecond)
+		assertBounded("scrolled")
+	}
+}
+
+// 回车内容搜索与输入名字搜索互斥：回车后只展示内容命中、名字命中清空
+// （文件名独有命中消失）；重新输入查询词回到名字模式、内容结果清空。
+func TestSearchContentModeExcludesNameHits(t *testing.T) {
+	ws, tt, _ := searchWorkspace(t)
+	ws.openSearch()
+	tt.Frame()
+	tt.Frame()
+	ws.search.query = "needle"
+	ws.onSearchQueryChanged()
+	tt.Frame()
+	tt.Frame()
+	if len(ws.search.hits) == 0 {
+		t.Fatal("name hits missing before content search")
+	}
+	if !tt.HasText("keep.txt") || !tt.HasText("needle_docs") {
+		t.Fatalf("name-only hits missing before content search: %q", tt.Texts())
+	}
+
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if len(ws.search.contentHits) == 0 {
+		t.Fatal("content hits missing after Enter")
+	}
+	if len(ws.search.hits) != 0 {
+		t.Fatalf("name hits still present after content search: %+v", ws.search.hits)
+	}
+	if !tt.HasText("2 needle in plain") {
+		t.Fatalf("content hit row missing: %q", tt.Texts())
+	}
+	if tt.HasText("keep.txt") || tt.HasText("needle_docs") {
+		t.Errorf("name-only hits still shown in content mode: %q", tt.Texts())
+	}
+
+	// 改查询词重新走名字搜索：内容命中清空，名字命中恢复
+	ws.search.query = "keep"
+	ws.onSearchQueryChanged()
+	tt.Frame()
+	tt.Frame()
+	if ws.search.contentDone || len(ws.search.contentHits) != 0 {
+		t.Fatalf("content mode leaked into new query: done=%v hits=%d", ws.search.contentDone, len(ws.search.contentHits))
+	}
+	if !tt.HasText("keep.txt") {
+		t.Fatalf("name hit missing after returning to name mode: %q", tt.Texts())
+	}
+	if tt.HasText("2 needle in plain") {
+		t.Errorf("old content hit still shown after new query: %q", tt.Texts())
 	}
 }
 

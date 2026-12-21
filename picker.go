@@ -1,13 +1,16 @@
 package main
 
 import (
+	"strings"
+	"unicode"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/store"
 )
 
-// pickView 是入口选择态：选目录按钮 + 最近目录列表（有序、超出高度滚动）。
+// pickView 是入口选择态：选目录按钮 + 最近目录列表（有序、可搜索、超出高度滚动）。
 func (ws *workspace) pickView() {
 	// 最近目录异步读盘，视图先于结果构建；订阅 rev 让结果落地后补列表。
 	ui.DynamicOn(ws.recentRev.Get, func(int) { ws.pickBody() })
@@ -34,31 +37,101 @@ func (ws *workspace) pickBody() {
 			// 上限（50 条）由 store 层保证
 			ui.Column().Style(s.Width(640), s.Grow(1), s.Padding(12, 0, 12, 0), s.Gap(6)).Children(func() {
 				ui.Text("最近使用").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
+				query := ui.NewSignal(ws.recentQuery)
+				inp := ui.SearchField(query).Placeholder("搜索最近目录（模糊匹配路径）").Label("搜索最近目录")
+				inp.Style(s.Width(s.Fill), s.Height(32)).Key("recent-search")
+				inp.OnChange(func() {
+					ws.recentQuery = query.Peek()
+					ws.recentFilterRev.Set(ws.recentFilterRev.Peek() + 1)
+				})
 				ui.ScrollView().Key("recent-scroll").Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						for i, dir := range ws.recent {
-							row := ui.Button("").Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border))
-							row.Children(func() {
-								// 有序列表：行首序号右对齐固定宽，两位数（≤50）也对齐
-								ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.Width(24), s.TextAlign(s.End))
-								// 远程项与本地同款目录行：路径是主体，行尾徽标标连接目标
-								if remote, path, perr := parseRootSpec(dir); perr == nil && remote != nil {
-									ui.Text(path).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
-									badge(remoteBadge(remote))
-								} else {
-									ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
-								}
+					// 仅列表内容跟筛选信号重建：搜索框留在树上不丢焦点。
+					ui.DynamicOn(ws.recentFilterRev.Get, func(int) {
+						matches := filterRecentDirs(ws.recent, ws.recentQuery)
+						if len(matches) == 0 {
+							ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(12, 0)).Children(func() {
+								ui.Text("没有匹配的最近目录").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 							})
-							row.OnClick(func() {
-								ws.chooseDir(dir)
-							})
+							return
 						}
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							for i, dir := range matches {
+								hovered := ui.NewSignal(false)
+								row := ui.Button("").Group().Style(s.Width(s.Fill), s.Padding(5, 12), s.Radius(8), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border))
+								row.OnHover(hovered.Set)
+								row.Children(func() {
+									// 固定宽序号组件、内容右对齐：两位数也对齐，文字贴向路径
+									ui.Row().Style(s.Width(tk.LetterW), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+										ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+									})
+									// 远程项与本地同款目录行：路径是主体，行尾徽标标连接目标
+									if remote, path, perr := parseRootSpec(dir); perr == nil && remote != nil {
+										ui.Text(path).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+										badge(remoteBadge(remote))
+									} else {
+										ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
+									}
+									// 移除按钮只在行 hover 时显示并接收输入；静止时
+									// 让点击穿透到整行（点右侧仍是进入目录）。
+									rm := ui.ButtonBase().Label("移除 " + dir).Tooltip("从最近使用中移除")
+									rm.Style(s.Width(20), s.Height(20), s.MarginLeft(6), s.NoShrink(true), s.Radius(tk.RowRadius),
+										s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Background(tk.SurfaceHover)))
+									rm.IgnoreInput(func() bool { return !hovered.Get() })
+									rm.Draw(func(p *ui.Painter, r ui.Rect) {
+										col := tk.Muted
+										if p.Hovered() {
+											col = tk.Text
+										}
+										const inset float32 = 3
+										drawCloseIcon(p, ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - 2*inset, H: r.H - 2*inset}, col)
+									})
+									rm.OnClick(func() { ws.removeRecentDir(dir) })
+								})
+								row.OnClick(func() {
+									ws.chooseDir(dir)
+								})
+							}
+						})
 					})
 				})
 			})
 		}
 
 	})
+}
+
+// filterRecentDirs 按查询词筛选最近目录（保持原最近顺序）：模糊匹配即
+// 不区分大小写的子序列匹配（如 "zhrv" 命中 ".../zhimareview"），路径里
+// 的字符按顺序出现即算命中；空白查询返回全量。
+func filterRecentDirs(recent []string, query string) []string {
+	needle := []rune(strings.ToLower(strings.TrimSpace(query)))
+	if len(needle) == 0 {
+		return recent
+	}
+	out := make([]string, 0, len(recent))
+	for _, dir := range recent {
+		if fuzzyMatchPath(dir, needle) {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
+
+func fuzzyMatchPath(path string, needle []rune) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	i := 0
+	for _, r := range path {
+		if unicode.ToLower(r) != needle[i] {
+			continue
+		}
+		i++
+		if i == len(needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // loadRecent 异步读取最近目录列表；读不到就保持空，入口页不显示该区块。
@@ -70,6 +143,36 @@ func (ws *workspace) loadRecent() {
 	loadAsync(ws, func() []string {
 		return store.LoadRecent(userDataDir())
 	}, ws.applyRecent)
+}
+
+// removeRecentDir 手动移除一条最近目录：先更新内存并刷新列表，再异步
+// 落盘（写盘由 store 的互斥保护，连续移除不会互相覆盖）。最后一条移走
+// 后 bump recentRev 收起整个「最近使用」区块；否则只 bump 筛选信号保留
+// 搜索框。headless（post 未绑定）不写盘，持久化由 store 层单测覆盖。
+func (ws *workspace) removeRecentDir(dir string) {
+	next := make([]string, 0, len(ws.recent))
+	for _, item := range ws.recent {
+		if item != dir {
+			next = append(next, item)
+		}
+	}
+	if len(next) == len(ws.recent) {
+		return
+	}
+	ws.recent = next
+	if len(next) == 0 {
+		bumpSig(&ws.recentRev)
+	} else {
+		ws.recentFilterRev.Set(ws.recentFilterRev.Peek() + 1)
+	}
+	if ws.app == nil || ws.post == nil {
+		return
+	}
+	base := userDataDir()
+	if base == "" {
+		return
+	}
+	go func() { store.ForgetRecent(base, dir) }()
 }
 
 // applyRecent 落地最近目录并通知入口页重画。

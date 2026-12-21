@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 )
 
@@ -52,6 +54,57 @@ func TestRememberRecentCapFifty(t *testing.T) {
 	}
 	if got[0] != "D:/repos-59" {
 		t.Errorf("recent[0] = %q, want latest first", got[0])
+	}
+}
+
+// 手动移除最近使用项：按路径删一条、保持其余顺序并立即落盘；
+// 移除最后一项也写回空列表，重启不会复活。
+func TestForgetRecentRemovesAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	RememberRecent(dir, "D:/a")
+	RememberRecent(dir, "D:/b")
+	RememberRecent(dir, "D:/c")
+
+	want := []string{"D:/c", "D:/a"}
+	if got := ForgetRecent(dir, "D:/b"); !slices.Equal(got, want) {
+		t.Errorf("ForgetRecent(b) = %v, want %v", got, want)
+	}
+	if loaded := LoadRecent(dir); !slices.Equal(loaded, want) {
+		t.Errorf("LoadRecent after forget = %v, want %v", loaded, want)
+	}
+	if got := ForgetRecent(dir, "D:/missing"); !slices.Equal(got, want) {
+		t.Errorf("ForgetRecent(missing) = %v, want unchanged %v", got, want)
+	}
+
+	// 移除最后一项：文件写回空数组，不能留下旧条目在下次启动复活
+	ForgetRecent(dir, "D:/c")
+	if got := ForgetRecent(dir, "D:/a"); len(got) != 0 {
+		t.Errorf("ForgetRecent(last) = %v, want empty", got)
+	}
+	if loaded := LoadRecent(dir); len(loaded) != 0 {
+		t.Errorf("LoadRecent after removing all = %v, want empty", loaded)
+	}
+}
+
+// 并发移除连续点击：读-改-写互斥，每个移除都落盘，不因后写覆盖前写而复活。
+func TestForgetRecentConcurrentWritesDoNotLoseRemovals(t *testing.T) {
+	dir := t.TempDir()
+	const n = 20
+	for i := 0; i < n; i++ {
+		RememberRecent(dir, fmt.Sprintf("D:/repos-%02d", i))
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ForgetRecent(dir, fmt.Sprintf("D:/repos-%02d", i))
+		}()
+	}
+	wg.Wait()
+	if got := LoadRecent(dir); len(got) != 0 {
+		t.Errorf("recent after concurrent removals = %v, want empty", got)
 	}
 }
 

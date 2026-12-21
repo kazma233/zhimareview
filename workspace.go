@@ -64,10 +64,15 @@ type workspace struct {
 	mode   string
 	root   string
 	recent []string
+	// recentQuery 是入口页「最近使用」的搜索词；筛选只更新列表，不重建
+	// 入口页（避免丢搜索框焦点与滚动位置）。
+	recentQuery string
 	// recentRev 通知入口页最近目录已从磁盘落地：读盘是异步的，视图先于
 	// 结果构建，没有这个信号时列表要等下一次整页重建才出现。
 	recentRev *ui.Signal[int]
-	tabMeta   tabMeta
+	// recentFilterRev 只驱动最近目录列表重建：输入高频变化不重建搜索框。
+	recentFilterRev *ui.Signal[int]
+	tabMeta         tabMeta
 	// err 是横切错误反馈：写点在各管线的失败分支（runWrite/各 apply），
 	// 成功路径清空；以弹窗呈现（errdialog.go），不占布局
 	err     *errInfo
@@ -148,26 +153,27 @@ type workspace struct {
 // 是自成一套的 ui.List（非 sideRow 渲染），初值在此一并集中。
 func newWorkspace(app *application) *workspace {
 	return &workspace{
-		app:            app,
-		mode:           "pick",
-		rev:            ui.NewSignal(0),
-		recentRev:      ui.NewSignal(0),
-		mainRev:        ui.NewSignal(0),
-		mainTabSig:     ui.NewSignal(0),
-		errRev:         ui.NewSignal(0),
-		restoreFailRev: ui.NewSignal(0),
-		leftSizeSig:    ui.NewSignal(float32(300)),
-		rightSizeSig:   ui.NewSignal(float32(320)),
-		diffv:          diffPane{ed: &editor.DiffState{}},
-		tree:           changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
-		hist:           historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
-		dirs:           dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
-		search:         searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
-		projects:       repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
-		fetchAll:       fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
-		dirPick:        dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
-		connect:        connectPane{rev: ui.NewSignal(0)},
-		fs:             fsx.NewLocal(),
+		app:             app,
+		mode:            "pick",
+		rev:             ui.NewSignal(0),
+		recentRev:       ui.NewSignal(0),
+		recentFilterRev: ui.NewSignal(0),
+		mainRev:         ui.NewSignal(0),
+		mainTabSig:      ui.NewSignal(0),
+		errRev:          ui.NewSignal(0),
+		restoreFailRev:  ui.NewSignal(0),
+		leftSizeSig:     ui.NewSignal(float32(300)),
+		rightSizeSig:    ui.NewSignal(float32(320)),
+		diffv:           diffPane{ed: &editor.DiffState{}},
+		tree:            changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
+		hist:            historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
+		dirs:            dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
+		search:          searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		projects:        repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
+		fetchAll:        fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
+		dirPick:         dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
+		connect:         connectPane{rev: ui.NewSignal(0)},
+		fs:              fsx.NewLocal(),
 	}
 }
 
@@ -305,7 +311,7 @@ func (ws *workspace) workView() {
 // 快捷键提示进 tooltip（键盘路径有窗口级快捷键承担，不占顶栏文字）。
 func (ws *workspace) searchEntryView() {
 	tk := appTokens()
-	tip := "搜索工作区 (" + ui.ShortcutText(ui.Ctrl|ui.Shift, ui.KeyF) + ")"
+	tip := "搜索工作区 (" + ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyF) + ")"
 	iconButton(tk, "open-search", "搜索文件与内容", tip, false, toolbarIconInset, drawSearchIcon).OnClick(func() {
 		ws.openSearch()
 	})

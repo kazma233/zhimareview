@@ -12,8 +12,9 @@ import (
 // sideRow 是侧栏树（改动树与目录树）拍平后的通用渲染行。
 // 两棵树共用行类型与渲染；数据源不同，拍平各自做（rebuildChangeRows / rebuildDirRows）。
 type sideRow struct {
-	id    string // 展开态与选中跟随的身份：改动树是 cd:/cf: 前缀 id，目录树是 abs 路径
-	label string // 显示名；列表布局是仓库相对完整路径
+	id        string        // 展开态与选中跟随的身份：改动树是 cd:/cf: 前缀 id，目录树是 abs 路径
+	label     string        // 显示名；列表布局是仓库相对完整路径
+	labelLive func() string // 非 nil 时替代 label 的文本绑定（搜索内容行按当前行宽保证命中可见）
 	// abs 是行代表对象的绝对路径（复制路径/名称的目标）；空串表示该行没有
 	// 行菜单（搜索结果行）
 	abs string
@@ -92,6 +93,13 @@ func headerToggleLabel(row sideRow) string {
 	return "展开 " + row.label
 }
 
+// 侧栏行内边距与子项间距：搜索内容行按行宽裁剪高亮时必须用同一组度量。
+const (
+	sideRowPadLeft  = float32(10)
+	sideRowPadRight = float32(12)
+	sideRowGap      = float32(4)
+)
+
 // sideRowView 渲染侧栏树一行：缩进 + 箭头 + 字母列 + 名称 + 计数。
 // open 返回「该行是打开中的会话」（调用方按 diffv/dirs.file 求得）：高亮
 // 跟随会话而不是点击，闭包在样式的绑定里求值，打开/关闭内容后能重画。
@@ -107,7 +115,7 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 	// 左 10 是列表与窗口缘的边距；右 12 避开滚动条（thumb 6px 贴视口右缘，
 	// 之前计数贴右缘会被压住，实抓），统一右 padding 计数列仍对齐
 	line := ui.Row().Style(s.Width(s.Fill), s.Height(tk.RowH),
-		s.Padding(0, 12, 0, 10), s.Gap(4), s.Align(s.Center), s.Radius(tk.RowRadius),
+		s.Padding(0, sideRowPadRight, 0, sideRowPadLeft), s.Gap(sideRowGap), s.Align(s.Center), s.Radius(tk.RowRadius),
 		s.Dynamic(func() s.Attr {
 			if r.Selected() || open() {
 				return s.Background(tk.Selection)
@@ -175,7 +183,13 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 			ui.Text(row.letter).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(color), s.Width(tk.LetterW))
 		}
 		// 无字母的文件行（目录列表里未改动的文件）不放占位：名字前移到箭头列位置
-		label := ui.Text(row.label).Style(s.FontSize(tk.FontLG), s.TextColor(color), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
+		var label ui.Element
+		if row.labelLive != nil {
+			label = ui.Text(row.labelLive)
+		} else {
+			label = ui.Text(row.label)
+		}
+		label.Style(s.FontSize(tk.FontLG), s.TextColor(color), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
 		// 搜索结果的文本高亮按 Text 挂载：List 行可点击，整行作为控件时
 		// HighlightText 不会下探其文本。
 		if hl != nil {
@@ -250,6 +264,7 @@ var (
 	icSearch  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`))
 	icRefresh = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>`))
 	icArrowUp = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>`))
+	icClose   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
 )
 
 // drawSearchIcon 画放大镜（全局搜索入口）：lucide search。
@@ -265,6 +280,11 @@ func drawRefreshIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 // drawArrowUpIcon 画向上箭头（目录选择器的上级）：lucide arrow-up。
 func drawArrowUpIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	p.Icon(icArrowUp, r, color)
+}
+
+// drawCloseIcon 画移除叉号：lucide x。
+func drawCloseIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	p.Icon(icClose, r, color)
 }
 
 // toolbarIconInset 把 24px 按钮的图标收进 15px：12px 正文的 1.25 倍，

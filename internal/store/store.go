@@ -4,17 +4,27 @@ package store
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // 入口页最多展示 50 条最近目录：列表区可滚动，上限放宽到覆盖重度使用。
 const maxRecent = 50
 
+// recentMu 串行化最近列表的读写：RememberRecent / ForgetRecent 由后台
+// goroutine 与点击回调并发触发，读-改-写必须互斥，避免后写覆盖前写。
+var recentMu sync.Mutex
+
 // LoadRecent 返回最近使用的根目录，最近一次的在前。
 // 文件不存在或内容损坏时返回 nil 而非错误：列表缺失不影响选择目录进入。
 func LoadRecent(dir string) []string {
+	recentMu.Lock()
+	defer recentMu.Unlock()
+	return loadRecent(dir)
+}
+
+func loadRecent(dir string) []string {
 	data, err := os.ReadFile(filepath.Join(dir, "recent.json"))
 	if err != nil {
 		return nil
@@ -32,20 +42,39 @@ func LoadRecent(dir string) []string {
 	return out
 }
 
+func writeRecent(dir string, list []string) {
+	if data, err := json.Marshal(list); err == nil {
+		_ = os.WriteFile(filepath.Join(dir, "recent.json"), data, 0o644)
+	}
+}
+
 // RememberRecent 把 root 置顶并持久化，返回新的列表。
 // 写盘失败时仍返回内存中的新列表：本次会话可用，下次启动可能丢一条记录。
 func RememberRecent(dir, root string) []string {
+	recentMu.Lock()
+	defer recentMu.Unlock()
 	out := []string{root}
-	for _, item := range LoadRecent(dir) {
+	for _, item := range loadRecent(dir) {
 		if item != root && len(out) < maxRecent {
 			out = append(out, item)
 		}
 	}
-	if data, err := json.Marshal(out); err == nil {
-		if err := os.WriteFile(filepath.Join(dir, "recent.json"), data, 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return out
+	writeRecent(dir, out)
+	return out
+}
+
+// ForgetRecent 从最近列表移除一项并持久化，返回新的列表。
+// 移除最后一项也写回空列表，否则下次启动旧记录会复活。
+func ForgetRecent(dir, root string) []string {
+	recentMu.Lock()
+	defer recentMu.Unlock()
+	out := make([]string, 0)
+	for _, item := range loadRecent(dir) {
+		if item != root {
+			out = append(out, item)
 		}
 	}
+	writeRecent(dir, out)
 	return out
 }
 

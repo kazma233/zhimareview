@@ -8,16 +8,17 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
 
-// searchPane 是顶部搜索浮层的全局搜索：搜当前工作区所有仓库（含未跟踪）
-// 的文件名（输入即搜）与文件内容（回车搜）。结果按目录层级树展示（命中
-// 文件的父目录链是 branch 行，文件嵌在各自目录下）；改动文件命中带 git
-// 状态（经 changeByAbs 查表附加）。
+// searchPane 是顶部搜索浮层的全局搜索：搜当前工作区所有仓库（含未跟踪）。
+// 输入阶段只搜文件名（输入即搜），回车后只搜文件内容——两种模式互斥，
+// 结果树按当前模式的命中构建（命中文件的父目录链是 branch 行，文件嵌在
+// 各自目录下）；改动文件命中带 git 状态（经 changeByAbs 查表附加）。
 type searchPane struct {
 	rev     *ui.Signal[int]
 	openSig *ui.Signal[bool]
@@ -29,15 +30,17 @@ type searchPane struct {
 	nameTimerCancel func()
 	nameCancel      context.CancelFunc
 	contentCancel   context.CancelFunc
-	open            bool    // 浮层开关：Ctrl+Shift+F / 顶栏放大镜唤出，Esc / 点遮罩关闭
+	open            bool    // 浮层开关：Cmd/Ctrl+Shift+F / 顶栏放大镜唤出，Esc / 点遮罩关闭
 	query           string  // 输入框文本（含未提交的）
 	active          string  // 已生效的搜索词（空 = 没在搜索，浮层显示引导提示）
 	selList         selList // 结果列表的选区状态（sel 一律 -1 起步，坑 11）
 	seq             int     // 世代：输入连续变化时旧结果作废
 	hits            []searchHit
-	// contentHits 是回车触发的内容命中（与名字命中合并成一棵结果树）
+	// contentHits 是回车触发的内容命中；contentDone 后结果树只展示它，
+	// 不与名字命中混排（搜索要么按文件名，要么按内容）。
 	contentHits []searchHit
-	// contentDone 区分「还没回车搜过」与「搜了没结果」
+	// contentDone 表示当前词已回车切到内容搜索，也区分「还没回车搜过」与
+	// 「搜了没结果」
 	contentDone bool
 	// contentRunning 是内容搜索在途（回车后、结果回来前）：这段时间不能
 	// 显示「没有匹配」——结果还没回来
@@ -60,12 +63,13 @@ type searchHit struct {
 	abs      string
 	line     int    // 内容命中行号；名字/目录命中为 0
 	text     string // 内容命中的行文本
-	// snippet 是围绕首个匹配截出的展示文本（前后加 …）；长行命中靠后时
-	// 行尾省略号不会把真正命中的高亮裁掉。
-	snippet string
-	dir     bool   // 目录名命中
-	code    string // git porcelain 状态码；未改动文件为空
-	section string // unstaged / staged / untracked
+	// matchStart/matchEnd 是首个命中在 text 里的字节区间；渲染时靠它
+	// 保证命中落在可见宽度内（超出部分由行尾省略号截断）。
+	matchStart int
+	matchEnd   int
+	dir        bool   // 目录名命中
+	code       string // git porcelain 状态码；未改动文件为空
+	section    string // unstaged / staged / untracked
 }
 
 // onSearchQueryChanged 是输入框 Changed 回调：即时跑名字搜索，内容搜索
@@ -156,7 +160,7 @@ func (ws *workspace) runNameSearch(word string) {
 // 命中也单独成行（空目录名命中也有结果，不依赖目录下有命中文件）；命中
 // 文件恰有改动时带上 git 状态（与内容命中同口径）。
 func (ws *workspace) applyNameSearch(seq int, byRepo map[string][]string, wordLower string) {
-	if seq != ws.search.seq {
+	if seq != ws.search.seq || ws.search.contentDone {
 		return
 	}
 	var hits []searchHit
@@ -188,19 +192,37 @@ func (ws *workspace) applyNameSearch(seq int, byRepo map[string][]string, wordLo
 	ws.refreshSearchRows()
 }
 
+// activeSearchHits 返回当前搜索模式的命中：回车后只认内容命中，输入阶段
+// 只认文件名/目录命中，两者不混排。
+func (ws *workspace) activeSearchHits() []searchHit {
+	if ws.search.contentDone {
+		return ws.search.contentHits
+	}
+	return ws.search.hits
+}
+
 // runContentSearch 是回车回调：搜文件内容，范围整个工作区（全部仓库）。
 func (ws *workspace) runContentSearch() {
 	word := strings.TrimSpace(ws.search.active)
 	if word == "" || ws.search.contentRunning {
 		return
 	}
+	// 回车切到内容搜索：先作废旧世代并取消名字搜索（防抖/在途），清掉
+	// 名字命中——结果树只展示内容命中。
+	ws.search.seq++
 	seq := ws.search.seq
-	repos := ws.repos
+	ws.cancelSearchWork()
+	ws.search.hits = nil
+	ws.search.nameDone = false
+	ws.search.openDirs = nil
+	ws.search.selList.sel.Set("")
 	ws.search.contentDone = true
 	ws.search.contentRunning = true
 	ws.search.contentHits = nil
+	bumpSig(&ws.search.rev)
 	ws.refreshSearchRows()
 	ws.app.invalidate()
+	repos := ws.repos
 	ctx, cancel := context.WithCancel(context.Background())
 	ws.search.contentCancel = cancel
 	loadAsync(ws, func() map[string][]git.ContentHit { return git.SearchContentsAllContext(ctx, repos, word) },
@@ -223,9 +245,11 @@ func (ws *workspace) applyContentSearch(seq int, byRepo map[string][]git.Content
 	for _, r := range ws.repos {
 		for _, h := range byRepo[r.Path] {
 			text := strings.TrimSpace(h.Text)
+			matchStart, matchEnd := matchRange(text, ws.search.active)
 			hit := searchHit{
 				repoPath: r.Path, path: h.Path, abs: r.Path + "/" + h.Path,
-				line: h.Line, text: text, snippet: searchSnippet(text, ws.search.active),
+				line: h.Line, text: text,
+				matchStart: matchStart, matchEnd: matchEnd,
 			}
 			if c := ws.changeByAbs[hit.abs]; c != nil {
 				hit.code, hit.section = c.Code, c.Section
@@ -238,6 +262,156 @@ func (ws *workspace) applyContentSearch(seq int, byRepo map[string][]git.Content
 	ws.search.contentRunning = false
 	ws.refreshSearchRows()
 }
+
+// matchRange 找首个不分大小写的子串匹配在 text 里的字节区间；找不到
+// 返回 (-1, -1)。空词不匹配。只按 rune 滑窗比较，不把整行转小写/[]rune。
+func matchRange(text, term string) (int, int) {
+	needle := []rune(strings.ToLower(term))
+	if len(needle) == 0 || len(text) == 0 {
+		return -1, -1
+	}
+	window := make([]rune, 0, len(needle))
+	starts := make([]int, 0, len(needle))
+	for pos := 0; pos < len(text); {
+		r, size := utf8.DecodeRuneInString(text[pos:])
+		if size <= 0 {
+			break
+		}
+		window = append(window, unicode.ToLower(r))
+		starts = append(starts, pos)
+		if len(window) > len(needle) {
+			window = window[1:]
+			starts = starts[1:]
+		}
+		if len(window) == len(needle) {
+			ok := true
+			for i := range needle {
+				if window[i] != needle[i] {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return starts[0], pos + size
+			}
+		}
+		pos += size
+	}
+	return -1, -1
+}
+
+// boundText 从 start 字节处取最多 capRunes 个 rune，超出时补省略号；
+// 保证交给文本组件的串是有界的（超长命中行不能整行拷给它）。
+func boundText(text string, start, capRunes int) string {
+	if start < 0 || start >= len(text) || capRunes < 1 {
+		return ""
+	}
+	end := start
+	for n := 0; end < len(text) && n < capRunes; n++ {
+		_, size := utf8.DecodeRuneInString(text[end:])
+		if size <= 0 {
+			break
+		}
+		end += size
+	}
+	out := text[start:end]
+	if end < len(text) {
+		out += "…"
+	}
+	return out
+}
+
+// searchContentLabel 按当前浮层宽度排版内容命中行：整行放得下就展示完整
+// 原文；命中落在可见宽度外时只裁掉放不下的前缀（加前导 …）让命中留在
+// 可见区域。所有量宽都只针对有界片段（不整行 shape 超长行：CoreText
+// 对无宽度长行会分配巨量布局，滚动时会迅速吃光内存）；输出也限制在
+// 可见范围内，超出部分交 SingleLine 在行尾省略。
+func searchContentLabel(line int, text string, matchStart, matchEnd, depth int) string {
+	prefix := fmt.Sprintf("%d ", line)
+	c := ui.Current()
+	if c == nil {
+		return prefix + text
+	}
+	tk := appTokens()
+	avail := searchDialogWidthFor(c.Size().Get().Width) - sideRowPadLeft - sideRowPadRight
+	if depth > 0 {
+		avail -= float32(depth)*tk.Indent + sideRowGap
+	}
+	st := s.FontSize(tk.FontLG)
+	textW := avail - c.ShapeText(prefix, st, 0).Width
+	if textW < 1 {
+		textW = 1
+	}
+	measure := func(str string) float32 { return c.ShapeText(str, st, 0).Width }
+	// 当前宽度最多能塞下的 rune 上界：按每字最窄 FontLG/5 估，再 +48
+	// 裕量；实测只量不超过 maxBytes 的片段，长行也不会整行 shape。
+	minGlyph := tk.FontLG / 5
+	maxRunes := int(textW/minGlyph) + 48
+	if maxRunes < 64 {
+		maxRunes = 64
+	}
+	maxBytes := maxRunes * utf8.UTFMax
+	if text == "" {
+		return prefix
+	}
+	validMatch := matchStart >= 0 && matchEnd > matchStart && matchEnd <= len(text) && matchStart < len(text)
+	if !validMatch {
+		return prefix + boundText(text, 0, maxRunes)
+	}
+	if len(text) <= maxBytes && measure(text) <= textW {
+		return prefix + text
+	}
+	ellW := measure("…")
+	// 从行首展示时命中仍在可见范围（行尾省略号前）就保持整行原文语义。
+	if matchEnd <= maxBytes && measure(text[:matchEnd])+ellW <= textW {
+		prefixRunes := utf8.RuneCountInString(text[:matchEnd])
+		return prefix + boundText(text, 0, max(maxRunes, prefixRunes+1))
+	}
+	// 命中本身已超过可见宽度：从命中起点开始，至少露出开头并保证高亮
+	// 存在，剩余部分交 SingleLine 截断。
+	matchRunes := utf8.RuneCountInString(text[matchStart:matchEnd])
+	if matchRunes > maxRunes || ellW+measure(text[matchStart:matchEnd])+ellW > textW {
+		return prefix + "…" + boundText(text, matchStart, maxRunes)
+	}
+	// 回退最多 maxRunes 个 rune 取前缀裁候选（全部候选都只含有限片段）。
+	minStart := matchStart
+	for n := 0; n < maxRunes && minStart > 0; n++ {
+		_, size := utf8.DecodeLastRuneInString(text[:minStart])
+		if size <= 0 {
+			break
+		}
+		minStart -= size
+	}
+	positions := make([]int, 0, 32)
+	for pos := minStart; pos < matchStart; {
+		positions = append(positions, pos)
+		_, size := utf8.DecodeRuneInString(text[pos:])
+		if size <= 0 {
+			break
+		}
+		pos += size
+	}
+	positions = append(positions, matchStart)
+	lo, hi := 0, len(positions)-1
+	best := len(positions) - 1
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		if ellW+measure(text[positions[mid]:matchEnd])+ellW <= textW {
+			best = mid
+			hi = mid - 1
+		} else {
+			lo = mid + 1
+		}
+	}
+	start := positions[best]
+	spanRunes := utf8.RuneCountInString(text[start:matchEnd])
+	return prefix + "…" + boundText(text, start, max(maxRunes, spanRunes))
+}
+
+// searchRowLabelMaxRunes 是内容行静态 label（List.RowLabel 的 a11y/typeahead
+// 名字）的展示上限：视觉文本走 labelLive 按实际宽度排版，这里只防超长行
+// 在行模型/无障碍树里被整行复制。
+const searchRowLabelMaxRunes = 256
 
 func sortHits(hits []searchHit) {
 	sort.Slice(hits, func(i, j int) bool {
@@ -257,7 +431,7 @@ func (ws *workspace) refreshSearchRows() {
 	if ws.search.rowsSig == nil {
 		return
 	}
-	hits := append(append([]searchHit{}, ws.search.hits...), ws.search.contentHits...)
+	hits := ws.activeSearchHits()
 	if ws.search.active == "" || len(hits) == 0 {
 		ws.search.rowsSig.Set(nil)
 		return
@@ -265,97 +439,35 @@ func (ws *workspace) refreshSearchRows() {
 	ws.search.rowsSig.Set(buildSearchRows(hits, ws.search.openDirs))
 }
 
-// searchSnippet 围绕首个匹配截取内容行：长行命中靠后时，行尾省略号会把
-// 命中位置裁掉，只看得到前半句。保留匹配前后各一段并加省略号，保证高亮
-// 落在可见区域内。按 rune 截取，避免切开多字节字符；匹配本身永不截断。
-func searchSnippet(text, term string) string {
-	text = strings.TrimSpace(text)
-	if text == "" || term == "" {
-		return text
-	}
-	hay, needle := lowerRunes(text), lowerRunes(term)
-	idx := indexRunes(hay, needle)
-	if idx < 0 {
-		return text
-	}
-	runes := []rune(text)
-	const maxRunes, before = 48, 14
-	if len(runes) <= maxRunes {
-		return text
-	}
-	start := max(0, idx-before)
-	end := min(len(runes), start+maxRunes)
-	if end < idx+len(needle) {
-		end = min(len(runes), idx+len(needle))
-	}
-	if end-start > maxRunes {
-		start = max(0, end-maxRunes)
-	}
-	out := string(runes[start:end])
-	if start > 0 {
-		out = "…" + out
-	}
-	if end < len(runes) {
-		out += "…"
-	}
-	return out
-}
-
-func lowerRunes(s string) []rune {
-	out := make([]rune, 0, len(s))
-	for _, r := range s {
-		out = append(out, unicode.ToLower(r))
-	}
-	return out
-}
-
-func indexRunes(hay, needle []rune) int {
-	if len(needle) == 0 || len(hay) < len(needle) {
-		return -1
-	}
-	for i := 0; i+len(needle) <= len(hay); i++ {
-		ok := true
-		for j := range needle {
-			if hay[i+j] != needle[j] {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return i
-		}
-	}
-	return -1
-}
-
 // searchStatus 是结果区在无列表可显示时的文案；返回 show=false 表示显示列表。
+// 输入阶段按名字搜索的状态机，回车后切到内容搜索的状态机，二者不混。
 func (ws *workspace) searchStatus() (title, hint string, show bool) {
-	hits := append(append([]searchHit{}, ws.search.hits...), ws.search.contentHits...)
+	hits := ws.activeSearchHits()
 	switch {
 	case ws.search.active == "":
 		return "输入搜索文件与目录", "回车搜索文件内容", true
-	case len(hits) == 0 && !ws.search.contentDone:
-		if ws.search.nameDone {
-			return "没有文件名命中", "回车搜索文件内容", true
+	case ws.search.contentDone:
+		if ws.search.contentRunning {
+			return "搜索中…", "正在搜索文件内容", true
 		}
-		return "搜索中…", "", true
-	case ws.search.contentRunning:
-		return "搜索中…", "正在搜索文件内容", true
-	case len(hits) == 0:
-		return "没有匹配", "文件名 / 文件内容都未命中", true
+		if len(hits) == 0 {
+			return "没有匹配", "文件内容未命中", true
+		}
+	default:
+		if len(hits) == 0 {
+			if ws.search.nameDone {
+				return "没有文件名命中", "回车搜索文件内容", true
+			}
+			return "搜索中…", "", true
+		}
 	}
 	return "", "", false
 }
 
 // searchHitForRow 按行 id 找命中：文件名/目录命中用 abs，内容行用 abs:line。
 func (ws *workspace) searchHitForRow(id string) (searchHit, bool) {
-	for _, h := range ws.search.hits {
-		if h.abs == id {
-			return h, true
-		}
-	}
-	for _, h := range ws.search.contentHits {
-		if h.abs == id || fmt.Sprintf("%s:%d", h.abs, h.line) == id {
+	for _, h := range ws.activeSearchHits() {
+		if h.abs == id || (h.line > 0 && fmt.Sprintf("%s:%d", h.abs, h.line) == id) {
 			return h, true
 		}
 	}
@@ -389,7 +501,7 @@ func (ws *workspace) searching() bool {
 	return ws.search.active != ""
 }
 
-// openSearch 唤出搜索浮层（顶栏放大镜 / Ctrl+Shift+F）；已开着时只是把
+// openSearch 唤出搜索浮层（顶栏放大镜 / Cmd/Ctrl+Shift+F）；已开着时只是把
 // 焦点请回输入框。
 func (ws *workspace) openSearch() {
 	ws.search.open = true
@@ -418,7 +530,7 @@ func (ws *workspace) closeSearch() {
 }
 
 // closeSearchOverlay 只收起浮层、保留词与结果：点中结果后主区要展示打开
-// 的内容，浮层让位；再按 Ctrl+Shift+F 回来时上次的结果还在（多命中连看），
+// 的内容，浮层让位；再按 Cmd/Ctrl+Shift+F 回来时上次的结果还在（多命中连看），
 // 输入新词即整体重置。选区归 -1：List 状态跨开合保持，不归位会复现陈旧选中。
 func (ws *workspace) closeSearchOverlay() {
 	ws.search.open = false
@@ -427,13 +539,42 @@ func (ws *workspace) closeSearchOverlay() {
 	ws.search.openSig.Set(false)
 }
 
-// searchOverlay 是顶部搜索浮层：输入框 + 下方定高结果区。窗口级快捷键
-// Ctrl+Shift+F 在这里声明（焦点在列表/内容区/编辑器都能唤出；编辑器自带
-// 的 Ctrl+F 不带 Shift，不冲突）。SearchField 的 Esc 先清词，空框再按 Esc
-// 才把 Dialog 的 open signal 置 false；点遮罩直接关闭。Watch 走 closeSearch
-// 补齐清理——输入框内被吃掉的键不受影响。
+// 搜索浮层尺寸随窗口缩放：正文宽高取窗口的 72%，小窗保底、大窗封顶；
+// 旧固定 560×400 在大窗口里偏小，搜索树能展示的命中行太少。
+const (
+	searchDialogMinW = float32(560)
+	searchDialogMaxW = float32(1040)
+	searchDialogMinH = float32(400)
+	searchDialogMaxH = float32(720)
+	searchDialogFrac = float32(0.72)
+)
+
+func searchDialogWidthFor(winW float32) float32 {
+	return clampDialogSize(winW*searchDialogFrac, searchDialogMinW, searchDialogMaxW)
+}
+
+func searchDialogHeightFor(winH float32) float32 {
+	return clampDialogSize(winH*searchDialogFrac, searchDialogMinH, searchDialogMaxH)
+}
+
+func clampDialogSize(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// searchOverlay 是顶部搜索浮层：输入框 + 下方结果区（尺寸随窗口缩放）。
+// 窗口级快捷键 Cmd/Ctrl+Shift+F（macOS Cmd，其他平台 Ctrl）在这里声明
+// （焦点在列表/内容区/编辑器都能
+// 唤出；编辑器自带的 Ctrl+F 不带 Shift，不冲突）。SearchField 的 Esc
+// 先清词，空框再按 Esc 才把 Dialog 的 open signal 置 false；点遮罩直接
+// 关闭。Watch 走 closeSearch 补齐清理——输入框内被吃掉的键不受影响。
 func (ws *workspace) searchOverlay() {
-	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyF, func() { ws.openSearch() })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyF, func() { ws.openSearch() })
 	ui.DynamicOn(ws.search.openSig.Get, func(open bool) {
 		if !open {
 			return
@@ -446,8 +587,18 @@ func (ws *workspace) searchOverlay() {
 			}
 		})
 		ui.Dialog(dlg, func(panel ui.Element) {
-			panel.Style(s.MaxWidth(dialogPanelWidth(560)))
-			ui.Column().Style(s.Width(560), s.Gap(tk.Space(2))).Children(func() {
+			panel.Style(s.MaxWidth(func() float32 {
+				return dialogPanelWidth(searchDialogWidthFor(ui.Current().Size().Get().Width))
+			}))
+			ui.Column().Style(
+				s.Width(func() float32 {
+					return searchDialogWidthFor(ui.Current().Size().Get().Width)
+				}),
+				s.Height(func() float32 {
+					return searchDialogHeightFor(ui.Current().Size().Get().Height)
+				}),
+				s.Gap(tk.Space(2)),
+			).Children(func() {
 				// 输入行走框架 SearchField：放大镜、清空钮与 Esc 清词都由它提供。
 				// 清空钮只在有词时出现；Esc 先清词，空框再按 Esc 才交给 Dialog 关闭。
 				query := ui.NewSignal(ws.search.query)
@@ -467,9 +618,9 @@ func (ws *workspace) searchOverlay() {
 					ws.search.focus = false
 					inp.Focus()
 				}
-				// 结果区定高：Modal 面板只由内容撑，不定高会被空态收扁、多结果
-				// 无限撑高；treeList 的 List 自己滚动。
-				ui.Column().Style(s.Width(s.Fill), s.Height(400)).Children(func() {
+				// 结果区占满剩余高度：Modal 面板只由内容撑，不定高会被空态收扁、
+				// 多结果无限撑高；treeList 的 List 自己滚动。
+				ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 					ws.renderSearchResults()
 				})
 			})
@@ -651,14 +802,18 @@ func appendFileNode(f *searchTreeNode, depth int, open map[string]bool, rows *[]
 	}
 	appendBranch(f.abs, f.name, depth, false, open, rows, func() {
 		for _, h := range f.lines {
-			text := h.text
-			if h.snippet != "" {
-				text = h.snippet
-			}
+			// 内容行不按固定字数预截断：labelLive 按当前浮层实际可用宽度
+			// 排版，超出时分摊到行尾省略号并保证命中高亮留在可见范围。
+			line, text, ms, me, rowDepth := h.line, h.text, h.matchStart, h.matchEnd, depth+1
 			*rows = append(*rows, sideRow{
-				id:    fmt.Sprintf("%s:%d", h.abs, h.line),
-				label: fmt.Sprintf("%d %s", h.line, text),
-				depth: depth + 1,
+				id: fmt.Sprintf("%s:%d", h.abs, line),
+				// 静态 label 是有界预览（a11y/typeahead），视觉文本由 labelLive
+				// 按当前浮层宽度排版，避免超长行在行模型与无障碍树里被整行复制。
+				label: fmt.Sprintf("%d %s", line, boundText(text, 0, searchRowLabelMaxRunes)),
+				labelLive: func() string {
+					return searchContentLabel(line, text, ms, me, rowDepth)
+				},
+				depth: rowDepth,
 			})
 		}
 	})
