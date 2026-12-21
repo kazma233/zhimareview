@@ -92,7 +92,9 @@ type workspace struct {
 	// changeByAbs 是模型派生索引（abs = RepoPath/Path → 改动），随
 	// rebuildDerived 重建（buildChangeByAbs），供目录模式与文件查看 O(1) 查表
 	changeByAbs map[string]*git.Change
-	activeRepo  string // 当前仓库：扫描默认值/历史页数据源/目录点击联动三方共享
+	// repoFailKeys 是处于读取失败态的仓库日志 key，供恢复时补 scan.repo_recover
+	repoFailKeys map[string]bool
+	activeRepo   string // 当前仓库：扫描默认值/历史页数据源/目录点击联动三方共享
 
 	// 横切路由与开关
 	mainTab int // 0=工作区 1=提交历史（全页切换）
@@ -200,6 +202,14 @@ func (ws *workspace) bumpMain() {
 		return
 	}
 	ws.mainRev.Set(ws.mainRev.Peek() + 1)
+}
+
+// openSettings 打开应用级设置模态（workspace 无 application 的 headless
+// 场景 no-op）。
+func (ws *workspace) openSettings() {
+	if ws != nil && ws.app != nil {
+		ws.app.openSettingsDialog()
+	}
 }
 
 func (ws *workspace) bumpView() {
@@ -322,6 +332,9 @@ func (ws *workspace) topBarView(tk tokens) {
 		ws.searchEntryView()
 		iconButton(tk, "refresh", "刷新", "刷新", false, toolbarIconInset, drawRefreshIcon).OnClick(func() {
 			ws.refresh()
+		})
+		iconButton(tk, "settings", "设置", "设置", false, toolbarIconInset, drawSettingsIcon).OnClick(func() {
+			ws.openSettings()
 		})
 		// 路径与动作之间再分一组：左边是操作，右边是当前项目位置
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(tk.Border), s.NoShrink(true))

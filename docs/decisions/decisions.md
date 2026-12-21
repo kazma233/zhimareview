@@ -61,6 +61,18 @@
 
 ## 已钉死的关键决策
 
+- **日志、设置与诊断（2026-12-21）**：默认开启落盘日志到
+  `mygo.App.Path(mygo.PathLogs)/zhimareview.log`（JSON Lines + slog），
+  自写按大小/备份数/天数/gzip 轮转（不引 lumberjack 等第三方依赖），
+  配置存 `config.json` 的 `logging`（`enabled` 缺省 true、`level` 缺省
+  info），顶栏设置入口与应用菜单「设置…」打开应用级模态，展示日志路径并
+  管理开关/级别/打开文件夹/导出诊断包；错误弹窗生成 8 位 `err_id` 进日志
+  与弹窗，复制诊断信息。隐私硬规则：不记密码/私钥/token/环境变量/配置/
+  会话/known_hosts/文件内容，路径与主机用 8 位哈希假名，错误文本脱敏截断。
+  崩溃输出以 `debug.SetCrashOutput` 覆盖为 0600 `crash.log`（>1 MB 启动
+  截断）。失败日志用「首次+冷却+恢复」状态转换避免 15s 轮询刷屏。理由与
+  来源见 docs/context/logging-best-practices.md，验收见
+  docs/context/bdd-logging.md。
 - **单窗口 + 单实例**：全应用唯一窗口（`TitleBarHidden` 保留红绿灯）；
   再次启动不另起进程，只把已有窗口带到前台（`RequestSingleInstanceLock` +
   `OnSecondInstance`，见 main.go）。最后一个 tab 关闭回选择态，不退出应用。

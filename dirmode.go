@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/applog"
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
 )
@@ -250,7 +251,10 @@ func (ws *workspace) applyReloadDirs(root string, res []dirReload) {
 			// 期间缓存被清（换根重置）：丢弃
 			continue
 		}
+		dirID := applog.HashID(r.target)
+		key := "dir:" + dirID
 		if r.err != nil {
+			noteFailure("poll", key, "dir.reload.fail", errKind(r.err), "dir_id", dirID)
 			if ws.dirs.fail == nil {
 				ws.dirs.fail = map[string]string{}
 			}
@@ -258,6 +262,7 @@ func (ws *workspace) applyReloadDirs(root string, res []dirReload) {
 			changed = true
 			continue
 		}
+		recoverFailure("poll", key, "dir.reload.recover", "dir_id", dirID)
 		_, hadFail := ws.dirs.fail[r.target]
 		delete(ws.dirs.fail, r.target)
 		if !slices.Equal(ws.dirs.cache[r.target], r.entries) {

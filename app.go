@@ -32,6 +32,10 @@ type application struct {
 	cfg store.Config
 	// tabGroups 是自动配色规则模态的编辑态；规则跨 tab 共享，归应用级
 	tabGroups tabGroupsPane
+	// settings 是应用级「设置」模态状态（日志开关/级别/路径/导出反馈）。
+	settings settingsPane
+	// logDir 是日志目录（生产为 MyGo PathLogs；测试或不可用时为空）。
+	logDir string
 	// tabScroll 是 tab 滚动区的横向偏移（TrackScroll 契约：状态挂应用，
 	// 跨帧保持滚动位置；tab 增删后越界由滚动容器钳回）
 	tabScroll *ui.ScrollState
@@ -47,7 +51,7 @@ var app *application
 // 磁盘读取（headless 测试没有应用运行时），配置回默认值。
 func newApplication(userDir string) *application {
 	var sess *store.Session
-	var cfg store.Config
+	cfg := store.Config{Logging: store.LoggingPrefs{Level: store.LogLevelInfo}}
 	if userDir != "" {
 		sess = store.LoadSession(userDir)
 		cfg = store.LoadConfig(userDir)
@@ -111,6 +115,7 @@ func restoreApplication(sess *store.Session) *application {
 // 返回，view 首帧在事件循环里才构建。
 func openAppWindow() {
 	app = newApplication(userDataDir())
+	setupAppLogging(app)
 	setupAppMenu()
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     "zhimareview",
@@ -136,6 +141,7 @@ func openAppWindow() {
 		for _, ws := range app.tabs {
 			ws.shutdown()
 		}
+		logAppQuit(appStartedAt)
 	})
 	for _, ws := range app.tabs {
 		if ws.mode != "work" {
@@ -399,8 +405,11 @@ func (a *application) view() {
 				fetchAllDialog(k.ws)
 			})
 		})
-		// 自动配色规则是应用级的，不随 tab 切换丢失；规则编辑会 bump a.rev。
-		ui.DynamicOn(a.rev.Get, func(int) { tabGroupDialog(a) })
+		// 自动配色规则与设置是应用级的，不随 tab 切换丢失；编辑会 bump a.rev。
+		ui.DynamicOn(a.rev.Get, func(int) {
+			tabGroupDialog(a)
+			settingsDialog(a)
+		})
 	})
 }
 

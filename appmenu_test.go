@@ -64,6 +64,35 @@ func TestAppMenuNonMac(t *testing.T) {
 	}
 }
 
+// 应用菜单「设置…」项与快捷键：点击打开应用级设置模态（顶栏齿轮入口之外
+// 的键盘/菜单路径）。
+func TestAppMenuSettingsClick(t *testing.T) {
+	m := appMenu(false)
+	var item *mygo.MenuItem
+	for _, it := range fileItems(t, m) {
+		if it.Label == "设置…" {
+			item = it
+		}
+	}
+	if item == nil || item.Accelerator != "CmdOrCtrl+," || item.Click == nil {
+		t.Fatalf("settings item missing or wrong accelerator: %+v", item)
+	}
+	a := restoreApplication(testSession(0, "/tmp/projA"))
+	old := app
+	app = a
+	defer func() { app = old }()
+	item.Click(item, nil)
+	if !a.settings.open {
+		t.Fatal("settings menu item did not open modal")
+	}
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("记录日志") {
+		t.Fatalf("settings modal texts = %v, want record log switch", tt.Texts())
+	}
+}
+
 // 「关闭标签页」菜单回调直接关闭激活 tab（1.0 回调在构建结束后执行）。
 func TestAppMenuCloseTabClick(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))

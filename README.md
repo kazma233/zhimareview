@@ -82,6 +82,13 @@ tab 的起点是选一个根目录，选完即进入工作区开始递归扫描�
 - 项目区头行「全部 fetch」并发拉取工作区所有仓库，进度模态逐仓库显示等待/fetch 中/完成/失败与总进度条；失败正文可直接在模态内展开、一键复制；关闭模态后卡片仍保留逐仓库结果，手动刷新清除
 - 运行中再次点击「全部 fetch」只重开进度模态，不重复发起；关闭进度模态不取消后台 fetch
 
+### 设置、日志与诊断
+
+- 顶栏「设置」图标或应用菜单「设置…」（Cmd/Ctrl+,）打开应用级模态：日志开关（默认开启）、级别（调试/信息/警告/错误）、日志路径展示、复制路径、打开日志文件夹、导出诊断包
+- 日志默认落 `~/Library/Logs/zhimareview/zhimareview.log`（macOS；Windows `%APPDATA%\zhimareview\logs`、Linux `~/.config/zhimareview/logs`），JSON Lines；自写按大小轮转（单文件 5 MB、最多 5 份备份、保留 14 天、gzip 压缩）
+- 记录关键事件（启动/退出、SSH 连接、写操作、fetch 汇总、轮询/扫描失败与恢复、用户可见错误）；不记文件/diff/搜索词/密码/私钥/token/环境变量/known_hosts 内容，路径/主机/仓库用 8 位哈希假名
+- 错误弹窗显示并复制「诊断 ID」（同一 ID 进日志，只写一次）；诊断包 zip 只含当前日志、最近 2 个备份、`crash.log` 与 `summary.txt`，不含 config/session/known_hosts，仅在本地生成不上传
+
 ### 目录树与文件查看
 
 右栏下半段常驻真实文件树，不看 git 状态时按磁盘真实文件浏览；上半段项目卡与下半段文件树用可拖分隔条分开。
@@ -127,6 +134,8 @@ task install          # 构建并安装到当前用户（见 Taskfile.yaml）
 
 - 架构与关键实现：[docs/architecture.md](docs/architecture.md)
 - 技术决策记录：[docs/decisions/decisions.md](docs/decisions/decisions.md)
+- 日志与诊断 BDD：[docs/context/bdd-logging.md](docs/context/bdd-logging.md)
+- 日志最佳实践调研：[docs/context/logging-best-practices.md](docs/context/logging-best-practices.md)
 - 领域词汇表：[GLOSSARY.md](GLOSSARY.md)
 
 ## License

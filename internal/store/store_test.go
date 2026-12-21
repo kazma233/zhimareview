@@ -139,6 +139,41 @@ func TestConfigRoundtrip(t *testing.T) {
 	}
 }
 
+// LoggingPrefs：缺失/旧版配置默认开启且 level=info；显式关闭可持久化；
+// 非法 level 收敛 info。
+func TestLoggingPrefsDefaultsAndRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	if got := LoadConfig(dir); !got.Logging.IsEnabled() || got.Logging.Level != LogLevelInfo {
+		t.Fatalf("missing config logging = %+v, want enabled info", got.Logging)
+	}
+	// 旧版仅有 diff 字段：同样默认开启 info
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"version":1,"diff":{"layout":0}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadConfig(dir); !got.Logging.IsEnabled() || got.Logging.Level != LogLevelInfo {
+		t.Fatalf("legacy config logging = %+v, want enabled info", got.Logging)
+	}
+	// 显式关闭 + debug 持久化
+	cfg := LoadConfig(dir)
+	cfg.Logging.SetEnabled(false)
+	cfg.Logging.Level = LogLevelDebug
+	if err := SaveConfig(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadConfig(dir)
+	if got.Logging.IsEnabled() || got.Logging.Level != LogLevelDebug {
+		t.Fatalf("roundtrip logging = %+v, want disabled debug", got.Logging)
+	}
+	// 非法 level 收敛 info
+	raw := []byte(`{"version":1,"logging":{"enabled":true,"level":"verbose"}}`)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadConfig(dir); got.Logging.Level != LogLevelInfo {
+		t.Fatalf("invalid level = %q, want info", got.Logging.Level)
+	}
+}
+
 func TestConfigTabGroupsRoundtrip(t *testing.T) {
 	dir := t.TempDir()
 	want := []TabGroup{
