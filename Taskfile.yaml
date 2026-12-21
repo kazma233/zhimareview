@@ -16,9 +16,26 @@ tasks:
       - task --list
 
   build:
-    desc: 构建 release 应用(mygo.json 驱动:macOS 出 .app+dmg,Linux/Windows 出对应安装物)
+    desc: 构建应用(mygo.json 驱动:macOS 跳过 dmg,Windows 跳过安装器,Linux 正常打包)
     # 不设 sources:清单容易漏(改了文件却不重编比慢更糟),go 编译与
     # mygo 打包自带缓存,全量跑的代价可接受
+    # 只在 task build/install 跳过用不上的发布安装物,mygo.json 保持原样,
+    # 直接跑 go tool mygo build 行为不变
+    cmds:
+      - task: build-{{OS}}
+
+  build-darwin:
+    platforms: [darwin]
+    cmds:
+      - go tool mygo build -skip-dmg
+
+  build-windows:
+    platforms: [windows]
+    cmds:
+      - go tool mygo build -skip-installer
+
+  build-linux:
+    platforms: [linux]
     cmds:
       - go tool mygo build
 
@@ -41,8 +58,14 @@ tasks:
       - |
         set -e
         app="$HOME/Applications/{{.APP}}.app"
+        arch="$(go env GOHOSTARCH)"
+        src="build/darwin-$arch/{{.APP}}.app"
+        if [ ! -d "$src" ]; then
+          echo "missing $src, run: go tool mygo build" >&2
+          exit 1
+        fi
         rm -rf "$app"
-        cp -R build/darwin-arm64/{{.APP}}.app "$app"
+        cp -R "$src" "$app"
         if [ -n "{{.SIGN_IDENTITY}}" ]; then
           codesign --force --sign "{{.SIGN_IDENTITY}}" "$app"
         fi
@@ -57,7 +80,15 @@ tasks:
   install-linux:
     platforms: [linux]
     cmds:
-      - install -Dm755 build/linux-amd64/{{.APP}} "$HOME/.local/bin/{{.APP}}"
+      - |
+        set -e
+        arch="$(go env GOHOSTARCH)"
+        src="build/linux-$arch/{{.APP}}"
+        if [ ! -f "$src" ]; then
+          echo "missing $src, run: task build" >&2
+          exit 1
+        fi
+        install -Dm755 "$src" "$HOME/.local/bin/{{.APP}}"
       - install -Dm644 resources/icon.png "$HOME/.local/share/icons/hicolor/512x512/apps/{{.ID}}.png"
       - mkdir -p "$HOME/.local/share/applications"
       - |
