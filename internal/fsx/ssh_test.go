@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -296,6 +297,77 @@ func TestSSHOutputTimeout(t *testing.T) {
 	}
 	if elapsed >= 5*time.Second {
 		t.Errorf("timeout took %v, want bounded by remoteExecTimeout", elapsed)
+	}
+}
+
+// Output 并发受每条连接上限约束：远程轮询/采集会同时发起多路 git exec，
+// 每条 exec 新开一个 SSH session channel；sshd MaxSessions 默认 10（含
+// 长驻 SFTP 子系统），超过后新会话被拒——diff 旧侧读取因此偶发失败。
+func TestSSHOutputLimitsConcurrentSessions(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	sshtest.ResetExecConcurrency()
+	t.Cleanup(sshtest.ResetExecConcurrency)
+	const n = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := c.Output(context.Background(), "", nil, "sleep", "0.15"); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("Output: %v", err)
+	}
+	got := sshtest.ExecMaxConcurrency()
+	if got > maxSSHExecSessions {
+		t.Errorf("peak concurrent exec sessions = %d, want <= %d", got, maxSSHExecSessions)
+	}
+	if got < 2 {
+		t.Errorf("peak concurrent exec sessions = %d, want >= 2 (concurrency observable)", got)
+	}
+}
+
+// 远程命令非零退出（命令跑完）与执行失败（会话被拒/连接错误）必须可区分：
+// 前者有退出码，后者没有。上层据此避免把执行失败当对象不存在。
+func TestSSHExitStatusClassification(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// 不存在的引用：git 命令以非零退出码结束
+	_, _, err = c.Output(context.Background(), "", nil, "git", "rev-parse", "--verify", "refs/heads/zz-missing-ref")
+	code, ok := ExitStatus(err)
+	if err == nil || !ok || code == 0 {
+		t.Fatalf("git nonzero exit: err=%v code=%d ok=%v, want exit status", err, code, ok)
+	}
+	// exec 请求被拒属于执行失败，不是命令退出
+	restore := sshtest.SetExecFailure("zz-reject-marker")
+	_, _, err = c.Output(context.Background(), "", nil, "echo", "zz-reject-marker")
+	restore()
+	if err == nil {
+		t.Fatal("rejected exec should error")
+	}
+	if _, ok := ExitStatus(err); ok {
+		t.Fatalf("rejected exec err = %v, want not an exit status", err)
 	}
 }
 

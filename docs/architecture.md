@@ -78,7 +78,14 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
   承担：15s 一轮 `pollRefresh`——打开的 diff/文件重读、已加载目录重读、仓库
   改动重采集；本地 `handleFsEvents` 把 "." 全量提示排除在采集外是防「写
   index → 事件 → 再采集」自激励回环，远程没有这条反馈链，轮询采集正是其
-  目的。轮询随 `stopWatch`（换根/回选择态/关窗）停止。
+  目的。轮询随 `stopWatch`（换根/回选择态/关窗）停止。远程每条 exec 新开
+  一个 SSH session channel，`SSH.Output` 按连接限流 6 路（sshd `MaxSessions`
+  默认 10 且长驻 SFTP 子系统占一条），避免轮询并发采集 + diff 重读把会话
+  顶到上限被拒。git 错误区分「命令非零退出」（`Run` 的类型化退出码，本地
+  `*exec.ExitError` 与远程 `fsx.ExitStatus`）与连接/执行失败：`ShowObject`
+  只把前者当对象不存在；`loadSides` 读取失败返回 error 不落成空旧侧（否则
+  diff 变成整文件新增）——已打开会话的重读失败保留上一版 diff 等下一轮，
+  首次打开失败退出加载态并报错。
 
 ## 参考文档
 

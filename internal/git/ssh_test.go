@@ -382,6 +382,30 @@ func TestRemoteSearchCancel(t *testing.T) {
 	}
 }
 
+// 远程 ShowObject 的探测命令执行失败（SSH 拒绝/传输错误）必须返回错误，
+// 不能被当成「对象不存在」返回 found=false 空内容——上层据此区分旧侧
+// 空内容与读取失败。对象确实不存在仍是 found=false, err=nil。
+func TestRemoteShowObjectReportsExecFailure(t *testing.T) {
+	spec, sandbox := remoteGitEnv(t)
+	repo := filepath.Join(sandbox, "repo")
+	gitInitAt(t, repo)
+
+	restore := sshtest.SetExecFailure("cat-file")
+	_, found, err := ShowObject(spec("/repo"), ":0", "base.txt")
+	restore()
+	if err == nil || found {
+		t.Fatalf("ShowObject with rejected exec: found=%v err=%v, want error", found, err)
+	}
+
+	content, found, err := ShowObject(spec("/repo"), ":0", "base.txt")
+	if err != nil || !found || content != "base\n" {
+		t.Fatalf("ShowObject after recovery = %q,%v,%v; want base", content, found, err)
+	}
+	if _, found, err := ShowObject(spec("/repo"), ":0", "missing.txt"); err != nil || found {
+		t.Errorf("missing object: found=%v err=%v, want false nil", found, err)
+	}
+}
+
 // SFTP NoSuchFile 等价本地 NotExist：直接对夹具验证一次（ReadWorktreeFile
 // 的 not-exist 分支依赖它）。
 func TestSftpNoSuchFile(t *testing.T) {

@@ -30,6 +30,9 @@ func runRemote(ctx context.Context, r *fsx.Remote, dir string, args []string) (s
 	full := append([]string{"-c", "core.quotePath=false", "-c", "core.optionalLocks=false"}, args...)
 	stdout, _, err := conn.Output(ctx, dir, []string{"GIT_TERMINAL_PROMPT=0"}, "git", full...)
 	if err != nil {
+		if code, ok := fsx.ExitStatus(err); ok {
+			return "", &commandExitError{msg: err.Error(), code: code}
+		}
 		return "", err
 	}
 	return stdout, nil

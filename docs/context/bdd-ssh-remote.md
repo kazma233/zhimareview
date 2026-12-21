@@ -176,6 +176,15 @@ When 每 15 秒一轮 pollRefresh
 Then 打开的 diff/文件重读、已加载目录重读、仓库改动重采集（内容没变不动）
 ```
 
+#### Scenario: 远程 diff 读取失败不落成空旧侧
+```gherkin
+Given 远程工作区打开了某个改动文件的 diff
+When 重读时旧侧 git 对象读取执行失败（SSH exec 被拒/连接错误）
+Then 保留上一版正确的 diff，不显示成整文件新增，等下一轮重读恢复
+And 首次打开时读取失败则退出加载态并明确报错
+And 远程 exec 按连接限流，并发轮询不把 sshd MaxSessions 顶满
+```
+
 #### Scenario: 最近列表与会话恢复远程根
 ```gherkin
 Given 曾选定远程根
@@ -227,6 +236,8 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 远程写操作 | `TestRemoteRunWrite` / `TestRemoteRestoreWrite` / `TestRemoteRunUnstage` |
 | index.lock 退避随写互斥生效 | `TestWriteGitLockBackoff` |
 | 轮询刷新 | `TestRemotePollRefresh`（含「内容没变不动」的缓存同一性断言） |
+| 远程 diff 读取失败不落成空旧侧 | `TestRemoteReloadDiffKeepsSidesOnOldSideFailure` / `TestRemoteOpenDiffReadFailureShowsError` / `TestRemoteLoadSidesStagedFailure` / `TestLoadSidesUntrackedReadFailure` / `TestRemoteShowObjectReportsExecFailure` / `TestSSHExitStatusClassification` |
+| 远程 exec 并发限流 | `TestSSHOutputLimitsConcurrentSessions` |
 | 关 tab 时建连在途 | `TestDialResultOnClosedWorkspaceDiscarded` |
 | 取消后迟到成功作废 | `TestFinishConnectStaleGenDiscardsConn` |
 | 模态里改过目标回落浏览 | `TestConnectRemoteChangedTargetFallsBackToBrowse` |

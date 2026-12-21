@@ -92,16 +92,45 @@ func RunContext(ctx context.Context, dir string, args ...string) (string, error)
 				reason = err.Error()
 			}
 		}
-		return "", fmt.Errorf("git %s — %s", strings.Join(head, " "), reason)
+		msg := fmt.Sprintf("git %s — %s", strings.Join(head, " "), reason)
+		// 只有 git 真正跑完并给出非零退出码才是「命令结论」；超时被杀的
+		// 子进程或启动失败属于执行失败，上层不能当「对象不存在」。
+		if errors.As(err, &exitErr) && ctx.Err() == nil {
+			return "", &commandExitError{msg: msg, code: exitErr.ExitCode()}
+		}
+		return "", errors.New(msg)
 	}
 	return "", err
+}
+
+// commandExitError 表示 git 命令已实际执行并以非零状态退出；连接/启动/
+// 超时等执行失败不属于此类型。
+type commandExitError struct {
+	msg  string
+	code int
+}
+
+func (e *commandExitError) Error() string { return e.msg }
+
+// ExitCode 与 *exec.ExitError 同名，供 commandExited 统一识别本地与远程。
+func (e *commandExitError) ExitCode() int { return e.code }
+
+// commandExited 报告 err 是否是 git 命令以非零退出码结束（而不是连接/
+// 执行失败）。
+func commandExited(err error) bool {
+	var ec interface{ ExitCode() int }
+	return errors.As(err, &ec)
 }
 
 // ShowObject 读取 git 对象内容（rev 如 HEAD、:0=index）。
 // 对象在该 rev 不存在时 found=false；读取失败的其它错误原样返回。
 func ShowObject(repoPath, rev, path string) (string, bool, error) {
-	// cat-file -e 静默探测存在性：退出码非零即对象不存在，避免解析 show 的错误文本
+	// cat-file -e 静默探测存在性：非零退出即对象不存在，避免解析 show 的错误文本。
+	// 但连接/执行失败（不是命令退出）必须传上去——上层不能用空旧侧冒充新增文件。
 	if _, err := Run(repoPath, "cat-file", "-e", rev+":"+path); err != nil {
+		if !commandExited(err) {
+			return "", false, err
+		}
 		return "", false, nil
 	}
 	out, err := Run(repoPath, "show", rev+":"+path)

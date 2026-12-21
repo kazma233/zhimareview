@@ -36,7 +36,9 @@ func sidesContentEqual(a, b *diffSides) bool {
 // loadSides 读取一个改动的两侧文本：
 // unstaged 用 index 对工作区，staged 用 HEAD 对 index，untracked 直接看工作区。
 // 二进制图片时读取两侧字节（旧侧从 git 对象取，新侧取工作区），供并排对比。
-func loadSides(v git.Change) *diffSides {
+// 读取/执行失败返回 error 而不是空内容：把失败当空旧侧会让 diff 变成整文件新增；
+// 只有 found=false（对象确实不存在/文件已删除）才是合法的空侧。
+func loadSides(v git.Change) (*diffSides, error) {
 	s := &diffSides{}
 	// oldPath 是旧侧在 git 对象里的路径：改名/复制的旧内容在 OrigPath。
 	// porcelain v1 目前不在工作区侧报 R（拆成 D + untracked），unstaged
@@ -47,80 +49,128 @@ func loadSides(v git.Change) *diffSides {
 	}
 	// showObjectBytes 读对象字节：ShowObject 的 string 经 Run 的 bytes.Buffer
 	// 原样保留二进制内容，转换无损，不为此加 git 包的 []byte 变体
-	showObjectBytes := func(rev, path string) []byte {
+	showObjectBytes := func(rev, path string) ([]byte, error) {
 		out, found, err := git.ShowObject(v.RepoPath, rev, path)
-		if err != nil || !found {
-			return nil
+		if err != nil {
+			return nil, err
 		}
-		return []byte(out)
+		if !found {
+			return nil, nil
+		}
+		return []byte(out), nil
 	}
 	// fillBinary 只给图片扩展名带字节：非图片二进制维持「二进制文件」空态。
 	// 两侧都按分区语义取——staged 是 HEAD 对 index（旧侧在 HEAD，新侧在
 	// index 而非工作区），unstaged 是 index 对工作区（旧侧在 index，删除时
-	// 工作区无文件新侧为空）。worktree 是工作区当前内容（nil=不可读或不适用）
-	fillBinary := func(worktree []byte) {
+	// 工作区无文件新侧为空）。worktree 是工作区当前内容；worktreeRead=false
+	// 表示不适用或文件已删除。
+	fillBinary := func(worktree []byte, worktreeRead bool) error {
 		s.binary = true
 		if !isImagePath(v.Path) {
-			return
+			return nil
 		}
-		if v.Section == "staged" {
-			s.binOld = showObjectBytes("HEAD", oldPath)
-			s.binNew = showObjectBytes(":0", v.Path)
-			return
+		switch v.Section {
+		case "untracked":
+			// 未跟踪文件在 index 没有旧侧，不查 :0
+			if worktreeRead {
+				s.binNew = worktree
+			}
+		case "staged":
+			oldBytes, err := showObjectBytes("HEAD", oldPath)
+			if err != nil {
+				return err
+			}
+			newBytes, err := showObjectBytes(":0", v.Path)
+			if err != nil {
+				return err
+			}
+			s.binOld, s.binNew = oldBytes, newBytes
+		default:
+			oldBytes, err := showObjectBytes(":0", oldPath)
+			if err != nil {
+				return err
+			}
+			s.binOld = oldBytes
+			if worktreeRead {
+				s.binNew = worktree
+			}
 		}
-		s.binOld = showObjectBytes(":0", oldPath)
-		s.binNew = worktree
+		return nil
 	}
 	switch v.Section {
 	case "untracked":
 		content, found, err := git.ReadWorktreeFile(v.RepoPath, v.Path)
-		if err != nil || !found {
-			return s
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return s, nil
 		}
 		// 未跟踪文件没有 diff 可问，直接看内容里有没有 NUL；新侧即工作区内容
 		if isBinary(content) {
-			fillBinary([]byte(content))
-			return s
+			if err := fillBinary([]byte(content), true); err != nil {
+				return nil, err
+			}
+			return s, nil
 		}
 		s.newValue = content
-		return s
+		return s, nil
 	case "staged":
-		var err error
-		if s.binary, err = git.IsBinaryDiff(v.RepoPath, v.Path, true); err != nil {
-			s.binary = false
+		binary, err := git.IsBinaryDiff(v.RepoPath, v.Path, true)
+		if err != nil {
+			return nil, err
 		}
+		s.binary = binary
 		if s.binary {
-			fillBinary(nil)
-			return s
+			if err := fillBinary(nil, false); err != nil {
+				return nil, err
+			}
+			return s, nil
 		}
 		// 新文件暂存后 HEAD 没有该对象，旧侧为空；改名/复制的旧内容在
 		// 旧路径（HEAD:OrigPath），新侧按现路径取
-		s.oldValue, _, _ = git.ShowObject(v.RepoPath, "HEAD", oldPath)
-		s.newValue, _, _ = git.ShowObject(v.RepoPath, ":0", v.Path)
-		return s
-	default:
-		var err error
-		if s.binary, err = git.IsBinaryDiff(v.RepoPath, v.Path, false); err != nil {
-			s.binary = false
+		oldVal, _, err := git.ShowObject(v.RepoPath, "HEAD", oldPath)
+		if err != nil {
+			return nil, err
 		}
+		newVal, _, err := git.ShowObject(v.RepoPath, ":0", v.Path)
+		if err != nil {
+			return nil, err
+		}
+		s.oldValue, s.newValue = oldVal, newVal
+		return s, nil
+	default:
+		binary, err := git.IsBinaryDiff(v.RepoPath, v.Path, false)
+		if err != nil {
+			return nil, err
+		}
+		s.binary = binary
 		if s.binary {
 			// 新侧是工作区内容：走 ReadWorktreeFile（远程经注册连接），
-			// os.ReadFile 对 ssh:// 规格必然失败且错误被吞——远程二进制/
+			// os.ReadFile 对 ssh:// 规格必然失败且错误会被吞——远程二进制/
 			// 图片对比的新侧会永远空白；已删除时 found=false，新侧留空
 			content, found, rerr := git.ReadWorktreeFile(v.RepoPath, v.Path)
-			if rerr == nil && found {
-				fillBinary([]byte(content))
-			} else {
-				fillBinary(nil)
+			if rerr != nil {
+				return nil, rerr
 			}
-			return s
+			if err := fillBinary([]byte(content), found); err != nil {
+				return nil, err
+			}
+			return s, nil
 		}
-		s.oldValue, _, _ = git.ShowObject(v.RepoPath, ":0", oldPath)
+		oldVal, _, err := git.ShowObject(v.RepoPath, ":0", oldPath)
+		if err != nil {
+			return nil, err
+		}
+		s.oldValue = oldVal
 		content, found, err := git.ReadWorktreeFile(v.RepoPath, v.Path)
-		if err == nil && found {
+		if err != nil {
+			return nil, err
+		}
+		if found {
 			s.newValue = content
 		}
-		return s
+		return s, nil
 	}
 }
 
@@ -244,8 +294,42 @@ func (ws *workspace) openDiffAs(v git.Change, line int) {
 	// mainRev 重建，这里的切换必须 bump 它
 	ws.bumpMain()
 
-	loadAsyncView(ws, func() *diffSides { return loadSides(v) },
-		func(sides *diffSides) { ws.applyDiffState(seq, v, sides) })
+	loadAsyncView(ws, func() diffLoad {
+		sides, err := loadSides(v)
+		return diffLoad{sides: sides, err: err}
+	}, func(r diffLoad) { ws.applyDiffLoad(seq, v, r) })
+}
+
+// diffLoad 是一次两侧加载的结果：err 非空表示读取失败（sides 无意义）。
+type diffLoad struct {
+	sides *diffSides
+	err   error
+}
+
+// applyDiffLoad 落地一次两侧加载。读取失败绝不能落成「旧侧空内容」的 diff
+// （会被渲染成整文件新增）：
+//   - 首次打开失败：退出加载态并明确报错，不能卡在加载动画；
+//   - 已打开会话的重读失败（轮询/暂存后重读）：保留上一版正确内容，
+//     下一轮重试（SSH 瞬态失败不破坏当前视图）。
+func (ws *workspace) applyDiffLoad(seq int, v git.Change, r diffLoad) {
+	if ws.diffv.open == nil || ws.diffv.seq != seq {
+		return
+	}
+	if r.err != nil {
+		if ws.diffv.loading {
+			ws.diffv.loading = false
+			ws.diffv.sides = nil
+			ws.diffv.focusPending = false
+			ws.bumpMain()
+			ws.setErr("读取 diff 失败", r.err.Error())
+		}
+		return
+	}
+	// 读取恢复后收掉先前由本路径弹出的错误
+	if ws.err != nil && ws.err.title == "读取 diff 失败" {
+		ws.clearErr()
+	}
+	ws.applyDiffState(seq, v, r.sides)
 }
 
 func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
@@ -523,8 +607,10 @@ func (ws *workspace) reloadDiff() {
 	v := *ws.diffv.open
 	ws.diffv.seq++
 	seq := ws.diffv.seq
-	loadAsyncView(ws, func() *diffSides { return loadSides(v) },
-		func(sides *diffSides) { ws.applyDiffState(seq, v, sides) })
+	loadAsyncView(ws, func() diffLoad {
+		sides, err := loadSides(v)
+		return diffLoad{sides: sides, err: err}
+	}, func(r diffLoad) { ws.applyDiffLoad(seq, v, r) })
 }
 
 // runWrite 统一写操作的执行与收尾：经管线后台执行、主线程收尾；失败写

@@ -141,6 +141,13 @@ func (e *HostKeyMismatchError) Error() string {
 	return "主机密钥与 known_hosts 记录不符：记录 " + e.Recorded + "，本次出示 " + e.Fingerprint
 }
 
+// maxSSHExecSessions 是单条 SSH 连接允许同时在途的 exec 会话数上限。
+// OpenSSH sshd 的 MaxSessions 默认是 10，且长驻 SFTP 子系统也占一条；
+// 轮询会同时发起远程采集（8 并发 git status）与 diff/文件重读，超过
+// 上限时新会话被拒——这里本地排队，避免被 sshd 拒绝/SFTP 仍成功造成
+// 「只有 git 读取失败」的半失效状态。
+const maxSSHExecSessions = 6
+
 // SSH 是 fsx.FS 的 SSH/SFTP 实现。连接建立一次，随持有方生命周期存活；
 // Close 由持有方负责。hostKey 是握手时服务器出示的公钥（known_hosts
 // 更新流程要用它落盘）。
@@ -149,6 +156,9 @@ type SSH struct {
 	client  *ssh.Client
 	sftp    *sftp.Client
 	hostKey ssh.PublicKey
+	// execSem 限制同时在途的 exec 会话数（见 maxSSHExecSessions）；测试
+	// 手构的 SSH（只测注册表）为 nil 时不限流。
+	execSem chan struct{}
 }
 
 // HostKey 返回握手时服务器出示的公钥。
@@ -265,7 +275,7 @@ func Dial(remote *Remote, password string, trust bool, knownHosts string) (*SSH,
 		return nil, fmt.Errorf("SFTP 子系统不可用: %w", err)
 	}
 	conn.SetDeadline(time.Time{})
-	return &SSH{remote: *remote, client: client, sftp: s, hostKey: presented}, nil
+	return &SSH{remote: *remote, client: client, sftp: s, hostKey: presented, execSem: make(chan struct{}, maxSSHExecSessions)}, nil
 }
 
 // hostKeyCallback 组装主机密钥校验。knownhosts 不在 KeyError 里带对端
@@ -394,6 +404,14 @@ var remoteExecTimeout = 2 * time.Minute
 // 受限形状（cd 'dir' && env 'K=V'… 'cmd' 'arg'…，全部单引号），真实
 // shell 与测试夹具按同一规则解包。
 func (s *SSH) Output(ctx context.Context, dir string, env []string, name string, args ...string) (stdout, stderr string, err error) {
+	if s.execSem != nil {
+		select {
+		case s.execSem <- struct{}{}:
+			defer func() { <-s.execSem }()
+		case <-ctx.Done():
+			return "", "", wrapRemoteErr(name, args, ctx.Err(), "")
+		}
+	}
 	session, err := s.client.NewSession()
 	if err != nil {
 		return "", "", err
@@ -429,6 +447,28 @@ func (s *SSH) Output(ctx context.Context, dir string, env []string, name string,
 	return out.String(), errBuf.String(), wrapRemoteErr(name, args, err, errBuf.String())
 }
 
+// remoteExitError 表示远程命令已启动并以非零状态退出。连接、协议、超时
+// 等执行失败不属于此类型——上层据此区分「命令给出的结论」与「没执行成功」。
+type remoteExitError struct {
+	msg  string
+	code int
+}
+
+func (e *remoteExitError) Error() string { return e.msg }
+
+// ExitCode 与本地 *exec.ExitError 的方法同名，调用方按同一接口识别。
+func (e *remoteExitError) ExitCode() int { return e.code }
+
+// ExitStatus 返回错误是否由远程命令非零退出产生及其退出码；ok=false
+// 表示连接/执行失败（上层不能把它当成「对象不存在」）。
+func ExitStatus(err error) (int, bool) {
+	var e *remoteExitError
+	if errors.As(err, &e) {
+		return e.code, true
+	}
+	return 0, false
+}
+
 // wrapRemoteErr 把非零退出包成本地 Run 同款错误（含 stderr 前 3 段）。
 // runRemote 经 -c 对注入的两个配置不进错误头——本地 Run 的同类注入在
 // args 之外（cmd 参数层），错误头只含真实 git 参数，两端同一口径。
@@ -441,15 +481,20 @@ func wrapRemoteErr(name string, args []string, err error, stderr string) error {
 		head = head[:4]
 	}
 	reason := strings.TrimSpace(stderr)
+	var ee *ssh.ExitError
+	isExit := errors.As(err, &ee)
 	if reason == "" {
-		var ee *ssh.ExitError
-		if errors.As(err, &ee) {
+		if isExit {
 			reason = fmt.Sprintf("exit status %d", ee.ExitStatus())
 		} else {
 			reason = err.Error()
 		}
 	}
-	return fmt.Errorf("%s %s — %s", name, strings.Join(head[1:], " "), reason)
+	msg := fmt.Sprintf("%s %s — %s", name, strings.Join(head[1:], " "), reason)
+	if isExit {
+		return &remoteExitError{msg: msg, code: ee.ExitStatus()}
+	}
+	return errors.New(msg)
 }
 
 // remoteCommand 组装远程 shell 命令串：全部令牌单引号（shQuote），
@@ -472,7 +517,7 @@ func remoteCommand(dir string, env []string, name string, args []string) string 
 	return dir + strings.Join(parts, " ")
 }
 
-// shQuote 是 POSIX sh 单引号包裹：内嵌单引号写成 '\''（终止引号、
+// shQuote 是 POSIX sh 单引号包裹：内嵌单引号写成 '\”（终止引号、
 // 转义引号、续接）。
 func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

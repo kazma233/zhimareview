@@ -362,7 +362,10 @@ func TestLoadSidesStagedRename(t *testing.T) {
 	if len(changes) != 1 || changes[0].Code != "R" {
 		t.Fatalf("changes = %+v, want 1 staged rename", changes)
 	}
-	sides := loadSides(changes[0])
+	sides, err := loadSides(changes[0])
+	if err != nil {
+		t.Fatalf("loadSides: %v", err)
+	}
 	if sides.binary || sides.oldValue != "moved\n" || sides.newValue != "moved\n" {
 		t.Fatalf("sides = old %q new %q binary %v, want both sides moved",
 			sides.oldValue, sides.newValue, sides.binary)
@@ -441,7 +444,10 @@ func TestLoadSidesImageBytes(t *testing.T) {
 		committed(t, root, red)
 		writePNG(t, root, "pic.png", green)
 
-		sides := loadSides(scan(t, root)[0])
+		sides, err := loadSides(scan(t, root)[0])
+		if err != nil {
+			t.Fatalf("loadSides: %v", err)
+		}
 		if !sides.binary || !bytes.Equal(sides.binOld, red) || !bytes.Equal(sides.binNew, green) {
 			t.Fatalf("sides binary=%v old=%v new=%v, want old=red new=green",
 				sides.binary, sides.binOld, sides.binNew)
@@ -467,7 +473,10 @@ func TestLoadSidesImageBytes(t *testing.T) {
 		if staged == nil {
 			t.Fatalf("changes = %+v, want a staged entry", changes)
 		}
-		sides := loadSides(*staged)
+		sides, err := loadSides(*staged)
+		if err != nil {
+			t.Fatalf("loadSides: %v", err)
+		}
 		if !sides.binary || !bytes.Equal(sides.binOld, red) || !bytes.Equal(sides.binNew, green) {
 			t.Fatalf("sides binary=%v old=%v new=%v, want old=red new=index green (not worktree blue)",
 				sides.binary, sides.binOld, sides.binNew)
@@ -482,7 +491,10 @@ func TestLoadSidesImageBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		sides := loadSides(scan(t, root)[0])
+		sides, err := loadSides(scan(t, root)[0])
+		if err != nil {
+			t.Fatalf("loadSides: %v", err)
+		}
 		if !sides.binary || !bytes.Equal(sides.binOld, red) || len(sides.binNew) != 0 {
 			t.Fatalf("sides binary=%v old=%v new=%v, want old=red new empty",
 				sides.binary, sides.binOld, sides.binNew)
@@ -498,7 +510,10 @@ func TestLoadSidesImageBytes(t *testing.T) {
 		if changes[0].Section != "untracked" {
 			t.Fatalf("changes = %+v, want one untracked entry", changes)
 		}
-		sides := loadSides(changes[0])
+		sides, err := loadSides(changes[0])
+		if err != nil {
+			t.Fatalf("loadSides: %v", err)
+		}
 		if !sides.binary || len(sides.binOld) != 0 || !bytes.Equal(sides.binNew, green) {
 			t.Fatalf("sides binary=%v old=%v new=%v, want old empty new=green",
 				sides.binary, sides.binOld, sides.binNew)
@@ -681,7 +696,10 @@ func TestLoadSidesOldPathFromOrigPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	text := loadSides(git.Change{RepoPath: root, Path: "b.txt", OrigPath: "a.txt", Section: "unstaged", Code: "R"})
+	text, err := loadSides(git.Change{RepoPath: root, Path: "b.txt", OrigPath: "a.txt", Section: "unstaged", Code: "R"})
+	if err != nil {
+		t.Fatalf("loadSides: %v", err)
+	}
 	if text.oldValue != "moved\n" || text.newValue != "moved\n" {
 		t.Fatalf("text sides = old %q new %q, want both from old path/index", text.oldValue, text.newValue)
 	}

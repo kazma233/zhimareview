@@ -141,8 +141,14 @@ func serveConn(c net.Conn, cfg *ssh.ServerConfig, pathMap func(string) string) {
 					}
 					r.Reply(false, nil)
 				case "exec":
+					cmd := string(r.Payload[4:])
+					if execShouldFail(cmd) {
+						r.Reply(false, nil)
+						acc.Close()
+						return
+					}
 					r.Reply(true, nil)
-					go serveExec(acc, string(r.Payload[4:]), pathMap)
+					go serveExec(acc, cmd, pathMap)
 				default:
 					r.Reply(false, nil)
 				}
@@ -276,12 +282,74 @@ func SetSlowExec(pattern string, delay time.Duration) func() {
 	}
 }
 
+// execGateMu 保护 exec 故障注入与并发观测。测试状态全局共享：服务器
+// 连接 goroutine 可能活过测试函数返回，读写两端都过锁。
+var (
+	execGateMu      sync.Mutex
+	execFailPattern string
+	execActive      int
+	execMaxActive   int
+)
+
+// SetExecFailure 让命令串包含 pattern 的 exec 请求被拒绝（模拟 sshd 拒绝
+// 会话/执行失败）：客户端拿到的是执行错误而非进程退出码；同连接的 SFTP
+// 子系统不受影响。返回恢复函数。
+func SetExecFailure(pattern string) func() {
+	execGateMu.Lock()
+	defer execGateMu.Unlock()
+	old := execFailPattern
+	execFailPattern = pattern
+	return func() {
+		execGateMu.Lock()
+		defer execGateMu.Unlock()
+		execFailPattern = old
+	}
+}
+
+func execShouldFail(command string) bool {
+	execGateMu.Lock()
+	defer execGateMu.Unlock()
+	return execFailPattern != "" && strings.Contains(command, execFailPattern)
+}
+
+// ResetExecConcurrency 清零并发 exec 观测计数；ExecMaxConcurrency 返回峰值。
+// 供传输层并发上限测试在发起请求前复位、全部返回后读取。
+func ResetExecConcurrency() {
+	execGateMu.Lock()
+	defer execGateMu.Unlock()
+	execActive, execMaxActive = 0, 0
+}
+
+// ExecMaxConcurrency 返回自 ResetExecConcurrency 以来同时在途的 exec 峰值。
+func ExecMaxConcurrency() int {
+	execGateMu.Lock()
+	defer execGateMu.Unlock()
+	return execMaxActive
+}
+
+func execEnter() {
+	execGateMu.Lock()
+	defer execGateMu.Unlock()
+	execActive++
+	if execActive > execMaxActive {
+		execMaxActive = execActive
+	}
+}
+
+func execLeave() {
+	execGateMu.Lock()
+	defer execGateMu.Unlock()
+	execActive--
+}
+
 // serveExec 执行客户端命令串。不依赖 POSIX shell：客户端产物是受限
 // 形状（cd 'dir' && env 'K=V'… 'cmd' 'arg'…，全部单引号令牌），这里按
 // 同一规则解包成 argv 直接跑——单引号转义的往返正确性被真实覆盖，
 // shell 兼容性由真实 sshd 的 E2E 覆盖。
 func serveExec(acc ssh.Channel, command string, pathMap func(string) string) {
 	defer acc.Close()
+	execEnter()
+	defer execLeave()
 	tokens, err := parseShTokens(command)
 	if err != nil {
 		fmt.Fprintf(acc.Stderr(), "sh: %v\n", err)
@@ -344,7 +412,7 @@ func serveExec(acc ssh.Channel, command string, pathMap func(string) string) {
 	sendExit(acc, code)
 }
 
-// parseShTokens 解包单引号令牌流：'a b' 'c'\''d' → [a b, c'd]。
+// parseShTokens 解包单引号令牌流：'a b' 'c'\”d' → [a b, c'd]。
 func parseShTokens(command string) ([]string, error) {
 	var tokens []string
 	var cur strings.Builder

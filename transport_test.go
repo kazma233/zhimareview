@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
+	"zhimareview/internal/sshtest"
 )
 
 // 根规格解析：本地路径原样透传，ssh:// 编码可往返。
@@ -706,6 +708,109 @@ func TestReconnectRetryWithPassword(t *testing.T) {
 	}
 	if ws.remote == nil || ws.remote.Host != "127.0.0.1" {
 		t.Errorf("remote = %+v, want reconnected target", ws.remote)
+	}
+}
+
+// remoteDiffRepo 起进程内 SSH 沙箱服务器、建远程仓库夹具并注册连接：
+// 返回远程仓库规格与一个未暂存的文本改动。
+func remoteDiffRepo(t *testing.T) (git.Change, string) {
+	t.Helper()
+	addr, _, sandbox := sshtest.StartSandboxServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	conn, err := fsx.Dial(&fsx.Remote{User: "u", Host: host, Port: port}, "pw", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsx.RegisterRemote(conn)
+	t.Cleanup(func() {
+		fsx.UnregisterRemote(conn)
+		conn.Close()
+	})
+	repo := filepath.Join(sandbox, "repo")
+	gitInit(t, repo)
+	write(t, filepath.Join(repo, "base.txt"), "base\nchanged\n")
+	spec := fmt.Sprintf("ssh://u@%s:%d/repo", host, port)
+	return git.Change{RepoPath: spec, Path: "base.txt", Section: "unstaged", Code: "M"}, repo
+}
+
+// 远程 diff 旧侧重读失败（SSH exec 被拒）时保留上一版正确内容，不能把
+// 空旧侧落成整文件新增；新侧仍能经 SFTP 读到内容，所以这条路径原来会
+// 直接换掉正确 diff。
+func TestRemoteReloadDiffKeepsSidesOnOldSideFailure(t *testing.T) {
+	v, _ := remoteDiffRepo(t)
+	ws := newWorkspace(nil)
+	ws.openDiff(v)
+	if ws.diffv.sides == nil || ws.diffv.sides.oldValue != "base\n" || ws.diffv.sides.newValue != "base\nchanged\n" {
+		t.Fatalf("initial sides = %+v, want old base / new changed from remote repo", ws.diffv.sides)
+	}
+	restore := sshtest.SetExecFailure("cat-file")
+	ws.reloadDiff()
+	restore()
+	if ws.diffv.sides == nil || ws.diffv.sides.oldValue != "base\n" || ws.diffv.sides.newValue != "base\nchanged\n" {
+		old, new := "", ""
+		if ws.diffv.sides != nil {
+			old, new = ws.diffv.sides.oldValue, ws.diffv.sides.newValue
+		}
+		t.Fatalf("reload with old-side read failure replaced diff: old=%q new=%q, want previous sides kept", old, new)
+	}
+	if ws.diffv.loading || ws.err != nil {
+		t.Fatalf("reload failure should keep current view without error popup: loading=%v err=%q", ws.diffv.loading, ws.errText())
+	}
+
+	// 二进制探测失败也不能被静默当文本继续重读
+	restore = sshtest.SetExecFailure("--numstat")
+	ws.reloadDiff()
+	restore()
+	if ws.diffv.sides == nil || ws.diffv.sides.oldValue != "base\n" || ws.diffv.sides.newValue != "base\nchanged\n" {
+		t.Fatalf("reload with binary-probe failure replaced diff: %+v, want previous sides kept", ws.diffv.sides)
+	}
+}
+
+// 首次打开 diff 时旧侧读取失败：退出加载态并明确报错，不能落成空旧侧
+// 的「整文件新增」视图；恢复后的重读清错误并显示正确内容。
+func TestRemoteOpenDiffReadFailureShowsError(t *testing.T) {
+	v, _ := remoteDiffRepo(t)
+	ws := newWorkspace(nil)
+	restore := sshtest.SetExecFailure("cat-file")
+	ws.openDiff(v)
+	restore()
+	if ws.diffv.loading {
+		t.Fatal("failed load must leave loading state")
+	}
+	if ws.diffv.sides != nil {
+		t.Fatalf("sides = old %q new %q, want nil after failed load (not whole-file new)",
+			ws.diffv.sides.oldValue, ws.diffv.sides.newValue)
+	}
+	if ws.err == nil || !strings.Contains(ws.errText(), "读取 diff 失败") {
+		t.Fatalf("err = %q, want visible read-failure error", ws.errText())
+	}
+	ws.reloadDiff()
+	if ws.diffv.sides == nil || ws.diffv.sides.oldValue != "base\n" || ws.diffv.sides.newValue != "base\nchanged\n" {
+		t.Fatalf("recovered reload sides = %+v, want old base / new changed", ws.diffv.sides)
+	}
+	if ws.err != nil {
+		t.Fatalf("successful reload should clear read-failure error, got %q", ws.errText())
+	}
+}
+
+// 暂存分支的旧侧读取失败同样不能落成空旧侧。
+func TestRemoteLoadSidesStagedFailure(t *testing.T) {
+	v, repo := remoteDiffRepo(t)
+	gitRun(t, repo, "add", "base.txt")
+	v.Section, v.Code = "staged", "M"
+	restore := sshtest.SetExecFailure("cat-file")
+	sides, err := loadSides(v)
+	restore()
+	if err == nil || sides != nil {
+		t.Fatalf("staged loadSides with old-side failure = %+v, %v; want nil, error", sides, err)
+	}
+}
+
+// 未跟踪分支的读取失败（远程未连接）同样返回错误而不是空内容。
+func TestLoadSidesUntrackedReadFailure(t *testing.T) {
+	sides, err := loadSides(git.Change{RepoPath: "ssh://u@no-such-host:22/repo", Path: "new.txt", Section: "untracked", Code: "?"})
+	if err == nil || sides != nil {
+		t.Fatalf("untracked loadSides without connection = %+v, %v; want nil, error", sides, err)
 	}
 }
 
