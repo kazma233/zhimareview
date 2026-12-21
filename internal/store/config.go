@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // configVersion 是 config.json 的结构版本；读取时以当前版本为准，结构
@@ -12,9 +13,48 @@ const configVersion = 1
 
 // Config 是应用级配置（config.json），跨 tab 共享、重启后保留。
 type Config struct {
-	Version   int        `json:"version"`
-	Diff      DiffPrefs  `json:"diff"`
-	TabGroups []TabGroup `json:"tabGroups,omitempty"`
+	Version   int          `json:"version"`
+	Diff      DiffPrefs    `json:"diff"`
+	Logging   LoggingPrefs `json:"logging"`
+	TabGroups []TabGroup   `json:"tabGroups,omitempty"`
+}
+
+const (
+	LogLevelDebug = "debug"
+	LogLevelInfo  = "info"
+	LogLevelWarn  = "warn"
+	LogLevelError = "error"
+)
+
+// LoggingPrefs 是日志偏好：默认开启（Enabled 缺省/nil=true）、默认 info。
+// 开关/级别显式切换即落盘，运行时同步应用到 applog。
+type LoggingPrefs struct {
+	Enabled *bool  `json:"enabled,omitempty"`
+	Level   string `json:"level,omitempty"`
+}
+
+// IsEnabled 报告记录日志是否开启；nil 表示配置缺失/旧版，默认开启。
+func (p LoggingPrefs) IsEnabled() bool {
+	return p.Enabled == nil || *p.Enabled
+}
+
+// SetEnabled 显式写入开关值（false 也需落盘，不能用零值表达缺省开启）。
+func (p *LoggingPrefs) SetEnabled(on bool) {
+	p.Enabled = &on
+}
+
+// NormalizeLogLevel 把级别收敛到 debug/info/warn/error；空/非法回退 info。
+func NormalizeLogLevel(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case LogLevelDebug:
+		return LogLevelDebug
+	case LogLevelWarn:
+		return LogLevelWarn
+	case LogLevelError:
+		return LogLevelError
+	default:
+		return LogLevelInfo
+	}
 }
 
 // TabGroup 是一条 tab 自动配色规则：按根路径 glob 命中后套用预设颜色键。
@@ -36,7 +76,7 @@ type DiffPrefs struct {
 // 未修改、不勾选「查看 diff」）。非法 layout 收敛到统一，避免坏值让
 // 官方 diff 视图拿到未知布局。
 func LoadConfig(dir string) Config {
-	cfg := Config{Version: configVersion}
+	cfg := Config{Version: configVersion, Logging: LoggingPrefs{Level: LogLevelInfo}}
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return cfg
@@ -46,6 +86,7 @@ func LoadConfig(dir string) Config {
 		return cfg
 	}
 	f.Version = configVersion
+	f.Logging.Level = NormalizeLogLevel(f.Logging.Level)
 	if f.Diff.Layout != 1 {
 		f.Diff.Layout = 0
 	}

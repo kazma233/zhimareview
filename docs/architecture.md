@@ -32,10 +32,14 @@ repocardsview.go     右栏项目卡渲染：卡片列表（structureRev 定结�
 dirmode.go           目录树懒加载/拍平/聚合；visibleEntry 目录可见口径（与选择器共用）
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 theme.go             设计令牌：色调三层（主色/状态色/中性色）、字号阶梯、行度量
+logging.go           应用日志与诊断：初始化 slog JSON Lines、日志开关/级别、脱敏/假名化、失败状态冷却与关键事件
+settingsdialog.go    应用级「设置」模态：日志开关/级别、日志路径展示、打开日志文件夹、导出诊断包
+diagnostics.go       诊断包导出（白名单 zip：当前日志+最近备份+crash.log+summary）与崩溃输出覆盖
 watch.go             WatchFiles 监听循环、按仓库合并刷新、结构兜底
+internal/applog/     日志基础设施：自写按大小/备份数/天数/gzip 轮转（无第三方依赖）、动态级别/开关、写失败隔离、JSON Lines 与脱敏工具
 internal/fsx/        文件系统传输抽象：FS 接口（Roots/Home/ReadDir/ReadFile）+ 本地实现与 SSH/SFTP 实现；浏览组件与传输解耦，SSH 远程支持计划的承接点
 internal/git/        git CLI 封装：仓库发现、porcelain 三区、对象读取、暂存/整文件还原/revert、log 解析、fetch/pull、分支跟踪状态、全局搜索
-internal/store/      最近目录、会话与全局配置 JSON 持久化（会话按 tab 记录根目录/名称/手动颜色；config.json 存 diff 查看偏好与自动配色规则）
+internal/store/      最近目录、会话与全局配置 JSON 持久化（会话按 tab 记录根目录/名称/手动颜色；config.json 存 diff 查看偏好、自动配色规则与日志开关/级别）
 ```
 
 ## 关键实现说明
@@ -86,6 +90,18 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
   只把前者当对象不存在；`loadSides` 读取失败返回 error 不落成空旧侧（否则
   diff 变成整文件新增）——已打开会话的重读失败保留上一版 diff 等下一轮，
   首次打开失败退出加载态并报错。
+- **日志、设置与诊断（2026-12-21，BDD 见 docs/context/bdd-logging.md，调研见
+  docs/context/logging-best-practices.md）**：默认开启，落
+  `mygo.App.Path(mygo.PathLogs)/zhimareview.log`（JSON Lines，slog
+  `JSONHandler`）；`internal/applog` 自写轮转（5 MB、最多 5 个备份、14 天、
+  gzip，0600/0700），不引第三方轮转依赖。`run_id` 区分运行，`op_id`/`err_id`
+  串联操作与错误；错误弹窗展示诊断 ID 并可复制诊断信息，设置模态（顶栏齿轮
+  与应用菜单 `Cmd/Ctrl+,`）管理开关/级别、展示路径、打开日志文件夹、导出
+  诊断包（zip 白名单：当前日志+最近 2 个备份+crash.log+summary，不含
+  config/session/known_hosts）。写失败隔离计数不影响主流程；失败日志用
+  「首次+冷却 5 分钟+恢复」状态转换，成功轮询/逐帧/内容不记；敏感数据不落
+  日志，路径/主机/仓库按 8 位哈希假名。崩溃输出启动时用
+  `debug.SetCrashOutput` 覆盖为 `crash.log`（0600、>1 MB 启动截断）。
 
 ## 参考文档
 

@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/applog"
 	"zhimareview/internal/git"
 )
 
@@ -34,6 +36,8 @@ type fetchAllPane struct {
 	openSig *ui.Signal[bool]
 	open    bool
 	running bool
+	// started 是本次批量 fetch 的开始时间（汇总日志耗时用）
+	started time.Time
 	items   []fetchRepoItem
 	done    int
 	failed  int
@@ -59,6 +63,7 @@ func (f *fetchAllPane) setOpen(open bool) {
 
 func (f *fetchAllPane) start(repos []git.Repo) {
 	f.running = true
+	f.started = time.Now()
 	f.done = 0
 	f.failed = 0
 	f.items = make([]fetchRepoItem, len(repos))
@@ -198,6 +203,12 @@ func (ws *workspace) applyFetchAll(root string, results []git.FetchResult) {
 		}
 		failed = append(failed, fetchFailureLine(&r.Repo, firstLine(r.Err.Error())))
 	}
+	dur := int64(0)
+	if !ws.fetchAll.started.IsZero() {
+		dur = time.Since(ws.fetchAll.started).Milliseconds()
+	}
+	logInfo("remote", "fetch_all.done", "全部 fetch 完成",
+		"total", len(results), "failed", len(failed), "duration_ms", dur)
 	switch {
 	case len(failed) == 0:
 		ws.clearErr()
@@ -390,6 +401,7 @@ func (ws *workspace) applyRemoteOp(root, repo, op string, err error) {
 			ws.setErr(op+" 失败", err.Error())
 		} else {
 			ws.clearErr()
+			logInfo("remote", "remote.op.done", "远程操作完成", "op", op, "repo_id", applog.HashID(repo))
 		}
 		// fetch 更新远程引用、pull 更新 HEAD：都要刷新分支状态
 		ws.loadRepoStatus(repo)

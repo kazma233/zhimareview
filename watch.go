@@ -334,6 +334,7 @@ func (ws *workspace) applyCollectChanges(root string, repos []git.Repo, r git.Co
 		ws.queueCollect(repos)
 		return
 	}
+	ws.logRepoFailures(r.Failed)
 	pending := ws.collectPending
 	ws.collectPending = nil
 	scoped := map[string]bool{}
@@ -423,6 +424,7 @@ func (ws *workspace) pollRefresh(root string) {
 	if ws.mode != "work" || ws.root != root || ws.remote == nil {
 		return
 	}
+	logDebug("poll", "poll.tick", "远程轮询一轮")
 	if ws.diffv.open != nil {
 		ws.reloadDiff()
 	}
@@ -451,6 +453,7 @@ func (ws *workspace) startPoll() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ws.pollCancel = cancel
+	logInfo("poll", "poll.start", "开始远程轮询", "interval_ms", remotePollInterval.Milliseconds())
 	go func() {
 		ticker := time.NewTicker(remotePollInterval)
 		defer ticker.Stop()
@@ -473,6 +476,7 @@ func (ws *workspace) stopPoll() {
 	if ws.pollCancel != nil {
 		ws.pollCancel()
 		ws.pollCancel = nil
+		logInfo("poll", "poll.stop", "停止远程轮询")
 	}
 }
 

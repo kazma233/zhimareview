@@ -36,7 +36,7 @@ func (ws *workspace) rescanWith(dir string, done func()) {
 		return scanResult{found: found, changes: r.Changes, failed: r.Failed}
 	}, func(r scanResult) {
 		// 读取失败的仓库沿用上一版条目：失败不等于改动消失
-		ws.applyScanStateSeq(seq, dir, r.found, carriedChanges(ws.changes, r.found, r.changes, r.failed))
+		ws.applyScanStateSeq(seq, dir, r.found, carriedChanges(ws.changes, r.found, r.changes, r.failed), r.failed)
 		if done != nil {
 			done()
 		}
@@ -78,16 +78,17 @@ func carriedChanges(previous []git.Change, found []git.Repo, fresh []git.Change,
 // 和当前一致（例行重扫没扫出新东西）时只清过程状态，不动数据与派生——
 // 重读-比对-落地，改动树/目录行的整表重建对用户是纯闪烁。
 func (ws *workspace) applyScanState(dir string, found []git.Repo, changes []git.Change) {
-	ws.applyScanStateSeq(ws.scanSeq, dir, found, changes)
+	ws.applyScanStateSeq(ws.scanSeq, dir, found, changes, nil)
 }
 
 // applyScanStateSeq 是带扫描世代的落地入口：同一根目录可能有手动刷新、
 // 焦点刷新与 watch 兜底三轮在途，旧轮次的结果不能覆盖新轮次；测试直接
 // 调 applyScanState 时用当前世代，等价于同步扫描。
-func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo, changes []git.Change) {
+func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo, changes []git.Change, failed map[string]error) {
 	if seq != ws.scanSeq || ws.root != dir || ws.mode != "work" {
 		return
 	}
+	ws.logRepoFailures(failed)
 	changed := !slices.Equal(ws.repos, found) || !slices.Equal(ws.changes, changes)
 	if changed {
 		ws.repos = found

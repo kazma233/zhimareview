@@ -86,11 +86,11 @@ func TestApplyScanStateDropsStaleGeneration(t *testing.T) {
 	newRepos := []git.Repo{{Path: "D:/repos/new", Name: "new", Rel: "new"}}
 
 	ws.scanSeq = 2
-	ws.applyScanStateSeq(1, ws.root, oldRepos, nil)
+	ws.applyScanStateSeq(1, ws.root, oldRepos, nil, nil)
 	if len(ws.repos) != 0 {
 		t.Fatalf("stale scan applied: repos = %+v", ws.repos)
 	}
-	ws.applyScanStateSeq(2, ws.root, newRepos, nil)
+	ws.applyScanStateSeq(2, ws.root, newRepos, nil, nil)
 	if !slices.Equal(ws.repos, newRepos) {
 		t.Fatalf("newest scan not applied: repos = %+v, want %+v", ws.repos, newRepos)
 	}

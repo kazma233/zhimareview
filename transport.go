@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/applog"
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/store"
 )
@@ -67,8 +69,10 @@ var defaultDialRemote = func(remote *fsx.Remote, password string, trust bool) (f
 
 // dialResult 打包一次建连。
 type dialResult struct {
-	conn fsx.FS
-	err  error
+	conn       fsx.FS
+	err        error
+	auth       string
+	durationMs int64
 }
 
 // chooseDir 进入工作区：spec 是本地路径或 ssh:// 远程根。远程异步建连，
@@ -139,9 +143,15 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 	if dial == nil {
 		dial = defaultDialRemote
 	}
+	start := time.Now()
+	auth := "key"
+	if password != "" {
+		auth = "password"
+	}
+	logDebug("transport", "remote.connect.start", "开始远程连接", "host_id", hostID(remote), "port", remote.Port, "auth", auth)
 	loadAsync(ws, func() dialResult {
 		conn, err := dial(remote, password, false)
-		return dialResult{conn: conn, err: err}
+		return dialResult{conn: conn, err: err, auth: auth, durationMs: time.Since(start).Milliseconds()}
 	}, func(r dialResult) {
 		// 关 tab/窗口时建连在途：结果作废，连接显式关闭——落地会在已
 		// 移除的 workspace 上注册连接、启动永不停止的轮询
@@ -152,7 +162,10 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 		ws.connecting = false
 		restore := ws.restoreDial
 		ws.restoreDial = false
+		attrs := []any{"host_id", hostID(remote), "port", remote.Port, "auth", auth,
+			"restore", restore, "duration_ms", time.Since(start).Milliseconds()}
 		if r.err != nil {
+			logConnectFailure(remote, r.err, attrs...)
 			ws.setMode("pick")
 			ws.loadRecent()
 			if restore {
@@ -167,6 +180,7 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 			ws.retryRemoteConnect(remote, path, r.err)
 			return
 		}
+		logInfo("transport", "remote.connect.ok", "远程连接成功", attrs...)
 		ws.applyRemoteRoot(remote, path, r.conn)
 	})
 }
@@ -266,6 +280,8 @@ func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.F
 	ws.repos = nil
 	ws.changes = nil
 	ws.scanning = false
+	logDebug("transport", "remote.root.enter", "进入远程根",
+		"host_id", hostID(remote), "port", remote.Port, "root_id", applog.HashID(ws.root))
 	ws.applyChangedModel()
 	ws.app.saveSession()
 	ws.rememberRoot(ws.root)
@@ -301,6 +317,8 @@ func (ws *workspace) pureRoot() string {
 // 目标根——连接成功后直接进入，不再绕浏览。主机密钥类失败的展示口径与
 // 首连一致：未知主机给指纹确认、记录不符给新旧指纹并列，不降级成错误文本。
 func (ws *workspace) retryRemoteConnect(remote *fsx.Remote, path string, dialErr error) {
+	logWarn("transport", "remote.connect.retry", "重连失败转连接模态",
+		"host_id", hostID(remote), "port", remote.Port, "err_kind", errKind(dialErr))
 	p := &ws.connect
 	p.open = true
 	p.target = remote.Target()

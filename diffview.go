@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	"zhimareview/internal/applog"
 	"zhimareview/internal/git"
 )
 
@@ -315,6 +317,8 @@ func (ws *workspace) applyDiffLoad(seq int, v git.Change, r diffLoad) {
 	if ws.diffv.open == nil || ws.diffv.seq != seq {
 		return
 	}
+	fileIDHash := applog.HashID(changeAbs(v) + "|" + v.Section)
+	key := "diff:" + fileIDHash
 	if r.err != nil {
 		if ws.diffv.loading {
 			ws.diffv.loading = false
@@ -322,9 +326,13 @@ func (ws *workspace) applyDiffLoad(seq int, v git.Change, r diffLoad) {
 			ws.diffv.focusPending = false
 			ws.bumpMain()
 			ws.setErr("读取 diff 失败", r.err.Error())
+		} else {
+			// 已打开会话的轮询/重读失败：保留上一版 diff，失败按冷却记录
+			noteFailure("poll", key, "diff.reload.fail", errKind(r.err), "file_id", fileIDHash)
 		}
 		return
 	}
+	recoverFailure("poll", key, "diff.reload.recover", "file_id", fileIDHash)
 	// 读取恢复后收掉先前由本路径弹出的错误
 	if ws.err != nil && ws.err.title == "读取 diff 失败" {
 		ws.clearErr()
@@ -614,13 +622,16 @@ func (ws *workspace) reloadDiff() {
 }
 
 // runWrite 统一写操作的执行与收尾：经管线后台执行、主线程收尾；失败写
-// setErr，成功清空并跑 after（触发方各自刷新关联视图）。
-func (ws *workspace) runWrite(op func() error, label string, after func()) {
+// setErr（由错误汇聚点记日志），成功清空并跑 after（触发方各自刷新关联
+// 视图）并记一条 write.done（op 分类 + 耗时，不记路径/内容）。
+func (ws *workspace) runWrite(op func() error, kind, label string, after func()) {
+	start := time.Now()
 	loadAsync(ws, op, func(err error) {
 		if err != nil {
 			ws.setErr(label, err.Error())
 			return
 		}
+		logInfo("write", "write.done", "写操作完成", "op", kind, "duration_ms", time.Since(start).Milliseconds())
 		ws.clearErr()
 		if after != nil {
 			after()
@@ -653,7 +664,7 @@ func (ws *workspace) revertDiffHunk(h editor.DiffHunk) {
 			return git.RemoveWorktreeFile(v.RepoPath, v.Path)
 		}
 		return git.WriteWorktreeFile(v.RepoPath, v.Path, content)
-	}, "还原失败", nil)
+	}, "revert_hunk", "还原失败", nil)
 }
 
 // renderHunkActions 是官方 diff 视图的改动块动作条：只提供落盘还原。
@@ -687,12 +698,16 @@ func sameChange(a, b git.Change) bool {
 // 会话：完成后仅当打开中的正是该文件（世代未变）才翻转它。
 func (ws *workspace) toggleStageFile(v git.Change) {
 	seq := ws.diffv.seq
+	kind := "stage_file"
+	if v.Section == "staged" {
+		kind = "unstage_file"
+	}
 	ws.runWrite(func() error {
 		if v.Section == "staged" {
 			return git.UnstageFiles(v.RepoPath, []string{v.Path})
 		}
 		return git.StageFiles(v.RepoPath, []string{v.Path})
-	}, "暂存操作失败", func() {
+	}, kind, "暂存操作失败", func() {
 		// 打开中的 diff 跟着切到新分区（同一会话、同一文件），并刷新列表；
 		// 期间换开别的 diff（世代已变）或打开的是别的文件时不动它
 		if ws.diffv.open != nil && ws.diffv.seq == seq && sameChange(*ws.diffv.open, v) {
@@ -721,7 +736,7 @@ func (ws *workspace) revertFile(v git.Change) {
 			}
 			return git.RestoreFiles(v.RepoPath, paths)
 		}
-	}, "还原失败", func() {
+	}, "revert_file", "还原失败", func() {
 		// 回滚删除后只读查看没有可重读的目标；watch 重读会落成读取失败
 		// 弹窗，这里收掉会话。存在性判断远程下是网络 I/O，进后台段；
 		// 期间换开别的文件（新会话实例）后不作废判定目标
@@ -781,7 +796,7 @@ func (ws *workspace) stageDir(abs string) {
 	}
 	ws.runWrite(func() error {
 		return git.StageFiles(repo, paths)
-	}, "暂存操作失败", func() {
+	}, "stage_dir", "暂存操作失败", func() {
 		if flipOpen && ws.diffv.seq == seq && ws.diffv.open != nil && sameChange(*ws.diffv.open, open) {
 			ws.diffv.flip()
 			ws.reloadDiff()

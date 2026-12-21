@@ -21,6 +21,17 @@ func setupAppMenu() {
 func appMenu(nonMac bool) *mygo.Menu {
 	file := []*mygo.MenuItem{
 		{
+			Label:       "设置…",
+			Accelerator: "CmdOrCtrl+,",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if app == nil {
+					return
+				}
+				app.openSettingsDialog()
+			},
+		},
+		mygo.Separator(),
+		{
 			Label:       "关闭标签页",
 			Accelerator: "CmdOrCtrl+W",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {

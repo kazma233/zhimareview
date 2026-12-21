@@ -450,7 +450,7 @@ func commitFileName(fp editor.FilePatch) string {
 func (ws *workspace) revertCommit(row git.CommitRow) {
 	ws.runWrite(func() error {
 		return git.RevertCommit(ws.activeRepo, row.Hash)
-	}, "revert 失败", func() {
+	}, "revert_commit", "revert 失败", func() {
 		ws.reloadCommits()
 		ws.rescan(ws.root)
 		// revert 生成新提交：领先/落后计数可能变化，刷新该仓库分支状态

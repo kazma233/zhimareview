@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -78,10 +79,15 @@ func (ws *workspace) connectRemote() {
 	// 后台闭包不得读 workspace 状态（决策六）：密码与信任在发起前捕获
 	// ——拨号期间用户仍在输入框改密码、勾信任，读共享字段是数据竞争
 	password, trust := p.pass, p.trust || p.updateHK
+	auth := "key"
+	if password != "" {
+		auth = "password"
+	}
 	gen := p.gen
+	start := time.Now()
 	loadAsync(ws, func() dialResult {
 		conn, err := dial(rp, password, trust)
-		return dialResult{conn: conn, err: err}
+		return dialResult{conn: conn, err: err, auth: auth, durationMs: time.Since(start).Milliseconds()}
 	}, func(r dialResult) { ws.finishConnect(gen, rp, r) })
 }
 
@@ -92,10 +98,13 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 	p := &ws.connect
 	if gen != p.gen || ws.closed {
 		discardDialConn(r.conn)
+		logDebug("transport", "remote.connect.discarded", "作废在途连接结果", "host_id", hostID(rp), "port", rp.Port)
 		return
 	}
 	p.busy = false
+	attrs := []any{"host_id", hostID(rp), "port", rp.Port, "auth", r.auth, "duration_ms", r.durationMs}
 	if r.err != nil {
+		logConnectFailure(rp, r.err, attrs...)
 		var uhe *fsx.UnknownHostError
 		var hme *fsx.HostKeyMismatchError
 		switch {
@@ -123,10 +132,13 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 		if uerr := fsx.UpdateKnownHosts(p.khPath, rp, key); uerr != nil {
 			discardDialConn(r.conn)
 			p.err = "更新 known_hosts 失败：" + uerr.Error()
+			logWarn("transport", "remote.hostkey.update_fail", "更新 known_hosts 失败",
+				"host_id", hostID(rp), "port", rp.Port, "err_kind", errKind(uerr))
 			bumpSig(&p.rev)
 			return
 		}
 	}
+	logInfo("transport", "remote.connect.ok", "远程连接成功", attrs...)
 	p.open = false
 	bumpSig(&p.rev)
 	// 重连重试路径：连接成功直接进入目标根（同一目标才有效，模态里
