@@ -16,6 +16,15 @@ func newWorkspaceTester(ws *workspace, w, h float32) *ui.Tester {
 	}, w, h)
 }
 
+// newThemedWorkspaceTester 同 newWorkspaceTester，但先给窗口装指定主题，
+// 用于验证令牌（如 ScrollbarGutter）随主题变化而非硬编码默认值。
+func newThemedWorkspaceTester(ws *workspace, w, h float32, theme *ui.Theme) *ui.Tester {
+	return ui.NewTester(func() {
+		ui.Current().SetTheme(theme)
+		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
+	}, w, h)
+}
+
 // 应用壳的 tab 生命周期与会话快照契约（headless：win/post 为 nil，
 // tabChanged 的标题同步与落盘钩子自动跳过，断言走纯状态）。
 
@@ -151,6 +160,34 @@ func TestNewTabReusesPick(t *testing.T) {
 	a.newTab()
 	if len(a.tabs) != 2 || a.active != 1 {
 		t.Fatalf("second newTab stacked: %d tabs, active %d; want reuse", len(a.tabs), a.active)
+	}
+}
+
+// 左栏视图与右栏收起按 tab 运行态保存：切 tab 保留、互不影响；会话快照
+// 不持久化这两项，重启恢复为默认（diff + 展开项目栏）。
+func TestLeftViewAndRightCollapsedPerTabRuntime(t *testing.T) {
+	a := workApp("/tmp/projA", "/tmp/projB")
+	first, second := a.tabs[0], a.tabs[1]
+	if first.leftView != leftViewDiff || first.rightCollapsed || second.leftView != leftViewDiff || second.rightCollapsed {
+		t.Fatalf("initial runtime state: first=(%q,%v) second=(%q,%v), want defaults",
+			first.leftView, first.rightCollapsed, second.leftView, second.rightCollapsed)
+	}
+	first.setLeftView(leftViewFiles)
+	first.setRightCollapsed(true)
+	if second.leftView != leftViewDiff || second.rightCollapsed {
+		t.Fatalf("second tab affected by first tab toggle: (%q,%v)", second.leftView, second.rightCollapsed)
+	}
+	a.setActive(0)
+	a.setActive(1)
+	a.setActive(0)
+	if first.leftView != leftViewFiles || !first.rightCollapsed {
+		t.Fatalf("runtime state lost across tab switches: (%q,%v)", first.leftView, first.rightCollapsed)
+	}
+	sess := a.sessionState()
+	restored := restoreApplication(&sess)
+	if restored.tabs[0].leftView != leftViewDiff || restored.tabs[0].rightCollapsed {
+		t.Fatalf("restored tab state = (%q,%v), want defaults (not persisted)",
+			restored.tabs[0].leftView, restored.tabs[0].rightCollapsed)
 	}
 }
 

@@ -66,7 +66,8 @@ func TestSearchRowsClearScrollbar(t *testing.T) {
 		abs:      repo.Path + "/keep.txt",
 	}}
 	ws.refreshSearchRows()
-	tt := newWorkspaceTester(ws, 1000, 600)
+	th := testThemeWithScrollbar(10)
+	tt := newThemedWorkspaceTester(ws, 1000, 600, th)
 	tt.Frame()
 	ws.openSearch()
 	tt.Frame()
@@ -80,14 +81,14 @@ func TestSearchRowsClearScrollbar(t *testing.T) {
 	if !ok {
 		t.Fatalf("search row missing: %v", tt.AccessAll())
 	}
-	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	gutter := ui.ScrollbarStyle{}.Resolve(th).TrackWidth
 	listRight := list.Bounds.X + list.Bounds.W
-	if gap := listRight - (row.Bounds.X + row.Bounds.W); gap < gutter-0.5 || gap > gutter+0.5 {
-		t.Errorf("search row right gutter = %.1f, want %.0f (bar track)", gap, gutter)
+	assertSymmetricGutterFor(t, gutter, "search row", list.Bounds, row.Bounds)
+	search, ok := tt.AccessNamed("全局搜索 搜索文件 / 目录，回车搜内容")
+	if !ok {
+		t.Fatalf("search field missing: %v", tt.AccessAll())
 	}
-	if gap := row.Bounds.X - list.Bounds.X; gap < gutter-0.5 || gap > gutter+0.5 {
-		t.Errorf("search row left inset = %.1f, want %.0f (mirror of bar gutter)", gap, gutter)
-	}
+	assertSymmetricGutterFor(t, gutter, "search field", list.Bounds, search.Bounds)
 	var label ui.AccessInfo
 	foundLabel := false
 	for _, info := range tt.AccessAll() {
@@ -155,8 +156,9 @@ func TestSearchDialogSizeFollowsWindow(t *testing.T) {
 		if !ok {
 			t.Fatalf("search row missing at %vx%v: %v", dims.w, dims.h, tt.AccessAll())
 		}
-		if abs32(row.Bounds.W-searchDialogWidthFor(dims.w)) > 1 {
-			t.Errorf("search row width at %vx%v = %v, want %v", dims.w, dims.h, row.Bounds.W, searchDialogWidthFor(dims.w))
+		wantSearchW := searchDialogWidthFor(dims.w) - 2*testGutter()
+		if abs32(row.Bounds.W-wantSearchW) > 1 {
+			t.Errorf("search row width at %vx%v = %v, want %v (dialog width minus symmetric gutters)", dims.w, dims.h, row.Bounds.W, wantSearchW)
 		}
 		if center := panel.Bounds.X + panel.Bounds.W/2; abs32(center-dims.w/2) > 1 {
 			t.Errorf("panel center at %vx%v = %v, want %v", dims.w, dims.h, center, dims.w/2)

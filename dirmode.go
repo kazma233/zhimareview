@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/applog"
 	"zhimareview/internal/fsx"
@@ -62,13 +61,7 @@ type dirLoadResult struct {
 // 失败的目录即使有旧缓存也重试：失败不覆盖缓存，但要让下一次扫描有机会恢复。
 // fs 在发起时捕获：后台 goroutine 不读 workspace 状态，连接切换不污染在途读取。
 func (ws *workspace) loadDir(abs string) {
-	if ws.dirs.cache == nil {
-		ws.dirs.cache = map[string][]fsEntry{}
-	}
-	if ws.dirs.loading == nil {
-		ws.dirs.loading = map[string]bool{}
-	}
-	if _, cached := ws.dirs.cache[abs]; (cached && ws.dirs.fail[abs] == "") || ws.dirs.loading[abs] {
+	if ws.dirCacheValid(abs) || ws.dirs.loading[abs] {
 		return
 	}
 	ws.dirs.loading[abs] = true
@@ -83,21 +76,15 @@ func (ws *workspace) loadDir(abs string) {
 // applyDir 应用目录读取结果并重建目录行；失败只记错误不写缓存。
 func (ws *workspace) applyDir(abs string, res dirLoadResult) {
 	ws.dirs.loading[abs] = false
-	if ws.dirs.locate != "" && abs == ws.dirs.locateParent {
-		ws.dirs.locateFresh = true
+	if ws.dirs.locate.target != "" && abs == ws.dirs.locate.parent {
+		ws.dirs.locate.parentReloaded = true
 	}
 	if res.err != nil {
-		if ws.dirs.fail == nil {
-			ws.dirs.fail = map[string]string{}
-		}
 		ws.dirs.fail[abs] = res.err.Error()
-		ws.dirs.rebuildRows(ws.root, ws.changes)
-		bumpSig(&ws.dirs.rev)
-		ws.settleDirLocate()
-		return
+	} else {
+		delete(ws.dirs.fail, abs)
+		ws.dirs.cache[abs] = res.entries
 	}
-	delete(ws.dirs.fail, abs)
-	ws.dirs.cache[abs] = res.entries
 	ws.dirs.rebuildRows(ws.root, ws.changes)
 	bumpSig(&ws.dirs.rev)
 	ws.settleDirLocate()
@@ -132,22 +119,31 @@ type dirPane struct {
 	rowsSig    *ui.Signal[[]sideRow]
 	list       selList
 	file       *fileView
-	// locate 是 diff 右键跳转文件列表的待定位目标 abs；目标行出现并由文件
-	// 视图滚动/选中后清空。locateFresh 标记直接父目录在本次定位后已有一次
-	// 落地，用于确认目标确实不存在（已删/被过滤）而不是缓存过期。
-	locate       string
-	locateParent string
-	locateFresh  bool
+	// locate 是 diff 右键跳转文件列表的待定位状态；目标行出现并由文件视图
+	// 滚动/选中后清空（状态定义与流转见 dirlocate.go）。
+	locate dirLocate
 	// 文件查看的聚焦 Handle 必须跨打开存活：Handle 绑定在窗口关闭前不会
 	// 从框架的 refs 移除，每次打开新建会随会话累积陈旧绑定
 	fileZoomHandle ui.Element
 	fileEdHandle   ui.Element
 }
 
-// dirViewVisible 报告文件列表视图是否处于激活态：默认 diff 视图既不挂载
-// 文件视图，也不发起目录读取/重读；共享行派生仍由 applyChangedModel 统一做。
+// dirViewVisible 报告文件列表视图是否处于激活态：默认 diff 视图与提交历史
+// 页都既不挂载文件视图，也不发起目录读取/重读；共享行派生仍由
+// applyChangedModel 统一做。
 func (ws *workspace) dirViewVisible() bool {
-	return ws.mode == "work" && ws.leftView == leftViewFiles
+	return ws.mode == "work" && ws.mainTab == 0 && ws.leftView == leftViewFiles
+}
+
+// dirCacheValid 报告目录已有成功读取的缓存（失败标记会妨碍复用）。
+func (ws *workspace) dirCacheValid(abs string) bool {
+	_, cached := ws.dirs.cache[abs]
+	return cached && ws.dirs.fail[abs] == ""
+}
+
+// dirRefreshable 报告目录有可复用的成功缓存且没有在途读取，可以发起重读。
+func (ws *workspace) dirRefreshable(abs string) bool {
+	return ws.dirCacheValid(abs) && !ws.dirs.loading[abs]
 }
 
 // resetDirState 在新根上清空目录缓存/展开态并重建空行（可复用数据统一重置，
@@ -163,184 +159,34 @@ func (ws *workspace) resetDirState(root string) {
 	bumpSig(&ws.dirs.rev)
 }
 
-// ensureDirView 在文件视图激活时统一触发目录数据：根未缓存就首读，已有缓存
-// 则刷新根与已展开的缓存目录（隐藏期间 watch/poll 跳过重读）。只由切换视图
-// 的入口调用，避免在扫描/watch 各点散落可见性门控。
+// ensureDirView 在文件视图激活时统一触发目录数据：根未缓存就首读，已有
+// 缓存（含上次读取失败留下的旧缓存）则刷新根与已展开的缓存目录；根正在
+// 加载时仍刷新其余已展开缓存目录，不因根在途跳过。隐藏期间 watch/poll
+// 跳过重读。由切换视图/返回工作区的入口调用，避免在扫描/watch 各点散落
+// 可见性门控。
 func (ws *workspace) ensureDirView() {
 	if !ws.dirViewVisible() || ws.root == "" {
 		return
 	}
 	ws.dirs.rebuildRows(ws.root, ws.changes)
 	bumpSig(&ws.dirs.rev)
+	targets := ws.dirReloadTargets(ws.root)
 	if ws.dirs.loading[ws.root] {
+		// 根读取在途：根由在途读取落地，其余已展开缓存目录仍要刷新
+		var refresh []string
+		for _, abs := range targets {
+			if abs != ws.root {
+				refresh = append(refresh, abs)
+			}
+		}
+		ws.reloadDirs(refresh)
 		return
 	}
-	if _, cached := ws.dirs.cache[ws.root]; cached && ws.dirs.fail[ws.root] == "" {
-		ws.reloadDirs(ws.dirReloadTargets(ws.root))
+	if _, cached := ws.dirs.cache[ws.root]; cached {
+		ws.reloadDirs(targets)
 		return
 	}
 	ws.loadDir(ws.root)
-}
-
-// dirFileChain 返回从 workspace 根到目标文件父目录的目录链（首项是 root），
-// 目标必须位于 root 之下且路径分段合法；用于 diff 右键跳转文件列表时展开/
-// 加载祖先目录。root 仓库直接承载文件时链只有 root。
-func dirFileChain(root, abs string) ([]string, bool) {
-	if root == "" || abs == "" {
-		return nil, false
-	}
-	prefix := root
-	if !strings.HasSuffix(prefix, "/") {
-		prefix += "/"
-	}
-	if !strings.HasPrefix(abs, prefix) {
-		return nil, false
-	}
-	rel := strings.TrimPrefix(abs, prefix)
-	if rel == "" || strings.HasSuffix(rel, "/") {
-		return nil, false
-	}
-	segs := strings.Split(rel, "/")
-	for _, seg := range segs {
-		if seg == "" || seg == "." || seg == ".." {
-			return nil, false
-		}
-	}
-	chain := []string{root}
-	dir := root
-	for _, seg := range segs[:len(segs)-1] {
-		if strings.HasSuffix(dir, "/") {
-			dir += seg
-		} else {
-			dir += "/" + seg
-		}
-		chain = append(chain, dir)
-	}
-	return chain, true
-}
-
-// clearDirLocate 取消/消费本次文件列表定位请求（已选中的目标行不动）。
-func (ws *workspace) clearDirLocate() {
-	ws.dirs.locate = ""
-	ws.dirs.locateParent = ""
-	ws.dirs.locateFresh = false
-}
-
-// settleDirLocate 清理不会出现目标的定位请求：目标不在根下、祖先目录读取
-// 失败，或父目录在本轮刷新后仍无该文件（已删除/被目录过滤）；目标行已出现
-// 则保留给文件视图滚动消费。父目录缓存尚未刷新时不动，避免把过期缓存当成
-// 文件消失。
-func (ws *workspace) settleDirLocate() {
-	target := ws.dirs.locate
-	if target == "" {
-		return
-	}
-	chain, ok := dirFileChain(ws.root, target)
-	if !ok {
-		ws.clearDirLocate()
-		return
-	}
-	for _, r := range ws.dirs.rows {
-		if r.id == target && !r.branch {
-			return
-		}
-	}
-	for _, dir := range chain {
-		if ws.dirs.fail[dir] != "" {
-			ws.clearDirLocate()
-			return
-		}
-	}
-	if !ws.dirs.locateFresh {
-		return
-	}
-	parent := chain[len(chain)-1]
-	if parent != ws.dirs.locateParent {
-		return
-	}
-	for _, e := range ws.dirs.cache[parent] {
-		if e.name == baseName(target) && !e.folder {
-			return // 行尚未重建/展开，等文件视图消费
-		}
-	}
-	ws.clearDirLocate()
-}
-
-// locateFileInList 从 diff 行跳到左栏文件列表的该文件：切到文件视图并激活
-// 目录读取，展开路径祖先、加载缺失目录，文件行出现后由文件视图滚动并选中。
-func (ws *workspace) locateFileInList(abs string) {
-	if ws.mode != "work" {
-		return
-	}
-	chain, ok := dirFileChain(ws.root, abs)
-	if !ok {
-		return
-	}
-	if ws.dirs.expanded == nil {
-		ws.dirs.expanded = map[string]bool{}
-	}
-	ws.dirs.locate = abs
-	ws.dirs.locateParent = chain[len(chain)-1]
-	ws.dirs.locateFresh = false
-	// 先展开祖先，再走统一激活入口：ensureDirView 会把已展开的缓存目录
-	// 一并重读，避免隐藏期间缓存过期。
-	for _, dir := range chain[1:] {
-		ws.dirs.expanded[dir] = true
-	}
-	rootCached := false
-	if _, cached := ws.dirs.cache[ws.root]; cached && ws.dirs.fail[ws.root] == "" && !ws.dirs.loading[ws.root] {
-		rootCached = true
-	}
-	if ws.leftView != leftViewFiles {
-		ws.setLeftView(leftViewFiles)
-	} else {
-		ws.ensureDirView()
-	}
-	// 根命中缓存时 ensureDirView 已统一重读已展开缓存目录；根未命中时
-	// 链上已缓存的祖先单独刷新，保证定位以最新目录内容判定。
-	var refresh []string
-	if !rootCached {
-		for _, dir := range chain[1:] {
-			if _, cached := ws.dirs.cache[dir]; cached && ws.dirs.fail[dir] == "" && !ws.dirs.loading[dir] {
-				refresh = append(refresh, dir)
-			}
-		}
-	}
-	for _, dir := range chain {
-		ws.loadDir(dir)
-	}
-	if len(refresh) > 0 {
-		ws.reloadDirs(refresh)
-	}
-	ws.dirs.rebuildRows(ws.root, ws.changes)
-	bumpSig(&ws.dirs.rev)
-	ws.settleDirLocate()
-}
-
-// consumeDirLocate 在文件视图挂载后消费待定位：目标行存在时选中并滚到
-// 视区中部；行集变化后下标可能漂移，每次消费都从最新 rows 查。
-func (ws *workspace) consumeDirLocate(list *ui.ListElement[sideRow, string]) {
-	if ws.dirs.locate == "" {
-		return
-	}
-	ws.settleDirLocate()
-	target := ws.dirs.locate
-	if target == "" || !list.Valid() {
-		return
-	}
-	idx := -1
-	for i := range ws.dirs.rows {
-		if r := ws.dirs.rows[i]; r.id == target && !r.branch {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return
-	}
-	ws.dirs.list.sel.Set(target)
-	list.ScrollTo(idx, s.Center)
-	ws.clearDirLocate()
 }
 
 // dirReloadTargets 是一轮目录重读的统一目标集：根 + 已展开且有缓存的目录；
@@ -360,9 +206,6 @@ func (ws *workspace) dirReloadTargets(root string) []string {
 
 // rebuildRows 把目录缓存按展开态拍平成渲染行，并聚合各目录的改动状态。
 func (d *dirPane) rebuildRows(root string, changes []git.Change) {
-	if d.cache == nil {
-		d.cache = map[string][]fsEntry{}
-	}
 	// 文件行的暂存入口按「工作区侧优先」取改动，与 openFile 的「查看 diff」
 	// 同一索引规则（多分区同文件只留一份）
 	byAbs := buildChangeByAbs(changes)
@@ -480,8 +323,8 @@ func (ws *workspace) applyReloadDirs(root string, res []dirReload) {
 	}
 	changed := false
 	for _, r := range res {
-		if ws.dirs.locate != "" && r.target == ws.dirs.locateParent {
-			ws.dirs.locateFresh = true
+		if ws.dirs.locate.target != "" && r.target == ws.dirs.locate.parent {
+			ws.dirs.locate.parentReloaded = true
 		}
 		if _, cached := ws.dirs.cache[r.target]; !cached {
 			// 期间缓存被清（换根重置）：丢弃
@@ -491,9 +334,6 @@ func (ws *workspace) applyReloadDirs(root string, res []dirReload) {
 		key := "dir:" + dirID
 		if r.err != nil {
 			noteFailure("poll", key, "dir.reload.fail", errKind(r.err), "dir_id", dirID)
-			if ws.dirs.fail == nil {
-				ws.dirs.fail = map[string]string{}
-			}
 			ws.dirs.fail[r.target] = r.err.Error()
 			changed = true
 			continue

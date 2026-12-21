@@ -298,7 +298,8 @@ func drawSettingsIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	p.Icon(icSettings, r, color)
 }
 
-// drawFilesViewIcon / drawDiffViewIcon 是左栏视图切换按钮的当前视图图标。
+// drawFilesViewIcon / drawDiffViewIcon 是左栏视图切换按钮的目标视图图标：
+// diff 视图显示文件图标（点击切到文件列表），文件视图显示 diff 图标。
 func drawFilesViewIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	p.Icon(icFolderView, r, color)
 }

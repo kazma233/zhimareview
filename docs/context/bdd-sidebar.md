@@ -14,8 +14,9 @@
   diff 树/列表布局的既有语义与偏好落盘口径。
 - 数据归属：目录缓存/展开态/行/状态聚合仍由 `ws.dirs` 统一维护，共享
   `changes` 派生随 `applyChangedModel` 统一重建（不按视图复制一份数据）；
-  文件视图隐藏时只是不挂载视图、不发起目录读取与 watch/poll 重读，切回文件
-  视图时统一刷新根与已展开缓存目录。
+  文件视图隐藏时（切回 diff 视图或切到提交历史页）只是不挂载视图、不发起
+  目录读取与 watch/poll 重读，切回文件视图（含从历史页返回工作区）时统一
+  刷新根与已展开缓存目录。
 
 ## 交互契约
 
@@ -24,23 +25,28 @@
   目标视图，不是当前视图）：diff 视图显示文件图标，文件视图显示 diff 图标；
   tooltip 指向目标（「切换到文件列表」/「切换到 diff 视图」），无障碍 Label 为
   「切换左栏视图」。
-- 默认左栏为 diff 视图；切换只写 `leftViewSig`，重建左栏头行与内容分支，不
-  bump 整页；隐藏分支用 `ui.Show` 只构建激活分支，不创建 `treeList`、空态与
-  信号订阅。
-- 文件视图激活：根未缓存则首读（加载态居中占满文件视图区）；已有缓存则按
-  `dirReloadTargets`（根 + 已展开且有缓存的目录）刷新。隐藏期间本地 watch 与
-  远程 15s 轮询不重读目录。
+- 默认左栏为 diff 视图；切换同步更新 `leftView` 镜像与 `leftViewSig`，重建
+  左栏头行与内容分支，不 bump 整页；隐藏分支用 `ui.Show` 只构建激活分支，不
+  创建 `treeList`、空态与信号订阅。
+- 文件视图激活：根未缓存则首读（加载态居中占满文件视图区）；已有缓存
+  （含带失败标记的旧缓存）则按 `dirReloadTargets`（根 + 已展开且有缓存的
+  目录）刷新；根读取在途时不跳过其余已展开缓存目录。隐藏期间（切回 diff
+  或提交历史页）本地 watch 与远程 15s 轮询不重读目录；从历史页返回工作区且
+  左栏仍为文件视图时同样经 `enterMainTab` 统一刷新。
 - diff 文件行右键「在文件列表中定位」：按目标 abs 解析从工作区根到文件父目录
-  的祖先链，切到文件视图并统一激活/刷新目录，展开祖先、加载缺失目录；目标行
-  出现后滚动到视区中部并选中该行（不打开/不关闭主区 diff）。已删除文件（git
-  状态 D）不提供该菜单项；文件树自身右键不重复；父目录刷新后目标仍不存在、
-  祖先读取失败或切回 diff 视图时清理待定位状态，不无限等待。
+  的祖先链，切到文件视图并统一激活/刷新目录，展开祖先、加载缺失目录；必须
+  等本次定位触发的父目录刷新落地后才消费目标行（刷新落地前不认旧缓存行），
+  目标行出现后滚动到视区中部并选中该行（不打开/不关闭主区 diff）。已删除
+  文件（git 状态 D）不提供该菜单项；文件树自身右键不重复；父目录刷新后目标
+  仍不存在、祖先读取失败（优先于旧缓存行判定）或切回 diff 视图时清理待定位
+  状态，不无限等待。
 - diff 视图的树/列表图标按钮在每次点击后翻转 `ws.tree.layoutSig`，支持连续
   多次往返点击，图标跟随当前结构。
 - 右栏：只剩项目卡（含头行统计与「全部 fetch」入口），占满右栏高度；顶栏
   「工作区 / 提交历史」行最右图标按钮文案随状态为「隐藏项目栏」/「显示项目栏」，
   无障碍 Label 与 tooltip 同文案。
-- 右栏收起：外层 `Split.Second().Collapsed(rightCollapsedSig)` 隐藏右栏与分隔条，
+- 右栏收起：外层 `Split.Second().Collapsed(rightCollapsedSig)`（镜像同步
+  `rightCollapsed`）隐藏右栏与分隔条，
   主内容占满宽度，`rightSizeSig` 原宽度保留；右栏内容再经 `ui.Show(!collapsed)`
   不挂载（卡片侧 Watch/分支状态补读停止）。展开重新挂载并保留 Go 侧状态
   （当前项目、滚动位置、远程操作结果），恢复原宽度；工作区/历史页均可切换。
@@ -171,14 +177,22 @@ Then 顶栏收起按钮、项目卡与历史搜索框都在窗口内，无溢出
 | 场景 | 测试 |
 |---|---|
 | 默认 diff、不挂载文件视图、不读目录 | `TestWorkView` / `TestLeftSidebarViewSwitch` |
-| 左栏切换文件/diff 与多击布局按钮 | `TestLeftSidebarViewSwitch` / `TestSidebarLayoutToggle` |
-| 隐藏不重读目录、切回统一刷新 | `TestHiddenFileViewSkipsDirReload` |
+| 左栏切换文件/diff 与多击布局按钮、tooltip 文案 | `TestLeftSidebarViewSwitch` / `TestSidebarLayoutToggle` |
+| 视图切换图标表达目标视图 | `TestLeftViewToggleIconShowsTarget` |
+| 隐藏不重读目录、切回统一刷新（根 + 已展开目录） | `TestHiddenFileViewSkipsDirReload` |
+| 历史页按隐藏跳过目录重读、返回工作区刷新 | `TestHistoryPageSkipsDirReloadAndRefreshesOnReturn` |
+| 根失败缓存/根加载在途仍刷新已展开缓存目录 | `TestEnsureDirViewRefreshesCachedChildrenOnRootFailure` / `TestEnsureDirViewRefreshesCachedChildrenWhileRootLoading` |
+| 目录数据仍统一维护（隐藏时共享 changes 派生重建） | `TestHiddenFileViewSharesDirRows` |
 | 文件视图加载/空态/错误态 | `TestDirPaneLoadingStateCentered` / `TestDirPaneEmptyDirState` / `TestDirPaneLoadErrorRetries` |
 | 目录树懒加载与展开/分行滚动 | `TestDirTreeRowToggle` / `TestSidebarScrollsDirTree` |
-| 从 diff 文件行定位到文件列表（树/平铺、滚动、选中、不重复菜单、不改主区） | `TestDirFileChain` / `TestDiffFileLocateInFileList` / `TestDiffFlatListLocateInFileList` / `TestLocateScrollsOffscreenRow` |
+| 从 diff 文件行定位到文件列表（树/平铺、居中滚动、选中、不重复菜单、不改主区） | `TestDirFileChain` / `TestDiffFileLocateInFileList` / `TestDiffFlatListLocateInFileList` / `TestLocateScrollsOffscreenRow` |
 | 删除/不存在文件不定位、加载中取消 | `TestDeletedFileHasNoLocateItem` / `TestLocateMissingFileClearsPending` / `TestLocatePendingCancelledOnSwitchBack` |
-| 隐藏不读目录（远程入口默认 diff）与远程轮询按视图激活 | `TestRemoteRootEnterWorkMode` / `TestRemotePollRefresh` |
-| 本地 watch 仅在文件视图激活时重读目录 | `TestHandleFsEventsReloadDirs` |
-| 右栏收起/展开、宽度保持、两页共用、卡片卸载 | `TestProjectSidebarCollapseToggle` |
+| 定位等待父目录刷新、异步落地后消费、失败清 pending | `TestLocateStaleCacheDoesNotSelectBeforeRefresh` / `TestLocateConsumesAfterAsyncDirLoads` / `TestLocateClearsPendingOnAncestorFailure` |
+| 隐藏不读目录（远程入口默认 diff）与远程轮询按视图激活/隐藏跳过 | `TestRemoteRootEnterWorkMode` / `TestRemotePollRefresh` |
+| 本地 watch 仅在文件视图激活时重读目录（隐藏跳过、切回刷新） | `TestHandleFsEventsReloadDirs` / `TestHiddenFileViewSkipsDirReload` |
+| 历史页不涉及文件视图 | `TestLeftSidebarViewSwitch` / `TestProjectSidebarCollapseToggle` |
+| 右栏收起/展开、宽度保持、两页共用、卡片卸载、Go 侧状态保留 | `TestProjectSidebarCollapseToggle` |
 | 收起后卡片侧逻辑不运行 | `TestCollapsedProjectSidebarSkipsStatusLoad` |
 | 顶栏最右按钮与最小窗口 | `TestTopBarOrder` / `TestProjectSidebarMinWindow` |
+| 左栏视图与右栏收起按 tab 运行态保留、重启不恢复 | `TestLeftViewAndRightCollapsedPerTabRuntime` |
+| 滚动条避让消费 ScrollbarGutter 令牌（含自定义主题） | `TestPanelHeadersFollowScrollbarGutterToken` / 各 `*ClearScrollbar` 用例 |

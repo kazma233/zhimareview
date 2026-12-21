@@ -11,6 +11,38 @@ import (
 	"zhimareview/internal/git"
 )
 
+// testGutter 返回测试默认主题（newWorkspaceTester 的浅色默认）下覆盖式
+// 滚动条的轨道宽，与 appTokens 的 ScrollbarGutter 同源。
+func testGutter() float32 {
+	return ui.ScrollbarStyle{}.Resolve(ui.LightTheme()).TrackWidth
+}
+
+// testThemeWithScrollbar 构造自定义滚动条宽度的浅色主题：TrackWidth 随之
+// 变化（ThumbWidth+6），用来验证视图确实消费 ScrollbarGutter 令牌而非硬编码。
+func testThemeWithScrollbar(width float32) *ui.Theme {
+	th := *ui.LightTheme()
+	th.ScrollbarWidth = width
+	return &th
+}
+
+// assertSymmetricGutter 断言内容相对容器的左右留白都等于默认轨道宽
+// （右侧同一段即覆盖式滚动条槽，左侧镜像同宽）。
+func assertSymmetricGutter(t *testing.T, what string, outer, inner ui.Rect) {
+	t.Helper()
+	assertSymmetricGutterFor(t, testGutter(), what, outer, inner)
+}
+
+// assertSymmetricGutterFor 按指定轨道宽断言左右对称留白。
+func assertSymmetricGutterFor(t *testing.T, gutter float32, what string, outer, inner ui.Rect) {
+	t.Helper()
+	if gap := outer.X + outer.W - (inner.X + inner.W); gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("%s right gutter = %.1f, want %.0f (bar track)", what, gap, gutter)
+	}
+	if gap := inner.X - outer.X; gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("%s left inset = %.1f, want %.0f (mirror of bar gutter)", what, gap, gutter)
+	}
+}
+
 // waitFor 轮询等待后台 goroutine 的效果落地（写盘、状态刷新）。
 func waitFor(t *testing.T, cond func() bool, timeout time.Duration, msg string) {
 	t.Helper()

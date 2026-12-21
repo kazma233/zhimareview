@@ -819,8 +819,9 @@ func TestLoadSidesUntrackedReadFailure(t *testing.T) {
 	}
 }
 
-// 远程轮询一轮：打开的文件重读、已加载目录重读、改动重采集发起；
-// 本地工作区轮询是 no-op。
+// 远程轮询一轮：打开的文件重读、文件列表视图激活时已加载目录重读、改动
+// 重采集发起；文件视图隐藏时跳过目录重读，切回时统一刷新；本地工作区轮询
+// 是 no-op。
 func TestRemotePollRefresh(t *testing.T) {
 	f := &fakeFS{
 		home: "/home/tester",
@@ -878,6 +879,55 @@ func TestRemotePollRefresh(t *testing.T) {
 	after := ws.dirs.cache["ssh://u@h:2222/home/tester"]
 	if len(after) != len(cached) || (len(cached) > 0 && &after[0] != &cached[0]) {
 		t.Error("unchanged content must not replace the cached entries")
+	}
+
+	// 文件视图隐藏时轮询跳过目录重读；打开的文件仍重读，切回文件视图
+	// 统一刷新根与已展开缓存目录。
+	ws.setLeftView(leftViewDiff)
+	hiddenDirs, hiddenFiles := f.dirReads, f.fileReads
+	f.dirs["/home/tester/src"] = []fsx.Entry{fdir("main"), fdir("fresh")}
+	ws.pollRefresh("ssh://u@h:2222/home/tester")
+	if f.dirReads != hiddenDirs {
+		t.Errorf("hidden file view reloaded dirs on remote poll: reads %d -> %d", hiddenDirs, f.dirReads)
+	}
+	if f.fileReads <= hiddenFiles {
+		t.Error("open file should still be reread by remote poll while file view hidden")
+	}
+	beforeShow := f.dirReads
+	ws.setLeftView(leftViewFiles)
+	if f.dirReads <= beforeShow {
+		t.Error("switching back to file view did not refresh directories")
+	}
+	fresh := false
+	for _, e := range ws.dirs.cache["ssh://u@h:2222/home/tester/src"] {
+		if e.name == "fresh" {
+			fresh = true
+		}
+	}
+	if !fresh {
+		t.Fatalf("expanded subdir cache not refreshed on switch back: %+v", ws.dirs.cache["ssh://u@h:2222/home/tester/src"])
+	}
+
+	// 历史页不算文件视图激活：远程轮询跳过目录重读，切回工作区统一刷新。
+	ws.setMainTab(1)
+	f.dirs["/home/tester/src"] = []fsx.Entry{fdir("main"), fdir("fresh"), fdir("history-late")}
+	historyDirs := f.dirReads
+	ws.pollRefresh(ws.root)
+	if f.dirReads != historyDirs {
+		t.Errorf("history page reloaded dirs on remote poll: reads %d -> %d", historyDirs, f.dirReads)
+	}
+	ws.setMainTab(0)
+	if f.dirReads <= historyDirs {
+		t.Error("returning to workspace file view did not refresh directories")
+	}
+	historyFresh := false
+	for _, e := range ws.dirs.cache["ssh://u@h:2222/home/tester/src"] {
+		if e.name == "history-late" {
+			historyFresh = true
+		}
+	}
+	if !historyFresh {
+		t.Fatalf("expanded subdir cache not refreshed on return to workspace: %+v", ws.dirs.cache["ssh://u@h:2222/home/tester/src"])
 	}
 }
 

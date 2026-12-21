@@ -152,10 +152,13 @@ func TestHistoryCommitListClearsScrollbar(t *testing.T) {
 	if !ok {
 		t.Fatalf("commit row missing: %v", tt.AccessAll())
 	}
-	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	gutter := testGutter()
 	listRight := list.Bounds.X + list.Bounds.W
 	if gap := listRight - (row.Bounds.X + row.Bounds.W); gap < gutter-0.5 {
 		t.Errorf("commit row gutter = %.1f, want >= %.0f (bar track)", gap, gutter)
+	}
+	if gap := row.Bounds.X - list.Bounds.X; gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("commit row left inset = %.1f, want %.0f (mirror of bar gutter)", gap, gutter)
 	}
 	date, ok := tt.Find("2026-11-16")
 	if !ok {
@@ -227,7 +230,7 @@ func TestHistoryDetailClearsScrollbar(t *testing.T) {
 	if !foundScroll {
 		t.Fatalf("detail scroll view missing: %v", tt.AccessAll())
 	}
-	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	gutter := testGutter()
 	scrollRight := scroll.Bounds.X + scroll.Bounds.W
 	if gap := scrollRight - (ed.Bounds.X + ed.Bounds.W); gap < gutter-0.5 {
 		t.Errorf("detail diff right gap = %.1f, want >= %.0f (bar track)", gap, gutter)

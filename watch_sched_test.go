@@ -172,7 +172,8 @@ func TestHandleFsEventsReloadDiffAppliesChange(t *testing.T) {
 	}
 }
 
-// 目录模式：目录级 hint 命中已加载目录 → 重读缓存并重建行（新增文件入行）。
+// 目录模式：目录级 hint 命中已加载目录 → 重读缓存并重建行（新增文件入行）；
+// 文件视图隐藏时跳过重读，切回文件视图统一刷新。
 func TestHandleFsEventsReloadDirs(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	// 与 readDirEntries 的条目链同风格（root 派生的 / 分隔）：filepath.Join
@@ -204,6 +205,28 @@ func TestHandleFsEventsReloadDirs(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("new.txt not in rows after dir reload: %+v", ws.dirs.rows)
+	}
+
+	// 切回 diff 隐藏文件视图：目录级 hint 不再重读缓存。
+	ws.setLeftView(leftViewDiff)
+	if err := os.WriteFile(filepath.Join(sub, "hidden.txt"), []byte("z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws.handleFsEvents(root, []string{"sub"})
+	hasCached := func() bool {
+		for _, e := range ws.dirs.cache[sub] {
+			if e.name == "hidden.txt" {
+				return true
+			}
+		}
+		return false
+	}
+	if hasCached() {
+		t.Fatal("hidden file view reloaded dirs on local watch hint")
+	}
+	ws.setLeftView(leftViewFiles)
+	if !hasCached() {
+		t.Fatalf("switching back to file view did not refresh expanded dir: %+v", ws.dirs.cache[sub])
 	}
 }
 

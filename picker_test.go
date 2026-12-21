@@ -71,16 +71,7 @@ func TestPickerRecentRowsClearScrollbar(t *testing.T) {
 	if !found {
 		t.Fatalf("recent row missing: %v", tt.AccessAll())
 	}
-	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
-	scrollRight := scroll.Bounds.X + scroll.Bounds.W
-	rightGap := scrollRight - (row.Bounds.X + row.Bounds.W)
-	leftGap := row.Bounds.X - scroll.Bounds.X
-	if rightGap < gutter-0.5 || rightGap > gutter+0.5 {
-		t.Errorf("recent row right gutter = %.1f, want %.0f (bar track)", rightGap, gutter)
-	}
-	if leftGap < gutter-0.5 || leftGap > gutter+0.5 {
-		t.Errorf("recent row left inset = %.1f, want %.0f (mirror of bar gutter)", leftGap, gutter)
-	}
+	assertSymmetricGutter(t, "recent row", scroll.Bounds, row.Bounds)
 }
 
 // 最近目录异步落地后入口页要自己补列表，不需要切走再切回。

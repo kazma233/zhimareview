@@ -256,9 +256,9 @@ func TestDirPickerVisibleDirsOnly(t *testing.T) {
 	}
 }
 
-// 行卡片让出右侧滚动条列：框架把滚动条画在 List 框右缘、盖在行上
-// （overlay 口径），列表右内边距 = 整条轨道宽，且由卡片右侧内边距换出
-// （卡片右侧内边距 0），条贴卡片右缘、不裁行边框。
+// 行卡片左右对称让出滚动条列：框架把滚动条画在 List 框右缘、盖在行上
+// （overlay 口径），列表右内边距 = 整条轨道宽，卡片左侧镜像同宽（由卡片
+// 左侧内边距承担），条贴卡片右缘、不裁行边框。
 func TestDirPickerRowsClearScrollbar(t *testing.T) {
 	f := &fakeFS{
 		home: "/home/u",
@@ -280,11 +280,14 @@ func TestDirPickerRowsClearScrollbar(t *testing.T) {
 	// 轨道宽 = ThumbWidth+6 = 12（默认主题）。行右缘到卡片右缘恰好
 	// 轨道宽 + 卡片 1px 边框（边框把 List 框缘往内推 1）：修复前只有
 	// 卡片内边距（Space(3.5)），滚动条压在行上；留白超出轨道宽则是
-	// 右边无谓加宽（右侧内边距没归零）
-	barZone := ui.ScrollbarStyle{}.Resolve(nil).ThumbWidth + 6 + 1
-	gutter := card.X + card.W - (row.Bounds.X + row.Bounds.W)
-	if diff := gutter - barZone; diff < -0.5 || diff > 0.5 {
-		t.Errorf("row gutter to card right = %.1f, want = %.0f (bar track + border)", gutter, barZone)
+	// 右边无谓加宽（右侧内边距没归零）。左侧镜像同宽，不显不对称。
+	barZone := testGutter() + 1
+	rightGutter := card.X + card.W - (row.Bounds.X + row.Bounds.W)
+	if diff := rightGutter - barZone; diff < -0.5 || diff > 0.5 {
+		t.Errorf("row gutter to card right = %.1f, want = %.0f (bar track + border)", rightGutter, barZone)
+	}
+	if leftInset := row.Bounds.X - card.X; leftInset < barZone-0.5 || leftInset > barZone+0.5 {
+		t.Errorf("row inset from card left = %.1f, want = %.0f (mirror of bar track + border)", leftInset, barZone)
 	}
 }
 

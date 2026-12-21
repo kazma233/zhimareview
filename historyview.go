@@ -48,10 +48,10 @@ func (ws *workspace) historyView() {
 	ui.Split(ws.hist.splitSig, func() {
 		// 左列：搜索 + 固定表头 + 列表
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			// 工具行：搜索 + merge 开关。左右 12 与下方表头/列表的对称内边距
-			// 对齐（右侧同段兼作覆盖式滚动条槽），搜索框 Grow 吃掉剩余宽度，
-			// 过滤开关钉在行尾；上下各 6 呼吸空隙，与表头不贴死
-			ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Padding(6, 12, 6, 12), s.Gap(10), s.Align(s.Center)).Children(func() {
+			// 工具行：搜索 + merge 开关。左右 ScrollbarGutter 与下方表头/列表
+			// 的对称内边距对齐（右侧同段兼作覆盖式滚动条槽），搜索框 Grow 吃掉
+			// 剩余宽度，过滤开关钉在行尾；上下各 6 呼吸空隙，与表头不贴死
+			ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Padding(6, tk.ScrollbarGutter, 6, tk.ScrollbarGutter), s.Gap(10), s.Align(s.Center)).Children(func() {
 				query := ui.NewSignal(ws.hist.query)
 				search := ui.SearchField(query).Placeholder("搜索标题 / 作者 / hash").
 					OnChange(func() {

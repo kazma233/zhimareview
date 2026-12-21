@@ -66,13 +66,17 @@
   （文件/diff 互斥，图标表达期望结果而非当前视图：diff 视图显示文件图标、文件视图
   显示 diff 图标，tooltip 指向目标）；diff 内原有树/列表布局图标保留且可反复点击。文件列表视图不显示时完全不挂载（`ui.Show` 只执行激活
   分支，不建列表/空态/信号订阅），目录首读与 watch/poll 重读按激活态收口
-  （`dirViewVisible`/`ensureDirView`/`dirReloadTargets`）：默认 diff 不读目录，
-  切到文件视图时首读根或刷新根与已展开缓存目录，隐藏期间不读盘；可复用的目录
+  （`dirViewVisible`/`ensureDirView`/`dirReloadTargets`）：默认 diff 与提交历史页
+  不读目录（`dirViewVisible` 含工作区页判定 `mainTab == 0`），切到文件视图时
+  首读根或按 `dirReloadTargets` 刷新根与已展开缓存目录（根带失败标记的旧缓存
+  也刷新；根加载在途时仍刷新其余已展开缓存目录），隐藏期间不读盘，从历史页
+  返回工作区经 `enterMainTab` 调 `ensureDirView` 统一刷新；可复用的目录
   缓存/行/状态聚合仍由 `dirPane` 统一维护，共享 `changes` 派生不按视图复制
   （不是无脑全关数据逻辑）。文件列表视图只在工作区页，历史页不涉及（保持提交
   列表/详情，删除「历史页点文件自动切回」旧行为）。右栏只剩项目卡，跨两页常驻；
   顶栏「工作区 / 提交历史」那行最右新增图标按钮（文案随状态「隐藏项目栏/显示
-  项目栏」），写独立 `rightCollapsedSig` 绑外层 `Split.Second().Collapsed(...)`
+  项目栏」），同步镜像 `rightCollapsed` 并写独立 `rightCollapsedSig` 绑外层
+  `Split.Second().Collapsed(...)`
   （隐藏右栏与分隔条、保留 `rightSizeSig` 宽度，展开恢复原宽度）；右栏内容再套
   `ui.Show(!collapsed)`，收起时卡片子树不挂载（卡片 Watch/状态补读停止），展开
   重新挂载并保留 Go 侧状态（当前项目/滚动/结果）。去掉项目卡与文件树的上下
@@ -80,7 +84,8 @@
   按钮。同日补充：diff 列表文件行右键「在文件列表中定位」——切左栏到文件列表，
   按 `dirFileChain` 展开祖先并按需加载/刷新目录，目标行出现后 `List.ScrollTo`
   居中并选中该行；不打开/不关闭主区 diff，文件树自身菜单不重复，git 状态 D
-  不提供入口；父目录刷新后仍不存在、祖先读取失败、换根/切回 diff 时清 pending。
+  不提供入口；父目录刷新落地前不消费旧缓存行，祖先读取失败优先于旧行清
+  pending，父目录刷新后仍不存在、换根/切回 diff 时清 pending。
   BDD 见 docs/context/bdd-sidebar.md。
 - **日志、设置与诊断（2026-12-21）**：默认开启落盘日志到
   `mygo.App.Path(mygo.PathLogs)/zhimareview.log`（JSON Lines + slog），
@@ -400,7 +405,8 @@
   窗口级）；模态在完成前被收起时失败仍回落错误弹窗，避免静默；正常完成时
   错误只留模态，关闭即视为已读，不点未读红点。`dialog.go` 的 `showDialog`
   统一标题/副标题、分隔线、正文与底部动作，`dialogCard` 统一正文滚动卡片
-  （Surface 底 + 内边距，右侧留 14px 给覆盖式滚动条）；`errDialog` 与
+  （Surface 底 + 内边距，水平内边距取 `Space(3.5)` 与 `ScrollbarGutter` 的
+  较大值，右侧给覆盖式滚动条让位）；`errDialog` 与
   `fetchAllDialog` 共用。间距统一走 `tokens.Space(n)`，`SpaceUnit` 在
   `appTokens` 归一（主题未设时 4 DIP）。
 
@@ -484,8 +490,8 @@
   「顶栏统计 + 侧栏二选一（diff 列表/目录列表）」改为固定三栏：diff 列表（左）｜
   主区（中）｜目录树（右）。（2026-12-21 修订：目录树移回工作区左栏，与 diff
   视图以头行切换二选一；右栏改为仅项目卡可收起，见上方新决策条目。）目录树常驻，`sidebarTab` 侧栏模式与 `sidebarSize`
-  删除，左右宽度改由 `leftSize`/`rightSize` 持有（外层 Split 绑左栏，内层
-  `SplitSecond` 绑右栏）。顶栏顺序：页面切换 + 分组线 + 搜索/全部 fetch/刷新
+  删除，左右宽度改由 `leftSize`/`rightSize` 持有（外层 `Split.Second()` 绑
+  右栏，内层 `Split` 绑左栏）。顶栏顺序：页面切换 + 分组线 + 搜索/全部 fetch/刷新
   靠左，完整路径随其后（与动作组用分组线隔开，远离窗口右侧控制按钮，tooltip
   不被遮挡）；三个图标
   统一 24px 点击区、15px 墨迹（12px 正文的 1.25 倍，描边 1.5px），hover 时

@@ -65,9 +65,10 @@ type workspace struct {
 	root   string
 	recent []string
 	// leftView 是工作区左栏当前视图：默认 diff，文件列表视图按需挂载。
-	// leftViewSig 驱动左栏头行与内容局部切换，不 bump 整页。
-	leftView    string
-	leftViewSig *ui.Signal[string]
+	// 镜像同步供业务逻辑/测试读取；leftViewSig 驱动左栏头行与内容局部切换，
+	// 不 bump 整页。
+	leftView    leftViewKind
+	leftViewSig *ui.Signal[leftViewKind]
 	// rightCollapsed 是右栏项目区是否收起；镜像同步供测试/逻辑读取，
 	// rightCollapsedSig 绑外层 Split.Collapsed 与顶栏切换按钮。
 	rightCollapsed    bool
@@ -158,10 +159,12 @@ type workspace struct {
 	dialRemote func(*fsx.Remote, string, bool) (fsx.FS, error)
 }
 
-// 左栏视图常量：默认 diff；文件列表视图只在激活时挂载与读取目录。
+// leftViewKind 是工作区左栏视图：默认 diff；文件列表视图只在激活时挂载与读取目录。
+type leftViewKind string
+
 const (
-	leftViewDiff  = "diff"
-	leftViewFiles = "files"
+	leftViewDiff  leftViewKind = "diff"
+	leftViewFiles leftViewKind = "files"
 )
 
 // newWorkspace 构造初始 workspace（选择态）。侧栏选区经 newSelList
@@ -186,31 +189,52 @@ func newWorkspace(app *application) *workspace {
 		diffv:             diffPane{ed: &editor.DiffState{}},
 		tree:              changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
 		hist:              historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
-		dirs:              dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
-		search:            searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
-		projects:          repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
-		fetchAll:          fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
-		dirPick:           dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
-		connect:           connectPane{rev: ui.NewSignal(0)},
-		fs:                fsx.NewLocal(),
+		dirs: dirPane{
+			rev:      ui.NewSignal(0),
+			cache:    map[string][]fsEntry{},
+			loading:  map[string]bool{},
+			fail:     map[string]string{},
+			expanded: map[string]bool{},
+			rowsSig:  ui.NewSignalFunc([]sideRow(nil), nil),
+			list:     newSelList(),
+		},
+		search:   searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		projects: repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
+		fetchAll: fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
+		dirPick:  dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
+		connect:  connectPane{rev: ui.NewSignal(0)},
+		fs:       fsx.NewLocal(),
 	}
 }
 
-// setMainTab 同时更新镜像、Tabs 选中信号并重建视图。
+// setMainTab 同步页面状态与 Tabs 信号；页面切换副作用也走 enterMainTab，
+// 与 UI Tabs 触发的 Watch 共用同一条路径。
 func (ws *workspace) setMainTab(v int) {
-	ws.mainTab = v
+	ws.enterMainTab(v)
 	ws.mainTabSig.Set(v)
+}
+
+// enterMainTab 应用页面切换：进历史页标记当前卡片滚入视区；回到工作区且
+// 左栏为文件列表视图时统一激活目录刷新（历史页期间文件视图按隐藏处理，
+// watch/poll 不重读目录）。
+func (ws *workspace) enterMainTab(v int) {
+	prev := ws.mainTab
+	ws.mainTab = v
 	if v == 1 {
 		ws.projects.reveal = true
 		bumpSig(&ws.projects.rev)
 		// 卡片列表按结构信号重造；reveal 需要现有卡片重新执行滚入视区。
 		bumpSig(&ws.projects.structureRev)
+		return
+	}
+	if prev != v {
+		ws.ensureDirView()
 	}
 }
 
 // setLeftView 切换左栏视图：默认 diff 不读取目录，切到文件视图时才激活
 // 目录数据（隐藏分支不构建，见 leftSidebarView）。
-func (ws *workspace) setLeftView(view string) {
+func (ws *workspace) setLeftView(view leftViewKind) {
 	if ws.leftView == view {
 		return
 	}
@@ -421,7 +445,7 @@ func (ws *workspace) sidebarToggleView(tk tokens) {
 // panelHeader 是侧栏面板头行：归属标识 + 范围统计。stats 是绑定函数，
 // 可在里面读面板 rev（扫描态与计数随扫描完成更新）；tail 是行尾控件。
 func panelHeader(tk tokens, label string, stats func() string, tail func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(3)), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.ScrollbarGutter, 0, tk.ScrollbarGutter), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		ui.Text(label).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 		if stats != nil {
 			ui.Text(stats).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
@@ -466,7 +490,7 @@ func (ws *workspace) leftSidebarView() {
 // leftSidebarHeader 统一左栏头行：文件视图只显示标识与视图切换；diff 视图
 // 带改动统计与树/列表布局图标（既有可反复点击切换契约不变）。
 func (ws *workspace) leftSidebarHeader(tk tokens) {
-	ui.DynamicOn(ws.leftViewSig.Get, func(view string) {
+	ui.DynamicOn(ws.leftViewSig.Get, func(view leftViewKind) {
 		if view == leftViewFiles {
 			panelHeader(tk, "文件", nil, func() { leftViewToggle(ws) })
 			return
@@ -529,7 +553,7 @@ func (ws *workspace) renderDirPane() {
 		return !failed && len(rows) > 0
 	}, func() {
 		list := treeList(&ws.dirs.list, "dir-tree", ws.dirs.rowsSig, ws.dirs.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr, false), nil)
+			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr), nil)
 		}, func(sr sideRow) {
 			if sr.branch {
 				ws.toggleDir(sr.id)
@@ -537,11 +561,9 @@ func (ws *workspace) renderDirPane() {
 				ws.openFile(sr.id)
 			}
 		})
-		// 从 diff 右键定位：等这一帧把加载后的行集与 List 布局好，再滚到
-		// 目标行并选中；pending 在行未出现时保留，出现后一次消费清空。
-		if ws.dirs.locate != "" {
-			ui.AfterFrame(func() { ws.consumeDirLocate(list) })
-		}
+		// AfterFrame 在分支存活期间每帧运行；目录的异步加载/刷新落地后，
+		// 目标行出现即由 consume 滚动并选中，无 pending 时 consume 直接返回。
+		ui.AfterFrame(func() { ws.consumeDirLocate(list) })
 	}, func() {
 		ui.DynamicOn(ws.dirs.rev.Get, func(int) {
 			switch {
@@ -580,7 +602,7 @@ func (ws *workspace) renderDiffPane() {
 					if sr.header {
 						ws.toggleGroup(sr.id)
 					}
-				}, ws.rowMenu(sr, true), nil)
+				}, ws.diffRowMenu(sr), nil)
 			}, func(sr sideRow) {
 				// 列表布局只有组标题与叶子行；文件行 id 与树文件行同 id（fileID），
 				// 经 tree.index 取改动，不依赖 flat 下标与行集对齐
@@ -600,7 +622,7 @@ func (ws *workspace) renderDiffPane() {
 					} else {
 						ws.toggleChange(sr.id)
 					}
-				}, ws.rowMenu(sr, true), nil)
+				}, ws.diffRowMenu(sr), nil)
 			}, func(sr sideRow) {
 				switch {
 				case sr.header:
@@ -663,12 +685,7 @@ func (ws *workspace) view() {
 		if v == ws.mainTab {
 			return
 		}
-		if v == 1 {
-			ws.projects.reveal = true
-			bumpSig(&ws.projects.rev)
-			bumpSig(&ws.projects.structureRev)
-		}
-		ws.mainTab = v
+		ws.enterMainTab(v)
 	})
 	switch ws.mode {
 	case "work":

@@ -601,23 +601,27 @@ func (ws *workspace) searchOverlay() {
 			).Children(func() {
 				// 输入行走框架 SearchField：放大镜、清空钮与 Esc 清词都由它提供。
 				// 清空钮只在有词时出现；Esc 先清词，空框再按 Esc 才交给 Dialog 关闭。
-				query := ui.NewSignal(ws.search.query)
-				inp := ui.SearchField(query)
-				inp.Placeholder("搜索文件 / 目录，回车搜内容")
-				inp.Label("全局搜索 搜索文件 / 目录，回车搜内容")
-				inp.Style(s.Width(s.Fill), s.Height(32))
-				inp.Key("global-search")
-				inp.OnChange(func() {
-					ws.search.query = query.Peek()
-					ws.onSearchQueryChanged()
+				// 输入行与下方结果列表共用左右对称 ScrollbarGutter 内边距，搜索框与
+				// 结果行左右对齐（右侧同一段即覆盖式滚动条槽）。
+				ui.Row().Style(s.Width(s.Fill), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+					query := ui.NewSignal(ws.search.query)
+					inp := ui.SearchField(query)
+					inp.Placeholder("搜索文件 / 目录，回车搜内容")
+					inp.Label("全局搜索 搜索文件 / 目录，回车搜内容")
+					inp.Style(s.Width(s.Fill), s.Height(32))
+					inp.Key("global-search")
+					inp.OnChange(func() {
+						ws.search.query = query.Peek()
+						ws.onSearchQueryChanged()
+					})
+					inp.OnSubmit(func() {
+						ws.runContentSearch()
+					})
+					if ws.search.focus {
+						ws.search.focus = false
+						inp.Focus()
+					}
 				})
-				inp.OnSubmit(func() {
-					ws.runContentSearch()
-				})
-				if ws.search.focus {
-					ws.search.focus = false
-					inp.Focus()
-				}
 				// 结果区占满剩余高度：Modal 面板只由内容撑，不定高会被空态收扁、
 				// 多结果无限撑高；treeList 的 List 自己滚动。
 				ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {

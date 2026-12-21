@@ -65,7 +65,7 @@ func TestSidebarFolderIconPainted(t *testing.T) {
 }
 
 // 计数列必须固定贴行右缘，不随深度左移成锯齿（Outline 时代的对齐契约）；
-// 列的绝对位置含滚动条避让带（行右 padding = 轨道宽，见 sideRowView）。
+// 列的绝对位置含滚动条避让带（左右对称 ScrollbarGutter 内边距由 treeList 的 List 承担）。
 func TestSidebarCountColumnAligned(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")

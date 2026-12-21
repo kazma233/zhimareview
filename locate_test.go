@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
 
@@ -118,8 +121,8 @@ func TestDiffFileLocateInFileList(t *testing.T) {
 			t.Errorf("dir %q not loaded: cache=%v", dir, ws.dirs.cache)
 		}
 	}
-	if ws.dirs.locate != "" {
-		t.Errorf("locate pending not consumed: %q", ws.dirs.locate)
+	if ws.dirs.locate.target != "" {
+		t.Errorf("locate pending not consumed: %q", ws.dirs.locate.target)
 	}
 	if got := ws.dirs.list.sel.Peek(); got != target {
 		t.Errorf("selected = %q, want %q", got, target)
@@ -244,8 +247,8 @@ func TestLocateMissingFileClearsPending(t *testing.T) {
 	if ws.leftView != leftViewFiles {
 		t.Fatalf("leftView = %q, want files", ws.leftView)
 	}
-	if ws.dirs.locate != "" {
-		t.Errorf("stale pending locate = %q, want cleared when file absent", ws.dirs.locate)
+	if ws.dirs.locate.target != "" {
+		t.Errorf("stale pending locate = %q, want cleared when file absent", ws.dirs.locate.target)
 	}
 	if got := ws.dirs.list.sel.Peek(); got != "" {
 		t.Errorf("selected = %q, want none for missing file", got)
@@ -263,6 +266,12 @@ func TestLocateScrollsOffscreenRow(t *testing.T) {
 	write(t, root+"/zdir/target.txt", "v1\nv2\n")
 	for i := range 60 {
 		if err := os.MkdirAll(fmt.Sprintf("%s/d%02d", root, i), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 目标行之后留足行数，ScrollTo(Center) 才有空间把目标放到视区中部而不是贴底。
+	for i := range 30 {
+		if err := os.MkdirAll(fmt.Sprintf("%s/zz%02d", root, i), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -287,8 +296,8 @@ func TestLocateScrollsOffscreenRow(t *testing.T) {
 	tt.Frame()
 
 	target := root + "/zdir/target.txt"
-	if ws.dirs.locate != "" {
-		t.Fatalf("locate pending not consumed: %q", ws.dirs.locate)
+	if ws.dirs.locate.target != "" {
+		t.Fatalf("locate pending not consumed: %q", ws.dirs.locate.target)
 	}
 	if got := ws.dirs.list.sel.Peek(); got != target {
 		t.Errorf("selected = %q, want target", got)
@@ -299,6 +308,124 @@ func TestLocateScrollsOffscreenRow(t *testing.T) {
 	}
 	if row.X+row.W > ws.leftSizeSig.Peek()+1 || row.Y < 0 || row.Y+row.H > 800 {
 		t.Errorf("target row bounds = %+v, want visible in left pane", row)
+	}
+	list, ok := tt.AccessByRole(ui.RoleList, "")
+	if !ok {
+		t.Fatalf("file list missing: %v", tt.AccessAll())
+	}
+	rowCenter := row.Y + row.H/2
+	listCenter := list.Bounds.Y + list.Bounds.H/2
+	if d := abs32(rowCenter - listCenter); d > 2 {
+		t.Errorf("target row center y = %.1f, want list viewport center %.1f (d=%.1f)", rowCenter, listCenter, d)
+	}
+}
+
+// 旧缓存里还有目标文件但磁盘已删除：异步刷新落地前不能选中旧行；刷新
+// 落地后清空 pending，不选中幽灵行。
+func TestLocateStaleCacheDoesNotSelectBeforeRefresh(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	write(t, root+"/gone.txt", "x")
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+	ws.setLeftView(leftViewFiles)
+	ws.setLeftView(leftViewDiff)
+	if entries := ws.dirs.cache[root]; len(entries) == 0 {
+		t.Fatal("setup cache missing")
+	}
+	if err := os.Remove(root + "/gone.txt"); err != nil {
+		t.Fatal(err)
+	}
+	q := &testQueue{}
+	ws.post = q.post
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+
+	target := root + "/gone.txt"
+	ws.locateFileInList(target)
+	tt.Frame()
+	tt.Frame()
+	if ws.dirs.locate.target == "" {
+		t.Fatal("pending locate consumed before parent refresh landed")
+	}
+	if got := ws.dirs.list.sel.Peek(); got != "" {
+		t.Fatalf("selected stale row before refresh: %q", got)
+	}
+	waitFor(t, func() bool { return q.pending() > 0 }, 5*time.Second, "dir reload not queued")
+	q.drain()
+	tt.Frame()
+	tt.Frame()
+	if ws.dirs.locate.target != "" {
+		t.Fatalf("pending locate not cleared after refresh: %q", ws.dirs.locate.target)
+	}
+	if got := ws.dirs.list.sel.Peek(); got != "" {
+		t.Fatalf("selected missing file after refresh: %q", got)
+	}
+}
+
+// 目录异步加载逐层落地：首帧时目标行还不存在，后续行集更新后定位仍必须
+// 被消费并滚动/选中目标（不能只在视图挂载时注册一次 AfterFrame）。
+func TestLocateConsumesAfterAsyncDirLoads(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	target := root + "/deep/dir/target.txt"
+	write(t, target, "x")
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+	// 预加载根与 deep（保留含部分的旧行），deep/dir 留给定位时异步加载。
+	ws.setLeftView(leftViewFiles)
+	ws.toggleDir(root + "/deep")
+	ws.setLeftView(leftViewDiff)
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	q := &testQueue{}
+	ws.post = q.post
+	ws.locateFileInList(target)
+	for range 5 {
+		tt.Frame()
+	}
+	if ws.dirs.locate.target == "" {
+		t.Fatal("pending locate consumed before target row existed")
+	}
+	waitFor(t, func() bool { return q.pending() >= 2 }, 5*time.Second, "async dir loads not queued")
+	q.drain()
+	for range 4 {
+		tt.Frame()
+	}
+	if ws.dirs.locate.target != "" {
+		t.Fatalf("pending locate stuck after async dir loads landed: %q", ws.dirs.locate.target)
+	}
+	if got := ws.dirs.list.sel.Peek(); got != target {
+		t.Fatalf("selected = %q, want target %q", got, target)
+	}
+}
+
+// 祖先目录刷新失败：即使旧缓存行里仍有目标文件，也必须清空 pending。
+func TestLocateClearsPendingOnAncestorFailure(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	target := root + "/deep/dir/app.go"
+	write(t, target, "x")
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+	ws.setLeftView(leftViewFiles)
+	ws.toggleDir(root + "/deep")
+	ws.toggleDir(root + "/deep/dir")
+	ws.setLeftView(leftViewDiff)
+
+	ws.locateFileInList(target)
+	if ws.dirs.locate.target == "" {
+		t.Fatal("setup: locate pending not set")
+	}
+	ws.applyDir(root+"/deep/dir", dirLoadResult{err: errors.New("boom")})
+	if ws.dirs.locate.target != "" {
+		t.Fatalf("pending locate kept despite ancestor read failure: %q", ws.dirs.locate.target)
 	}
 }
 
@@ -318,15 +445,15 @@ func TestLocatePendingCancelledOnSwitchBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if ws.leftView != leftViewFiles || ws.dirs.locate == "" {
-		t.Fatalf("before cancel: leftView=%q locate=%q", ws.leftView, ws.dirs.locate)
+	if ws.leftView != leftViewFiles || ws.dirs.locate.target == "" {
+		t.Fatalf("before cancel: leftView=%q locate=%q", ws.leftView, ws.dirs.locate.target)
 	}
 	if err := tt.Click("切换左栏视图"); err != nil {
 		t.Fatalf("switch back to diff: %v", err)
 	}
 	tt.Frame()
-	if ws.leftView != leftViewDiff || ws.dirs.locate != "" {
-		t.Fatalf("after cancel: leftView=%q locate=%q", ws.leftView, ws.dirs.locate)
+	if ws.leftView != leftViewDiff || ws.dirs.locate.target != "" {
+		t.Fatalf("after cancel: leftView=%q locate=%q", ws.leftView, ws.dirs.locate.target)
 	}
 	for i := 0; i < 6; i++ {
 		q.drain()
