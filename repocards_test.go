@@ -310,6 +310,40 @@ func TestProjectCardsLoadBranchStatus(t *testing.T) {
 	}
 }
 
+// 项目卡滚动条不压卡片：滚动容器让出轨道宽，卡面与内部控件在其左侧。
+func TestProjectCardsClearScrollbar(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
+	ws.activeRepo = ws.repos[0].Path
+	ws.rebuildDerived()
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	scroll, ok := tt.AccessByRole(ui.RoleScroll, "")
+	if !ok {
+		t.Fatalf("project cards scroll view missing: %v", tt.AccessAll())
+	}
+	fetch, ok := tt.AccessNamed("fetch a")
+	if !ok {
+		t.Fatalf("card fetch button missing: %v", tt.AccessAll())
+	}
+	const cardPadRight, cardPadLeft float32 = 8, 10 // 卡片右/左内边距 Space(2)、Space(2.5)
+	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	if gap := scroll.Bounds.X + scroll.Bounds.W - (fetch.Bounds.X + fetch.Bounds.W); gap < gutter+cardPadRight-0.5 || gap > gutter+cardPadRight+0.5 {
+		t.Errorf("card right gap = %.1f, want %.0f (card padding + bar track)", gap, gutter+cardPadRight)
+	}
+	selectArea, ok := tt.AccessNamed("项目 a")
+	if !ok {
+		t.Fatalf("card select area missing: %v", tt.AccessAll())
+	}
+	if gap := selectArea.Bounds.X - scroll.Bounds.X; gap < gutter+cardPadLeft-0.5 || gap > gutter+cardPadLeft+0.5 {
+		t.Errorf("card left inset = %.1f, want %.0f (mirror of card padding + bar track)", gap, gutter+cardPadLeft)
+	}
+}
+
 // 进入历史页时把当前项目卡滚入可视区（卡片多时最后一张仍可见）。
 func TestProjectCardsRevealActiveOnHistoryEntry(t *testing.T) {
 	ws := newWorkspace(nil)

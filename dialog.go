@@ -57,10 +57,11 @@ func showDialog(open *ui.Signal[bool], o dialogOptions) {
 }
 
 // dialogCard 是模态正文的滚动卡片：Surface 底、圆角边框、内边距；
-// 右侧留 14px 给覆盖式滚动条，正文不会画到滚动条下面。
+// 右侧留覆盖式滚动条轨道宽（水平内边距取 14 与轨道宽的较大值），
+// 正文不会画到滚动条下面。
 func dialogCard(key string, maxHeight float32, body func()) {
 	tk := appTokens()
-	ui.ScrollView().Key(key).Style(s.Width(s.Fill), s.MaxHeight(maxHeight), s.Padding(tk.Space(3), tk.Space(3.5)), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
+	ui.ScrollView().Key(key).Style(s.Width(s.Fill), s.MaxHeight(maxHeight), s.Padding(tk.Space(3), max(tk.Space(3.5), tk.ScrollbarGutter)), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
 		Children(body)
 }
 

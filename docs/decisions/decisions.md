@@ -383,6 +383,20 @@
   `fetchAllDialog` 共用。间距统一走 `tokens.Space(n)`，`SpaceUnit` 在
   `appTokens` 归一（主题未设时 4 DIP）。
 
+- **滚动条避让与对称留白（2026-12-21）**：MyGo 的 `ScrollView` / `List` 滚动条
+  是覆盖式（默认 6 DIP thumb、12 DIP 轨道，不占布局；`ScrollbarInsets` 只让开
+  浮动 chrome，无 CSS `scrollbar-gutter` 等价 API），框架自身
+  `Table.barRoom` / `editor.trackWidth` 均按轨道宽在内容末尾预留（AppKit
+  overlay scroller 口径）。应用收拢为主题令牌
+  `ScrollbarGutter = ScrollbarStyle.Resolve(theme).TrackWidth`，统一作为滚动
+  内容区的**左右对称内边距**：右侧同段即滚动条槽，左侧镜像同宽；标题/搜索框/
+  表头/工具行/面板头行共用同一边距对齐，避免只在右侧让位显不对称。覆盖最近
+  目录、提交列表与详情、项目卡、树/搜索列表、目录选择器；测试
+  `TestPickerRecentRowsClearScrollbar`、`TestHistoryCommitListClearsScrollbar`、
+  `TestHistoryDetailClearsScrollbar`、`TestProjectCardsClearScrollbar`、
+  `TestSearchRowsClearScrollbar` 钉住左右对称，`TestDirPickerRowsClearScrollbar`
+  继续覆盖目录选择器。
+
 - **diff 列表按分区组连续排列（2026-11-24 二十二次决策）**：侧栏改动列表拆成
   「已暂存 / 未暂存」两组，组标题行可折叠并显示计数，组内保持现有层级树或
   平铺布局；untracked 归未暂存。组标题走 `List.Header`，滚动时钉在列表顶部；

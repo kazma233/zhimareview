@@ -118,6 +118,136 @@ func TestHistoryPageLayout(t *testing.T) {
 	}
 }
 
+// 提交列表与详情滚动条不压内容：列表行让出轨道宽，表头列与行同缩进对齐；
+// 详情文件头与 diff 也在滚动容器内让出轨道宽。
+func TestHistoryCommitListClearsScrollbar(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	ws.setMainTab(1)
+	ws.hist.sel = 0
+	ws.repos = []git.Repo{{Path: "D:/repos/group/ra", Name: "ra", Rel: "group/ra"}}
+	ws.activeRepo = "D:/repos/group/ra"
+	ws.rebuildDerived()
+	ws.hist.all = []git.CommitRow{{
+		Hash:      "abc123def456",
+		ShortHash: "abc123d",
+		Author:    "alice",
+		Date:      "2026-11-16",
+		Refs:      "origin/develop",
+		Subject:   "fix: sample subject",
+	}}
+	ws.hist.commits = ws.hist.all
+	ws.setCommits()
+	ws.hist.done = true
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	list, ok := tt.AccessByRole(ui.RoleList, "")
+	if !ok {
+		t.Fatalf("commit list missing: %v", tt.AccessAll())
+	}
+	row, ok := tt.AccessByRole(ui.RoleListItem, "abc123d fix: sample subject")
+	if !ok {
+		t.Fatalf("commit row missing: %v", tt.AccessAll())
+	}
+	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	listRight := list.Bounds.X + list.Bounds.W
+	if gap := listRight - (row.Bounds.X + row.Bounds.W); gap < gutter-0.5 {
+		t.Errorf("commit row gutter = %.1f, want >= %.0f (bar track)", gap, gutter)
+	}
+	date, ok := tt.Find("2026-11-16")
+	if !ok {
+		t.Fatalf("row date missing: %q", tt.Texts())
+	}
+	if gap := listRight - (date.X + date.W); gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("row date right gap = %.1f, want %.0f (bar track gutter)", gap, gutter)
+	}
+	hd, ok := tt.Find("日期")
+	if !ok {
+		t.Fatalf("header date missing: %q", tt.Texts())
+	}
+	if gap := listRight - (hd.X + hd.W); gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("header date right gap = %.1f, want %.0f (bar track gutter)", gap, gutter)
+	}
+	if d := hd.X - date.X; d < -3 || d > 3 {
+		t.Errorf("header/row date column misaligned: header x=%.1f row x=%.1f", hd.X, date.X)
+	}
+	hh, ok := tt.Find("提交")
+	if !ok {
+		t.Fatalf("header hash missing: %q", tt.Texts())
+	}
+	if gap := hh.X - list.Bounds.X; gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("header left inset = %.1f, want %.0f (mirror of bar gutter)", gap, gutter)
+	}
+}
+
+func TestHistoryDetailClearsScrollbar(t *testing.T) {
+	root := testRepoTwoFileCommit(t, 20)
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.setMainTab(1)
+	ws.activeRepo = root
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if len(ws.hist.commits) == 0 {
+		t.Fatal("no commits loaded")
+	}
+	ws.hist.sel = 0
+	ws.loadCommitDetail(ws.hist.commits[0])
+	waitFor(t, func() bool { return !ws.hist.detailLoading && ws.hist.detailText != "" }, 5*time.Second, "detail not loaded")
+	tt.Frame()
+	tt.Frame()
+
+	var ed ui.AccessInfo
+	foundEd := false
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleTextField && info.Name == "New text" {
+			ed, foundEd = info, true
+			break
+		}
+	}
+	if !foundEd {
+		t.Fatalf("detail diff editor missing: %v", tt.AccessAll())
+	}
+	var scroll ui.AccessInfo
+	foundScroll := false
+	for _, info := range tt.AccessAll() {
+		if info.Role != ui.RoleScroll {
+			continue
+		}
+		if info.Bounds.X <= ed.Bounds.X && info.Bounds.X+info.Bounds.W >= ed.Bounds.X+ed.Bounds.W {
+			scroll, foundScroll = info, true
+			break
+		}
+	}
+	if !foundScroll {
+		t.Fatalf("detail scroll view missing: %v", tt.AccessAll())
+	}
+	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	scrollRight := scroll.Bounds.X + scroll.Bounds.W
+	if gap := scrollRight - (ed.Bounds.X + ed.Bounds.W); gap < gutter-0.5 {
+		t.Errorf("detail diff right gap = %.1f, want >= %.0f (bar track)", gap, gutter)
+	}
+	leftGap := ed.Bounds.X - scroll.Bounds.X
+	if leftGap < gutter-0.5 || leftGap > gutter+0.5 {
+		t.Errorf("detail diff left inset = %.1f, want %.0f (mirror of bar gutter)", leftGap, gutter)
+	}
+	fname, ok := tt.Find("a.txt")
+	if !ok {
+		t.Fatalf("file header missing: %q", tt.Texts())
+	}
+	if gap := scrollRight - (fname.X + fname.W); gap < gutter+8-0.5 || gap > gutter+8+0.5 {
+		t.Errorf("file header right gap = %.1f, want %.0f (row padding + bar track)", gap, gutter+8)
+	}
+	if gap := fname.X - scroll.Bounds.X; gap < gutter+8-0.5 || gap > gutter+8+0.5 {
+		t.Errorf("file header left inset = %.1f, want %.0f (mirror of row padding + bar track)", gap, gutter+8)
+	}
+}
+
 // 信息列（message+分支合并）契约：占满哈希与行尾作者/日期之间的剩余宽度、
 // 超出省略号不换行；作者/日期钉在行尾，拖宽分隔条行尾空白不增长，表头与行
 // 同列对齐；hover 0.6s 出提示层，完整展示 message 与全部分支（TooltipBase 原生）。
@@ -176,8 +306,8 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 		t.Fatalf("no tooltip with full message after hover: texts=%q", tt.Texts())
 	}
 
-	// 作者/日期钉在行尾：日期右缘只留行 padding（信息列占满剩余宽度），
-	// 拖宽分隔条行尾空白不增长；表头日期列与行日期列对齐
+	// 作者/日期钉在行尾：日期右缘只留滚动条轨道宽（信息列占满
+	// 剩余宽度），拖宽分隔条行尾空白不增长；表头日期列与行日期列对齐
 	pinned := func(tag string) {
 		date, ok := tt.Find("2026-11-16")
 		if !ok {

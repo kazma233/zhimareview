@@ -52,6 +52,7 @@ func newSelList() selList { return selList{sel: ui.NewSignal("")} }
 // 内容排版，Height(Fill) 在那里没有可解析的高度，空态会缩成顶部一条。
 // 调用方用 ui.Show 在列表与空态之间切换（官方 list.md 的写法）。
 func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func() []sideRow, rowView func(sideRow, ui.ListRow), onOpen func(sideRow)) *ui.ListElement[sideRow, string] {
+	tk := appTokens()
 	lst := ui.List(rows, func(r sideRow) string { return r.id }, func(r sideRow, lr ui.ListRow) {
 		rowView(r, lr)
 		lr.Element().OnClick(func() {
@@ -80,7 +81,9 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func
 		}
 		return false
 	})
-	lst.Style(s.Width(s.Fill), s.Height(s.Fill))
+	// 两侧对称内边距让出滚动条轨道宽：右侧同一段即覆盖式条槽，左侧镜像
+	// 同宽；行盒与选区底色因此左右等距，不落到滚动条下
+	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, tk.ScrollbarGutter))
 	lst.Key(key)
 	return lst
 }
@@ -93,11 +96,11 @@ func headerToggleLabel(row sideRow) string {
 	return "展开 " + row.label
 }
 
-// 侧栏行内边距与子项间距：搜索内容行按行宽裁剪高亮时必须用同一组度量。
+// 侧栏行子项间距：搜索内容行按行宽裁剪高亮时必须用同一组度量。行水平
+// 内边距由 treeList 的对称 ScrollbarGutter 内边距统一承担（左右同宽，右侧
+// 同一段即滚动条槽），sideRowView/searchContentLabel 同源共用。
 const (
-	sideRowPadLeft  = float32(10)
-	sideRowPadRight = float32(12)
-	sideRowGap      = float32(4)
+	sideRowGap = float32(4)
 )
 
 // sideRowView 渲染侧栏树一行：缩进 + 箭头 + 字母列 + 名称 + 计数。
@@ -112,10 +115,9 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 	// 缩进是行首 spacer 而非行 padding：计数列才能固定贴右缘成对齐的一列
 	// （若随行 padding 内收，深层计数会逐级左移成锯齿）；label 加 ClipX 放弃
 	// min-content 地板，深层长名收缩出省略号而不是把计数挤出内容区。
-	// 左 10 是列表与窗口缘的边距；右 12 避开滚动条（thumb 6px 贴视口右缘，
-	// 之前计数贴右缘会被压住，实抓），统一右 padding 计数列仍对齐
+	// 行盒宽度由 List 内容区决定，左右对称内边距（含滚动条槽）在 treeList。
 	line := ui.Row().Style(s.Width(s.Fill), s.Height(tk.RowH),
-		s.Padding(0, sideRowPadRight, 0, sideRowPadLeft), s.Gap(sideRowGap), s.Align(s.Center), s.Radius(tk.RowRadius),
+		s.Gap(sideRowGap), s.Align(s.Center), s.Radius(tk.RowRadius),
 		s.Dynamic(func() s.Attr {
 			if r.Selected() || open() {
 				return s.Background(tk.Selection)
@@ -416,7 +418,7 @@ func (ws *workspace) diffLayoutSwitch() {
 }
 
 // markdownPreview 是 Markdown 预览的统一容器（diff 预览与文件查看共用）：
-// 内边距给正文留白，贴边滚动的长文没法读。
+// 内边距给正文留白，贴边滚动的长文没法读；水平 24 同时包住滚动条轨道宽。
 func markdownPreview(src string, opts *markdown.Options) {
 	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 24)).Children(func() {
 		markdown.View(src, opts)

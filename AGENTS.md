@@ -21,6 +21,7 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 - **渲染组件只用官方**：diff/代码查看/Markdown 用 `ui/editor`、`ui/markdown`，不自研；官方回调定制点两处——「还原此块」（按 hunk 行号落盘）与折叠分隔条的分步展开（`renderSeparator`，逐段展开不整段全开）。
 - **不做提交功能**：暂存/取消暂存在侧栏列表行右键（文件/目录/仓库行），提交由外部工具完成。
 - **视觉令牌**统一走 `theme.go` 的 `tokens`；普通错误走 `errdialog.go` 模态弹窗，全部 fetch 的失败在 fetch 进度模态内展示（模态已关时回落错误弹窗）。
+- **滚动条避让**：MyGo 的 `ScrollView`/`List` 滚动条是覆盖式、不占布局；滚动内容区统一用 `tokens.ScrollbarGutter`（框架轨道宽，默认 12）做左右对称内边距，右侧同一段即条槽，标题/搜索框/表头/工具行/面板头行共用同一边距对齐，不只加右侧 padding。
 - **框架口径**：MyGo 以 go.mod 固定版本 + `go doc` 为准；GitHub main 分支文档可能领先已发布版本，不按未发布文档写代码。
 - 显式偏差（heic 不支持、pull 默认 `--ff-only` 等，见 README）是有意为之，不是待修 bug。
 

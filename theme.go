@@ -52,6 +52,12 @@ type tokens struct {
 	Indent      float32
 	LetterW     float32
 	SpaceUnit   float32
+	// ScrollbarGutter 是框架覆盖式滚动条轨道宽（默认 thumb 6 + 6 = 12）。
+	// MyGo 的 ScrollView / List 滚动条画在容器框边缘、不占布局；框架自己的
+	// Table.barRoom / editor.trackWidth 都按轨道宽在内容末尾预留。应用统一把
+	// 它作为滚动内容区的对称水平内边距：左右同宽，右侧同一段即滚动条槽，
+	// 避免只在右侧让位造成视觉不对称。
+	ScrollbarGutter float32
 }
 
 // Space 是应用层间距刻度：n 个主题间距单位（appTokens 归一为至少 4 DIP）。
@@ -93,9 +99,10 @@ func appTokens() tokens {
 		RowRadius:    6,
 		BadgeRadius:  4,
 		// 目录树原为 14、改动树为 12，两个值没有语义差异，收敛为一档
-		Indent:    12,
-		LetterW:   14,
-		SpaceUnit: space,
+		Indent:          12,
+		LetterW:         14,
+		SpaceUnit:       space,
+		ScrollbarGutter: ui.ScrollbarStyle{}.Resolve(t).TrackWidth,
 	}
 }
 

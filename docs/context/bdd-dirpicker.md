@@ -29,9 +29,10 @@
 - 加载中：加载动画（Spinner + 文案）只在列表卡片内居中显示，模态外壳与路径行
   不动；卡片高度按窗口内容高推导（50%，钳制 280–560，随窗口缩放），状态切换
   不改模态高度（跳转不再整页闪烁）。
-- 滚动条：列表滚动条落在行卡片外——列表右内边距整条让出轨道宽（由卡片右侧
-  内边距换出，右侧不额外加宽），条贴卡片右缘、不裁行边框（框架 overlay 口径
-  默认画在 List 框右缘、会盖在行上；钉住测试 `TestDirPickerRowsClearScrollbar`）。
+- 滚动条：列表滚动条落在行卡片外——List 右内边距整条让出主题轨道宽
+  `tk.ScrollbarGutter`（默认 12，由卡片右侧内边距换出，右侧不额外加宽），卡片
+  左侧同取轨道宽保持左右视觉对称；框架 overlay 口径默认画在 List 框右缘、会
+  盖在行上；钉住测试 `TestDirPickerRowsClearScrollbar`。
 
 ## 场景
 
@@ -154,6 +155,7 @@ Then 选择器行为与本地一致（证明实现不直接依赖本地 os.*，S
 | 点行进入子目录 | `TestDirPickerEnterSubDir` |
 | 键盘进入子目录 | `TestDirPickerListKeyboardEnter` |
 | 大目录虚拟化（视口外不建行、滚动到达末行、换目录回顶部） | `TestDirPickerListVirtualizesLargeDir` |
+| 滚动条不吃行卡片 | `TestDirPickerRowsClearScrollbar` |
 | 上级返回 | `TestDirPickerGoUp` |
 | 顶层根路径列表 | `TestDirPickerTopRoots` |
 | 磁盘下拉切换 | `TestDirPickerDriveSelect` |

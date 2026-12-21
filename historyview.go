@@ -48,9 +48,10 @@ func (ws *workspace) historyView() {
 	ui.Split(ws.hist.splitSig, func() {
 		// 左列：搜索 + 固定表头 + 列表
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			// 工具行：搜索 + merge 开关。搜索框 Grow 吃掉剩余宽度，
+			// 工具行：搜索 + merge 开关。左右 12 与下方表头/列表的对称内边距
+			// 对齐（右侧同段兼作覆盖式滚动条槽），搜索框 Grow 吃掉剩余宽度，
 			// 过滤开关钉在行尾；上下各 6 呼吸空隙，与表头不贴死
-			ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Padding(6, 12, 6, 10), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Padding(6, 12, 6, 12), s.Gap(10), s.Align(s.Center)).Children(func() {
 				query := ui.NewSignal(ws.hist.query)
 				search := ui.SearchField(query).Placeholder("搜索标题 / 作者 / hash").
 					OnChange(func() {
@@ -98,7 +99,9 @@ func (ws *workspace) historyView() {
 					}).Select(ws.hist.selSig).
 					RowLabel(func(c git.CommitRow) string { return c.ShortHash + " " + c.Subject }).
 					EndReached(func(int) { ws.loadMoreCommits() })
-				lst.Style(s.Width(s.Fill), s.Grow(1)).Key("commit-list")
+				// List 两侧对称内边距让出滚动条轨道宽（右侧即条槽，左侧镜像），
+				// 行与选区底色不落到条下，表格内容区左右边距一致
+				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Key("commit-list")
 				// Watch 在视图重建时会以 prev="" 跑一次初始值；把创建时的
 				// 选中键当作基线忽略，否则「加载详情 → bumpView → 重建 →
 				// 再次加载」会自激成 effect 循环。
@@ -164,7 +167,9 @@ func (ws *workspace) historyView() {
 					// 补丁里没有可显示的文本文件：二进制或纯属性变化
 					emptyState("没有可显示的文本改动", "二进制文件或纯属性变化不带文本补丁")
 				default:
-					ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					// 详情滚动条同样画在框右缘：容器两侧对称内边距让出轨道宽
+					//（右侧同段即条槽），文件头与逐文件 diff 左右边距一致
+					ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
 						ui.Column().Style(s.Width(s.Fill)).Children(func() {
 							for i := range ws.hist.files {
 								fp := &ws.hist.files[i]
@@ -197,7 +202,9 @@ func (ws *workspace) historyView() {
 // commitListHeader 是提交列表的固定表头：不随列表滚动，列宽与行共用常量
 // （信息列占满剩余宽度，作者/日期钉在行尾，与行保持列对齐）。
 func commitListHeader(tk tokens) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(22), s.Padding(0, 8, 0, 8), s.Gap(6), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
+	// 与提交列表共用对称水平内边距：左右同宽（右侧同段即滚动条槽），
+	// 表头与行内容同缩进、列保持对齐
+	ui.Row().Style(s.Width(s.Fill), s.Height(22), s.Padding(0, tk.ScrollbarGutter), s.Gap(6), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
 		ui.Text("提交").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Width(commitHashW))
 		ui.Text("提交信息").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Grow(1))
 		ui.Text("作者").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Width(commitAuthorW))
@@ -217,7 +224,9 @@ func (ws *workspace) commitRowView(row git.CommitRow) {
 	if refs := commitRefs(row); len(refs) > 0 {
 		tip += "\n" + strings.Join(refs, "  ")
 	}
-	line := ui.Row().Style(s.Width(s.Fill), s.Padding(4, 8), s.Gap(6), s.Align(s.Center)).Tooltip(tip).Children(func() {
+	// 水平方向由 List 的对称内边距统一承担（左/右同宽，右侧同段即滚动条槽）；
+	// 行内只留垂直间距，内容与表头同缩进
+	line := ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(6), s.Align(s.Center)).Tooltip(tip).Children(func() {
 		ui.Text(row.ShortHash).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Accent), s.Width(commitHashW), s.SingleLine(true), s.Overflow(s.ClipX))
 		ui.Row().Style(s.Grow(1), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(row.Subject).Style(s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX))

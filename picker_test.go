@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -43,6 +44,42 @@ func TestPickerView(t *testing.T) {
 	}
 	if !tt.HasText("D:/repos") {
 		t.Errorf("texts = %q, want root in topbar", tt.Texts())
+	}
+}
+
+// 最近目录列表的滚动条落在行卡片外：ScrollView 让出轨道宽，行卡片右缘
+// 不进入覆盖式滚动条区域（否则会切掉行卡片的圆角边框）。
+func TestPickerRecentRowsClearScrollbar(t *testing.T) {
+	const dir = "/tmp/work/alpha"
+	ws := newWorkspace(nil)
+	ws.recent = []string{dir}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	scroll, ok := tt.AccessByRole(ui.RoleScroll, "")
+	if !ok {
+		t.Fatalf("recent list scroll view missing: %v", tt.AccessAll())
+	}
+	var row ui.AccessInfo
+	found := false
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && strings.Contains(info.Name, "移除 "+dir) {
+			row, found = info, true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("recent row missing: %v", tt.AccessAll())
+	}
+	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	scrollRight := scroll.Bounds.X + scroll.Bounds.W
+	rightGap := scrollRight - (row.Bounds.X + row.Bounds.W)
+	leftGap := row.Bounds.X - scroll.Bounds.X
+	if rightGap < gutter-0.5 || rightGap > gutter+0.5 {
+		t.Errorf("recent row right gutter = %.1f, want %.0f (bar track)", rightGap, gutter)
+	}
+	if leftGap < gutter-0.5 || leftGap > gutter+0.5 {
+		t.Errorf("recent row left inset = %.1f, want %.0f (mirror of bar gutter)", leftGap, gutter)
 	}
 }
 

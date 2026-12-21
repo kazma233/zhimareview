@@ -351,10 +351,12 @@ func dirPickList(ws *workspace, tk tokens) {
 	centered := func(build func()) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(build)
 	}
+	// 卡片两侧视觉边距对称：左边距取滚动条轨道宽，List 右侧留出同宽轨道槽
+	//（右侧内边距归零，由 List 内边距换出，不额外加宽卡片）
 	ui.Column().Style(s.Width(s.Fill), s.Height(func() float32 {
 		// 响应式读取：框架在跟踪上下文里求值，窗口缩放即跟随
 		return dirPickListH(ui.Current().Size().Get().Height)
-	}), s.Padding(tk.Space(3), 0, tk.Space(3), tk.Space(3.5)), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
+	}), s.Padding(tk.Space(3), 0, tk.Space(3), tk.ScrollbarGutter), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
 		Label("目录列表").
 		Children(func() {
 			switch {
@@ -403,10 +405,10 @@ func dirPickList(ws *workspace, tk tokens) {
 				// 边框相接（与旧 Gap(2) 的差异，真机冒烟确认观感）
 				lst.RowHeight(36)
 				// 滚动条画在 List 框右缘（框架 overlay 口径），盖在行上；
-				// 右列整条让给滚动条：右内边距 = 轨道宽（默认 12 =
+				// 右列整条让给滚动条：右内边距 = 主题滚动条轨道宽（默认 12 =
 				// ThumbWidth+6），由卡片右侧内边距换出（右侧内边距归零），
 				// 不额外加宽右边，条贴卡片右缘落在行外
-				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, 12, 0, 0))
+				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter, 0, 0))
 				// 换目录 key 变化强制重挂：回顶部，不残留旧偏移
 				lst.Key("dir-pick-list:" + p.cur)
 				// 回车进入选中行。不挂 OnActivate：它同时听双击，会与行

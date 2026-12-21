@@ -32,7 +32,7 @@ func (ws *workspace) projectSidebarView() {
 func (ws *workspace) projectHeaderView(tk tokens) {
 	disabled := len(ws.repos) == 0 || ws.projects.anyBusy()
 	stats := ws.panelStats(fmt.Sprintf("%d 个 · %d 处改动", len(ws.repos), len(ws.changes)))
-	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(2.5)), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(3)), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		ui.Text("项目").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 		ui.Text(stats).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 		ui.Spacer()
@@ -64,8 +64,10 @@ func (ws *workspace) projectCardsView(tk tokens) {
 }
 
 func (ws *workspace) projectCardsBody(tk tokens) {
-	ui.ScrollView().Key("project-cards").TrackScroll(ws.projects.scroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(tk.Space(1.5), tk.Space(2.5), tk.Space(1.5), tk.Space(2.5)), s.Gap(tk.Space(1.5))).Children(func() {
+	// 滚动容器两侧对称内边距让出滚动条轨道宽：右侧同一段即条槽，左侧
+	// 镜像同宽；内层列只留垂直间距，卡片左右缘各自距容器边 gutter 等宽
+	ui.ScrollView().Key("project-cards").TrackScroll(ws.projects.scroll).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(tk.Space(1.5), 0, tk.Space(1.5), 0), s.Gap(tk.Space(1.5))).Children(func() {
 			if len(ws.repos) == 0 {
 				label := "没有找到 git 仓库"
 				if ws.scanning {
@@ -247,7 +249,7 @@ func (ws *workspace) cardPullButton(tk tokens, repo *git.Repo, name string, disa
 // fileTreeView 是右栏下半段：窄头行 + 原有工作区文件树。
 func (ws *workspace) fileTreeView(tk tokens) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tk.Background)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, tk.Space(3), 0, tk.Space(2.5)), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, tk.Space(3), 0, tk.Space(3)), s.Align(s.Center)).Children(func() {
 			ui.Text("文件").Style(s.FontSize(tk.FontXS), s.FontWeight(600), s.TextColor(tk.Muted))
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {

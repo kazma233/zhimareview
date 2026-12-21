@@ -47,6 +47,63 @@ func TestSearchDialogContentFitsPanel(t *testing.T) {
 	}
 }
 
+// 搜索结果列表的滚动条不压文本：行右内边距包住轨道宽，文本右缘留在
+// 滚动条左侧。
+func TestSearchRowsClearScrollbar(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "/tmp/x"
+	repo := git.Repo{Path: "/tmp/x/repo", Name: "repo", Rel: "repo"}
+	ws.repos = []git.Repo{repo}
+	ws.activeRepo = repo.Path
+	ws.rebuildDerived()
+	ws.search.query = "keep"
+	ws.search.active = "keep"
+	ws.search.nameDone = true
+	ws.search.hits = []searchHit{{
+		repoPath: repo.Path,
+		path:     "keep.txt",
+		abs:      repo.Path + "/keep.txt",
+	}}
+	ws.refreshSearchRows()
+	tt := newWorkspaceTester(ws, 1000, 600)
+	tt.Frame()
+	ws.openSearch()
+	tt.Frame()
+	tt.Frame()
+
+	list, ok := tt.AccessByRole(ui.RoleList, "")
+	if !ok {
+		t.Fatalf("search result list missing: %v", tt.AccessAll())
+	}
+	row, ok := tt.AccessByRole(ui.RoleListItem, "keep.txt")
+	if !ok {
+		t.Fatalf("search row missing: %v", tt.AccessAll())
+	}
+	gutter := ui.ScrollbarStyle{}.Resolve(nil).TrackWidth
+	listRight := list.Bounds.X + list.Bounds.W
+	if gap := listRight - (row.Bounds.X + row.Bounds.W); gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("search row right gutter = %.1f, want %.0f (bar track)", gap, gutter)
+	}
+	if gap := row.Bounds.X - list.Bounds.X; gap < gutter-0.5 || gap > gutter+0.5 {
+		t.Errorf("search row left inset = %.1f, want %.0f (mirror of bar gutter)", gap, gutter)
+	}
+	var label ui.AccessInfo
+	foundLabel := false
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleText && info.Name == "keep.txt" {
+			label, foundLabel = info, true
+			break
+		}
+	}
+	if !foundLabel {
+		t.Fatalf("search row label missing: %q", tt.Texts())
+	}
+	if gap := listRight - (label.Bounds.X + label.Bounds.W); gap < gutter-0.5 {
+		t.Errorf("search row text right gap = %.1f, want >= %.0f (bar track)", gap, gutter)
+	}
+}
+
 // 搜索浮层尺寸随窗口缩放：正文宽高取窗口 72%，小窗保底、大窗封顶；
 // 渲染层面板宽高跟随计算结果并保持居中（不再是固定的 560×400）。
 func TestSearchDialogSizeFollowsWindow(t *testing.T) {

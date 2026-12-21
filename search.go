@@ -333,7 +333,7 @@ func searchContentLabel(line int, text string, matchStart, matchEnd, depth int) 
 		return prefix + text
 	}
 	tk := appTokens()
-	avail := searchDialogWidthFor(c.Size().Get().Width) - sideRowPadLeft - sideRowPadRight
+	avail := searchDialogWidthFor(c.Size().Get().Width) - 2*tk.ScrollbarGutter
 	if depth > 0 {
 		avail -= float32(depth)*tk.Indent + sideRowGap
 	}

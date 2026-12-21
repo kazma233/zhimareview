@@ -353,7 +353,7 @@ func (ws *workspace) topBarView(tk tokens) {
 // panelHeader 是侧栏面板头行：归属标识 + 范围统计。stats 是绑定函数，
 // 可在里面读面板 rev（扫描态与计数随扫描完成更新）；tail 是行尾控件。
 func panelHeader(tk tokens, label string, stats func() string, tail func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(2.5)), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.Space(3), 0, tk.Space(3)), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		ui.Text(label).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 		if stats != nil {
 			ui.Text(stats).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
