@@ -31,9 +31,9 @@ func wantMenu(t *testing.T, got []string, want ...string) {
 	}
 }
 
-// diff 列表行右键：文件按分区给暂存/取消暂存，仓库内目录与仓库节点给
-// 目录暂存，跨仓库虚拟父层只给复制；复制名称取路径最后一段（平铺布局的
-// 显示名是完整相对路径，不能拿 label 当名称）。
+// diff 列表行右键：文件按分区给暂存/取消暂存并额外提供文件列表定位，仓库内
+// 目录与仓库节点给目录暂存，跨仓库虚拟父层只给复制；复制名称取路径最后一段
+// （平铺布局的显示名是完整相对路径，不能拿 label 当名称）。
 func TestChangeListRowMenus(t *testing.T) {
 	root := "D:/ws"
 	repos := []git.Repo{
@@ -56,9 +56,9 @@ func TestChangeListRowMenus(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
-	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "复制路径", "复制名称")
-	wantMenu(t, menuLabels(t, tt, "staged.txt"), "取消暂存", "还原文件", "复制路径", "复制名称")
-	wantMenu(t, menuLabels(t, tt, "loose.txt"), "暂存", "还原文件", "复制路径", "复制名称")
+	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "在文件列表中定位", "复制路径", "复制名称")
+	wantMenu(t, menuLabels(t, tt, "staged.txt"), "取消暂存", "还原文件", "在文件列表中定位", "复制路径", "复制名称")
+	wantMenu(t, menuLabels(t, tt, "loose.txt"), "暂存", "还原文件", "在文件列表中定位", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "src"), "暂存目录", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "a"), "暂存仓库", "复制路径", "复制名称")
 	wantMenu(t, menuLabels(t, tt, "group"), "复制路径", "复制名称")

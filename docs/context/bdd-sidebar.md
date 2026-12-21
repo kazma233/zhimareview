@@ -30,6 +30,11 @@
 - 文件视图激活：根未缓存则首读（加载态居中占满文件视图区）；已有缓存则按
   `dirReloadTargets`（根 + 已展开且有缓存的目录）刷新。隐藏期间本地 watch 与
   远程 15s 轮询不重读目录。
+- diff 文件行右键「在文件列表中定位」：按目标 abs 解析从工作区根到文件父目录
+  的祖先链，切到文件视图并统一激活/刷新目录，展开祖先、加载缺失目录；目标行
+  出现后滚动到视区中部并选中该行（不打开/不关闭主区 diff）。已删除文件（git
+  状态 D）不提供该菜单项；文件树自身右键不重复；父目录刷新后目标仍不存在、
+  祖先读取失败或切回 diff 视图时清理待定位状态，不无限等待。
 - diff 视图的树/列表图标按钮在每次点击后翻转 `ws.tree.layoutSig`，支持连续
   多次往返点击，图标跟随当前结构。
 - 右栏：只剩项目卡（含头行统计与「全部 fetch」入口），占满右栏高度；顶栏
@@ -81,6 +86,32 @@ When 切回 diff 视图后收到文件监听事件（或远程轮询）
 Then 不发起目录重读，旧缓存保持不变
 When 再切回文件列表视图
 Then 统一刷新根与已展开缓存目录，显示最新目录内容
+```
+
+#### Scenario: diff 文件行右键定位到文件列表
+```gherkin
+Given diff 列表有嵌套路径改动文件 deep/dir/app.go，且左栏当前为 diff 视图
+When 右键该文件行并点击「在文件列表中定位」
+Then 左栏切到文件列表视图，祖先目录 deep、deep/dir 展开并按需加载
+And 滚动到并选中 app.go 行（目标在视口外时经 List.ScrollTo 滚入）
+And 主区原 diff 保持打开、未打开文件查看；文件树自身右键不含定位项
+And 平铺 diff 列表布局下同样按文件 abs 定位（不依赖 flat 下标）
+```
+
+#### Scenario: 已删除或不存在文件不定位
+```gherkin
+Given diff 列表文件行为已删除（git 状态 D）
+Then 右键菜单不提供「在文件列表中定位」
+Given 文件在扫描后被外部删除但仍是非 D 改动
+When 点击「在文件列表中定位」
+Then 切到文件列表视图后清空待定位状态，不选中不存在行、不挂起加载
+```
+
+#### Scenario: 定位加载中被取消
+```gherkin
+Given 定位请求触发的目录加载尚在途
+When 用户切回 diff 视图
+Then 取消待定位请求，后续加载落地后不再滚动或选中目标行
 ```
 
 #### Scenario: 目录数据仍统一维护
@@ -144,6 +175,8 @@ Then 顶栏收起按钮、项目卡与历史搜索框都在窗口内，无溢出
 | 隐藏不重读目录、切回统一刷新 | `TestHiddenFileViewSkipsDirReload` |
 | 文件视图加载/空态/错误态 | `TestDirPaneLoadingStateCentered` / `TestDirPaneEmptyDirState` / `TestDirPaneLoadErrorRetries` |
 | 目录树懒加载与展开/分行滚动 | `TestDirTreeRowToggle` / `TestSidebarScrollsDirTree` |
+| 从 diff 文件行定位到文件列表（树/平铺、滚动、选中、不重复菜单、不改主区） | `TestDirFileChain` / `TestDiffFileLocateInFileList` / `TestDiffFlatListLocateInFileList` / `TestLocateScrollsOffscreenRow` |
+| 删除/不存在文件不定位、加载中取消 | `TestDeletedFileHasNoLocateItem` / `TestLocateMissingFileClearsPending` / `TestLocatePendingCancelledOnSwitchBack` |
 | 隐藏不读目录（远程入口默认 diff）与远程轮询按视图激活 | `TestRemoteRootEnterWorkMode` / `TestRemotePollRefresh` |
 | 本地 watch 仅在文件视图激活时重读目录 | `TestHandleFsEventsReloadDirs` |
 | 右栏收起/展开、宽度保持、两页共用、卡片卸载 | `TestProjectSidebarCollapseToggle` |

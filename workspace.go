@@ -215,6 +215,9 @@ func (ws *workspace) setLeftView(view string) {
 		return
 	}
 	ws.leftView = view
+	if view != leftViewFiles {
+		ws.clearDirLocate()
+	}
 	if ws.leftViewSig != nil {
 		ws.leftViewSig.Set(view)
 	}
@@ -525,8 +528,8 @@ func (ws *workspace) renderDirPane() {
 		failed := ws.dirs.fail[ws.root] != ""
 		return !failed && len(rows) > 0
 	}, func() {
-		treeList(&ws.dirs.list, "dir-tree", ws.dirs.rowsSig, ws.dirs.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr), nil)
+		list := treeList(&ws.dirs.list, "dir-tree", ws.dirs.rowsSig, ws.dirs.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
+			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr, false), nil)
 		}, func(sr sideRow) {
 			if sr.branch {
 				ws.toggleDir(sr.id)
@@ -534,6 +537,11 @@ func (ws *workspace) renderDirPane() {
 				ws.openFile(sr.id)
 			}
 		})
+		// 从 diff 右键定位：等这一帧把加载后的行集与 List 布局好，再滚到
+		// 目标行并选中；pending 在行未出现时保留，出现后一次消费清空。
+		if ws.dirs.locate != "" {
+			ui.AfterFrame(func() { ws.consumeDirLocate(list) })
+		}
 	}, func() {
 		ui.DynamicOn(ws.dirs.rev.Get, func(int) {
 			switch {
@@ -572,7 +580,7 @@ func (ws *workspace) renderDiffPane() {
 					if sr.header {
 						ws.toggleGroup(sr.id)
 					}
-				}, ws.rowMenu(sr), nil)
+				}, ws.rowMenu(sr, true), nil)
 			}, func(sr sideRow) {
 				// 列表布局只有组标题与叶子行；文件行 id 与树文件行同 id（fileID），
 				// 经 tree.index 取改动，不依赖 flat 下标与行集对齐
@@ -592,7 +600,7 @@ func (ws *workspace) renderDiffPane() {
 					} else {
 						ws.toggleChange(sr.id)
 					}
-				}, ws.rowMenu(sr), nil)
+				}, ws.rowMenu(sr, true), nil)
 			}, func(sr sideRow) {
 				switch {
 				case sr.header:

@@ -549,12 +549,12 @@ func baseName(abs string) string {
 	return abs
 }
 
-// rowMenu 是侧栏行的右键菜单：行携带的语义决定菜单项，三个列表共用。
-// 文件行（带 change）可暂存/取消暂存与整文件还原；目录/仓库行只在归属
-// 单一仓库且有改动时提供目录暂存——跨仓库的目录（仓库 rel 的虚拟父层、
-// 包含多个仓库的文件系统目录）没有可表达的 git 路径。abs 为空的行
-// （搜索结果）没有菜单。
-func (ws *workspace) rowMenu(row sideRow) func(m *ui.Menu) {
+// rowMenu 是侧栏行的右键菜单：行携带的语义决定菜单项；locateInFiles 仅在
+// diff 列表传入——文件行额外提供「在文件列表中定位」（删除的文件在磁盘
+// 文件树没有对应行，不提供）。目录/仓库行只在归属单一仓库且有改动时提供
+// 目录暂存——跨仓库的目录（仓库 rel 的虚拟父层、包含多个仓库的文件系统
+// 目录）没有可表达的 git 路径。abs 为空的行（搜索结果）没有菜单。
+func (ws *workspace) rowMenu(row sideRow, locateInFiles bool) func(m *ui.Menu) {
 	c := ui.Current()
 	if row.abs == "" {
 		return nil
@@ -568,6 +568,12 @@ func (ws *workspace) rowMenu(row sideRow) func(m *ui.Menu) {
 			m.Item(label).OnClick(func() { ws.toggleStageFile(*row.change) })
 			m.Item("还原文件").Tooltip("把整个文件还原到 HEAD；未跟踪或新增文件将删除").
 				OnClick(func() { ws.revertFile(*row.change) })
+			if locateInFiles && row.change.Code != "D" {
+				if _, ok := dirFileChain(ws.root, row.abs); ok {
+					m.Item("在文件列表中定位").Tooltip("切到左栏文件列表并展开所在目录").
+						OnClick(func() { ws.locateFileInList(row.abs) })
+				}
+			}
 		} else if row.branch && row.count > 0 {
 			if repo := ws.repoForAbs(row.abs); repo != "" {
 				label := "暂存目录"

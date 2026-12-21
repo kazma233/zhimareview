@@ -77,7 +77,11 @@
   `ui.Show(!collapsed)`，收起时卡片子树不挂载（卡片 Watch/状态补读停止），展开
   重新挂载并保留 Go 侧状态（当前项目/滚动/结果）。去掉项目卡与文件树的上下
   Split 与 `projects.splitSig`，项目卡占满右栏高度。历史页仍共享同一顶栏收起
-  按钮。BDD 见 docs/context/bdd-sidebar.md。
+  按钮。同日补充：diff 列表文件行右键「在文件列表中定位」——切左栏到文件列表，
+  按 `dirFileChain` 展开祖先并按需加载/刷新目录，目标行出现后 `List.ScrollTo`
+  居中并选中该行；不打开/不关闭主区 diff，文件树自身菜单不重复，git 状态 D
+  不提供入口；父目录刷新后仍不存在、祖先读取失败、换根/切回 diff 时清 pending。
+  BDD 见 docs/context/bdd-sidebar.md。
 - **日志、设置与诊断（2026-12-21）**：默认开启落盘日志到
   `mygo.App.Path(mygo.PathLogs)/zhimareview.log`（JSON Lines + slog），
   自写按大小/备份数/天数/gzip 轮转（不引 lumberjack 等第三方依赖），
