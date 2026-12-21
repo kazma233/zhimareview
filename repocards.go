@@ -49,8 +49,9 @@ func (s repoChangeStat) breakdown() string {
 }
 
 // repoPane 是右栏项目卡分区的状态：分支状态、远程操作在途、操作结果与
-// 卡片滚动/分隔高度。唯一写点：load/apply 管线、远程操作编排与渲染帧里的
-// reveal 消费。文件树仍归 dirs，本分区只读它。
+// 卡片滚动。唯一写点：load/apply 管线、远程操作编排与渲染帧里的 reveal
+// 消费。卡片收起时内容不挂载，数据状态仍由本分区持有。右栏收起不影响
+// 卡片数据，展开时重新挂载触发 ensureStatuses。
 type repoPane struct {
 	// rev 是卡片内容信号：状态/忙碌/统计/当前项目变化只更新卡片内绑定，
 	// 不重造卡片节点。
@@ -59,10 +60,8 @@ type repoPane struct {
 	structureRev *ui.Signal[int]
 	// order 是比较仓库结构是否变化的上一次快照（路径+展示名+相对路径）。
 	order []string
-	// splitSig 是项目卡区域高度（SplitVertical 第一格）；scroll 是卡片区
-	// 滚动位置，只在进程内保留
-	splitSig *ui.Signal[float32]
-	scroll   *ui.ScrollState
+	// scroll 是卡片区滚动位置，只在进程内保留（收起/展开不丢）
+	scroll *ui.ScrollState
 	// status 是仓库分支状态；statusStale 标记需要重读（扫描/切 tab/刷新），
 	// statusLoading 防重入
 	status        map[string]repoBranch

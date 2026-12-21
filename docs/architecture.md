@@ -8,7 +8,7 @@
 main.go              进程入口：单实例锁（二次启动仅聚焦已有窗口）与开窗流程
 app.go               application 壳（单窗多 tab、tab 管理/会话恢复/落盘、窗口生命周期）
 appmenu.go           应用菜单：Cmd/Ctrl+W 关标签页与非 mac 退出项的归属源
-workspace.go         workspace 状态机（pick/work 两态）与顶栏/页面/右栏路由、面板头行、入场视图
+workspace.go         workspace 状态机（pick/work 两态）与顶栏/左栏视图切换/页面/右栏收起路由、面板头行、入场视图
 pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，headless 下整条同步（与视图生命周期的 ui.Async 分工见决策记录）
 scan.go              扫描编排、派生重建、仓库/改动模型查询与按需刷新
 picker.go            选择态：入口按钮 + 最近目录列表（路径模糊搜索，筛选只更新列表不重建搜索框；行悬停显示移除 icon 手动移除并落盘）+ 进入工作区（目录浏览由 dirpicker 承载）
@@ -28,8 +28,8 @@ diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还�
 history.go           提交历史数据与管线（加载、分页、世代、筛选、详情、revert）
 historyview.go       提交历史页渲染（列表/表头/行/提交详情 diff；首次加载由切页 Watch/构建后 Post 触发，不在 view body 启动）
 repocards.go         右栏项目卡数据：分支状态、远程操作在途/结果、改动计数与卡片展示名
-repocardsview.go     右栏项目卡渲染：卡片列表（structureRev 定结构，rev 走内容绑定）、项目区头行统计与全部 fetch 入口、文件树下半段；pull 分裂按钮走 ui.SplitButton
-dirmode.go           目录树懒加载/拍平/聚合；visibleEntry 目录可见口径（与选择器共用）
+repocardsview.go     右栏项目卡渲染：卡片列表（structureRev 定结构，rev 走内容绑定）、项目区头行统计与全部 fetch 入口；右栏收起时整块不挂载；pull 分裂按钮走 ui.SplitButton
+dirmode.go           文件列表视图数据：目录树懒加载/拍平/聚合、激活/刷新入口与重读目标集；visibleEntry 目录可见口径（与选择器共用）
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 theme.go             设计令牌：色调三层（主色/状态色/中性色）、字号阶梯、行度量
 logging.go           应用日志与诊断：初始化 slog JSON Lines、日志开关/级别、脱敏/假名化、失败状态冷却与关键事件
@@ -44,11 +44,11 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 
 ## 关键实现说明
 
-- **渲染模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 `ui.Signal` 驱动局部重建。根视图只保留 `app.view` 的 `contentKey{workspace, rev}` 与 `ui.TabPanels`；文件/diff 的主区路由用 `mainRev` 单独重建，侧栏、项目和列表不跟着重挂，编辑器也不再套额外 `Dynamic`（多层重建会让 editor 量不到视口）。打开 diff/文件即 bump `mainRev` 切到新会话的加载态（中心 spinner `loadingState`），落地必 bump——文本与二进制两条分支都要（二进制漏 bump 曾致「点击没反应」）；早退守卫只对同一会话的 watch 重读生效（`fileID` 含分区），新会话即便内容相同也落地，否则 loading 永不清。编辑器卸载/重建时的焦点移交由框架负责（beta.14 起在清理旧内容前把焦点移出）；打开请求的 `focusPending` 只负责把键盘焦点送进新内容区。搜索命中的 diff 行定位在 `ui.AfterFrame` 里按首帧布局后的视口高度滚动一次。侧栏/历史/搜索/项目卡各用自己的面板 signal 增量更新：改动树、目录树、提交列表的数据源是 `Signal[[]row]`，折叠/分页只更新 keyed rows，滚动位置保留；搜索/错误/fetch 覆盖层用独立 open signal，不再通过重挂主内容显示。输入框等高频状态不 bump 整页。列表空态与列表平级用 `ui.Show` 切换，不挂 `List.Children`：1.0 只在无行时把额外子元素当滚动内容流排版，`Height(Fill)` 在那里解析不出高度，空态会缩成顶部一条。统一/分栏切换重挂 `DiffView` 时复用同一 `DiffState`（beta.11 起框架负责重挂绘制），内容变化仍换新状态以重置滚动/展开等会话状态；diff 头部展开图标与文案绑定 `DiffState.Expanded()`，反映包含分隔条分步展开在内的真实展开态；面板头行统计用 `ui.Text` 绑定面板 rev，扫描开始/结束都 bump，避免「扫描中…」留在头行。
+- **渲染模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 `ui.Signal` 驱动局部重建。根视图只保留 `app.view` 的 `contentKey{workspace, rev}` 与 `ui.TabPanels`；文件/diff 的主区路由用 `mainRev` 单独重建，侧栏、项目和列表不跟着重挂，编辑器也不再套额外 `Dynamic`（多层重建会让 editor 量不到视口）。打开 diff/文件即 bump `mainRev` 切到新会话的加载态（中心 spinner `loadingState`），落地必 bump——文本与二进制两条分支都要（二进制漏 bump 曾致「点击没反应」）；早退守卫只对同一会话的 watch 重读生效（`fileID` 含分区），新会话即便内容相同也落地，否则 loading 永不清。编辑器卸载/重建时的焦点移交由框架负责（beta.14 起在清理旧内容前把焦点移出）；打开请求的 `focusPending` 只负责把键盘焦点送进新内容区。搜索命中的 diff 行定位在 `ui.AfterFrame` 里按首帧布局后的视口高度滚动一次。侧栏/历史/搜索/项目卡各用自己的面板 signal 增量更新：改动树、目录树、提交列表的数据源是 `Signal[[]row]`，折叠/分页只更新 keyed rows，滚动位置保留；搜索/错误/fetch 覆盖层用独立 open signal，不再通过重挂主内容显示。左栏视图由 `leftViewSig` 切换，默认 diff（`ui.Show` 只构建激活分支，文件视图隐藏时不创建列表/空态/订阅、不读目录）；右栏收起由 `Split.Collapsed` 与独立 `rightCollapsedSig` 控制，不重挂主内容。输入框等高频状态不 bump 整页。列表空态与列表平级用 `ui.Show` 切换，不挂 `List.Children`：1.0 只在无行时把额外子元素当滚动内容流排版，`Height(Fill)` 在那里解析不出高度，空态会缩成顶部一条。统一/分栏切换重挂 `DiffView` 时复用同一 `DiffState`（beta.11 起框架负责重挂绘制），内容变化仍换新状态以重置滚动/展开等会话状态；diff 头部展开图标与文案绑定 `DiffState.Expanded()`，反映包含分隔条分步展开在内的真实展开态；面板头行统计用 `ui.Text` 绑定面板 rev，扫描开始/结束都 bump，避免「扫描中…」留在头行。
 - **剩余高度与滚动**：列内内容一律 `Grow(1)` 占剩余高度，不用 `Height(Fill)` 叠加头部；文件查看设置 `NoScrollPastEnd`（diff 的 `ScrollPastEnd` 默认关闭），滚轮到底停在最后一行贴底，避免「滚到底出现空白页」。MyGo 覆盖式滚动条画在滚动容器框边缘、不占布局（`docs/ui/scroll.md`；框架 `Table.barRoom` / `editor.trackWidth` 均按轨道宽预留，AppKit 口径）。应用统一以主题令牌 `ScrollbarGutter`（轨道宽，默认 12）作滚动内容区的**左右对称内边距**：右侧同一段即滚动条槽，左侧镜像同宽（树/搜索列表由 `treeList` 提供，最近目录、提交列表/详情、项目卡、目录选择器由各自容器提供），表头/工具行/面板头行共用同一边距，避免只在右侧让位显得不对称。
 - **线程模型**：窗口 API（如 `SetTitle`）会 hop 到主线程队列——**帧内同步调用窗口 API 必然死锁**（见 `syncTitle` 注释）。后台 goroutine 通过 `post`（= `win.Update`）回主线程，落地后 bump 对应面板 signal；`App.Path` 只加锁读配置不 hop 队列，线程安全。
 - **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/还原/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。
-- **watch 刷新口径**：可归属的目录级提示触发仓库重采（在途去重，落地后补采）；"." 全量提示只做打开内容/目录列表的读-only 重载，不触发重采集——它无法归属到仓库，根仓库 `.git` 的目录项变化恰以它到达（决策二十三）。仓库集合变化由 15s 兜底扫描覆盖，.git-only 变化由焦点刷新覆盖。
+- **watch 刷新口径**：可归属的目录级提示触发仓库重采（在途去重，落地后补采）；"." 全量提示只做打开内容的读-only 重载与文件列表视图激活时的目录列表重读，不触发重采集——它无法归属到仓库，根仓库 `.git` 的目录项变化恰以它到达（决策二十三）。文件列表视图隐藏时 watch/poll 跳过目录重读，切回时由 `ensureDirView` 统一刷新根与已展开缓存目录；共享的目录行/状态色派生仍随 `applyChangedModel` 统一重建。仓库集合变化由 15s 兜底扫描覆盖，.git-only 变化由焦点刷新覆盖。
 - **测试**：`ui.NewTester` 无窗口渲染视图直接断言（Go 单测级，秒级）；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。扫描与 watch 两条模型写入路径按世代/待采排序：扫描在途时采集排队，落地后补采，同根旧扫描不覆盖新扫描。
 - **挂载契约**：内容必须在 `Children` 闭包内创建，闭包外建的元素不会挂载。
 - **有状态控件**：Tabs / Segmented / TextInput / Split / 两棵树构建前统一 `.Key(...)`；选中/输入值用 `ui.Signal` 承接，模型派生面板用 `ui.DynamicOn` 重建。
@@ -58,11 +58,11 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **模型变更收尾**：扫描与 watch 合并落到 `applyChangedModel`——先重建派生（`changeByAbs` 决定「查看 diff」分流，`projects.rebuild` 重建项目卡改动计数并裁剪已消失仓库的状态），再让打开中的 diff 跟随模型（`reconcileOpenDiff`：同分区不动、分区改变 `adopt` 后重读、目录入口改动消失回落只读、否则关闭），最后重建侧栏行。`git.CollectChangesChecked` 返回读取失败的仓库，失败仓库沿用上一版条目，避免瞬态 git 错误被当成「改动消失」。
 - **全部 fetch 进度**：`git.FetchReposProgress` 在后台按仓库回调 start/done，回调经 `ws.post` 回主线程更新 `fetchAllPane`；`applyResults` 再用最终结果校准（防漏/防重）。模态关闭不取消后台 fetch；失败在模态内展示，模态已关时回落错误弹窗。右栏项目卡同步读 `fetchAllPane.items` 显示逐仓库结果，`beginFetchAll`/`clearResults` 管理结果留存与手动刷新清除。
 - **通用模态**：`dialog.go` 的 `showDialog` 统一标题/副标题、分隔线、正文与底部动作；`dialogCard` 统一正文滚动卡片（Surface + 内边距，水平内边距取 14 与 `ScrollbarGutter` 的较大值，右侧给覆盖式滚动条让位），错误弹窗与 fetch 进度模态共用。
-- **右栏项目卡 + 文件树**：工作区页 diff 列表（左）｜主区（中）｜右栏（项目卡上、文件树下的上下 Split）；历史页为提交列表/详情 + 同一右栏，右栏跨两页常驻。外层 Split 的 size 绑右栏宽度（默认 320），工作区页内层绑左栏；项目卡按 `ws.repos` 稳定排序，区域独立滚动，默认高 240、可拖。卡片第二行的远程操作徽标占用 upstream/跟踪计数位、改动总数常显；重名仓库回退完整路径；当前项目从扫描结果消失时自动切默认仓库并失效历史。项目区头行统计与 diff 面板共用 `panelStats`。卡片分支状态由 `repoPane` 独立加载/裁剪，`invalidateCommits` 不再清空；无上游/上游已删除/无分支禁用 pull，读取失败按未知处理。进入历史页自动把当前卡片滚入可视区；历史页点文件自动切回工作区再打开。
-- **分支状态刷新**：`repoPane.ensureStatuses` 在右栏渲染帧补读缺失/过期状态（headless 不自动发 git 读，测试显式触发）；扫描变化/切 tab 标记过期，手动刷新、焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。读取结果用 `ReadBranchStatusesChecked` 保留每仓库错误，区分「读取失败」与「确实无分支」。
+- **左栏 diff / 文件视图与右栏项目卡收起（2026-12-21，修订二十六/二十七次决策）**：工作区页左栏承载 diff 视图（默认）与文件列表视图，头行右上角用图标按钮切换（`leftViewSig`）；diff 内原有树/列表布局图标按钮保留可反复点击；文件视图不显示时完全不挂载（`ui.Show`），目录首读/重读按视图激活态收口在 `dirmode.go`（扫描/远程进入默认 diff 不读目录，`setLeftView(files)` 经 `ensureDirView` 加载根或刷新根与已展开缓存目录；watch/poll 仅 `dirViewVisible` 时重读），目录缓存/行/状态聚合仍由 `dirPane` 统一维护（共享 changes 派生不按视图复制）。文件列表视图只在工作区页；历史页保持提交列表/详情，不涉及文件树。右栏只剩项目卡，跨两页常驻；顶栏最右图标（工作区/历史共用）写 `rightCollapsedSig`，外层 `Split.Second().Collapsed(...)` 隐藏第二格与分隔条并保留右栏宽度，面板内容再套 `ui.Show` 收起时不挂载（卡片侧 Watch/分支状态补读随之停止），展开重新挂载并保留 Go 侧状态（当前项目/滚动/结果）。项目卡按 `ws.repos` 稳定排序，区域独立滚动占满右栏高度；卡片第二行的远程操作徽标占用 upstream/跟踪计数位、改动总数常显；重名仓库回退完整路径；当前项目从扫描结果消失时自动切默认仓库并失效历史。项目区头行统计与 diff 面板共用 `panelStats`。卡片分支状态由 `repoPane` 独立加载/裁剪，`invalidateCommits` 不再清空；无上游/上游已删除/无分支禁用 pull，读取失败按未知处理。进入历史页自动把当前卡片滚入可视区。BDD 见 docs/context/bdd-sidebar.md。
+- **分支状态刷新**：`repoPane.ensureStatuses` 在右栏渲染帧补读缺失/过期状态（headless 不自动发 git 读，测试显式触发）；扫描变化/切 tab 标记过期，手动刷新、焦点刷新、fetch/pull、全部 fetch、revert 直接刷新。右栏收起时卡片不挂载、不补读，展开重新挂载时由渲染帧 Watch 补读。读取结果用 `ReadBranchStatusesChecked` 保留每仓库错误，区分「读取失败」与「确实无分支」。
 - **全局搜索浮层**：`searchOverlay` 用 `ui.Shortcut` 声明窗口级 Cmd/Ctrl+Shift+F（macOS Cmd，其他平台 Ctrl；焦点在任何位置都能唤出）；输入框走 `ui.SearchField`，Esc 先清词、空框再按才关闭；`ui.Dialog` 的开关是 signal，关闭后由 Watch 走 `closeSearch` 全清。浮层正文宽高随窗口缩放（72%，钳制 560–1040 × 400–720），结果区 Grow 占剩余高度；面板 MaxWidth 同步跟随，否则固定上限会裁掉放大后的正文。输入阶段只展示名字/目录命中；回车清空名字命中、取消在途名字搜索并切到内容命中，查询词变化重置回名字模式（两种搜索互斥，不合并结果树）。`searchStatus` 按当前模式分状态机，零命中时内容模式报「没有匹配」。内容行不按固定字数预截断（也不做比例缩放）：整行原文挂在 `sideRow` 上，`labelLive` 绑定按当前浮层与行缩进的实际可用宽度（`ShapeText` 量宽，复用 `treeList` 的 `ScrollbarGutter` 对称内边距与 `sideRowGap`，可用宽度同步减去 `2×ScrollbarGutter`）排版——整行放得下就原样展示；放不下但命中仍能从行首看到就仍展示整行（行尾由 `SingleLine + Overflow(ClipX)` 补省略号）；命中落在可见宽度外时只二分裁掉放不下的前缀并加前导 `…`，让高亮留在可见范围。窗口缩放时绑定重算。**超长行必须全程有界**：`ShapeText` 只量最多可容纳 rune 上界乘以 4 字节以内的片段（无宽度 shape 超长行会让 CoreText 分配巨量布局，滚动结果列表时内存飙升卡死）；输出也按可见宽度上界截断；`sideRow.label` 只保留 `searchRowLabelMaxRunes` 预览，防 List 的 RowLabel/无障碍树复制整行超大文本（视觉文本始终走 `labelLive`）。范围固定整个工作区（全部仓库），改动文件命中的 git 状态经 `changeByAbs` 查表附加；点中结果走 `closeSearchOverlay` 只收起浮层、保留词与结果（多命中连看），输入新词才整体重置。
 - **目录选择器**：应用内模态（`showDialog` 骨架，挂在工作区视图旁不套额外重建层），开关归 `dirPicker` 状态（errdialog 同款 open-signal 挂载 + Watch 回写）。单层浏览模型：点行进入、「上级」回退、顶层列根路径（Windows 盘符）、手输路径跳转（失败退回原位置、草稿保留），「选择此目录」落 `chooseDir` 语义。读取一律经 `fsx.FS`（首开位置=主目录，同 tab 再开记忆上次位置）；读取单飞，在途忽略新导航，远程实现进来后靠这条防乱序落地。目录列表是虚拟化 `ui.List`（实测决策见 decisions.md 二十八次：全量建行随子目录数线性上涨、每次导航都付，读取与滚动已实测排除），行点击/键盘（Select + ↑↓ + Enter）都落 `dirPickEnter`，键盘选区 `dirPicker.sel` 空串起步、动作后归空。列表滚动条落在行卡片外：List 右内边距 = 主题轨道宽 `tk.ScrollbarGutter`（默认 12），卡片左侧同取轨道宽、右侧内边距归零（让位由 List 内边距换出），左右视觉边距对称；框架把滚动条画在 List 框右缘盖在行上（overlay 口径），不让位会裁行卡片。BDD 场景见 docs/context/bdd-dirpicker.md。
-- **SSH 远程只读浏览**：根规格在入口层编码（本地=纯路径，远程=`ssh://user@host[:port]/path`，见 `transport.go`），目录树（`loadDir`/`reloadDirs`）与文件查看（`openFileAt`/`reloadOpenFile`）一律经 `ws.fs`——本地 `Local`、远程 `SSH`（SFTP），管线发起时捕获 fs，连接切换不污染在途读取。恢复入口在 `openAppWindow` 按 spec 分流（本地监听+扫描；远程走 `restoreRemoteRoot`，与选择页同一建连管线、失败出口不同）。连接模态的未知主机确认：`knownhosts.KeyError` 不带对端公钥，指纹在回调里自行捕获；「信任并连接」仅本次生效不写 known_hosts；记录不符（密钥轮换）走用户显式确认：模态并列展示新旧指纹，勾选后 `UpdateKnownHosts` 替换该主机记录（含 OpenSSH `|1|` 哈希行的 HMAC 比对）再连，绝不静默跳过校验；密码不落盘，选择页入口的重连失败自动开连接模态（目标预填），成功后直达目标根；重启恢复入口的失败（含根规格无法解析）先弹「无法恢复远程工作区」提醒模态交代原因——[重连] 转连接模态、[取消] 关该 tab（2026-12-20，见 decisions.md 修订）。建连经注入点 `ws.dialRemote`（测试替换），`SSH.Close` 必须先断 SSH 再收 sftp（pkg/sftp 的会话关闭等对端 EOF，顺序反了挂死）。BDD 场景见 docs/context/bdd-ssh-remote.md。
+- **SSH 远程只读浏览**：根规格在入口层编码（本地=纯路径，远程=`ssh://user@host[:port]/path`，见 `transport.go`），目录树（`loadDir`/`reloadDirs`，文件列表视图激活时按需读取）与文件查看（`openFileAt`/`reloadOpenFile`）一律经 `ws.fs`——本地 `Local`、远程 `SSH`（SFTP），管线发起时捕获 fs，连接切换不污染在途读取。恢复入口在 `openAppWindow` 按 spec 分流（本地监听+扫描；远程走 `restoreRemoteRoot`，与选择页同一建连管线、失败出口不同）。连接模态的未知主机确认：`knownhosts.KeyError` 不带对端公钥，指纹在回调里自行捕获；「信任并连接」仅本次生效不写 known_hosts；记录不符（密钥轮换）走用户显式确认：模态并列展示新旧指纹，勾选后 `UpdateKnownHosts` 替换该主机记录（含 OpenSSH `|1|` 哈希行的 HMAC 比对）再连，绝不静默跳过校验；密码不落盘，选择页入口的重连失败自动开连接模态（目标预填），成功后直达目标根；重启恢复入口的失败（含根规格无法解析）先弹「无法恢复远程工作区」提醒模态交代原因——[重连] 转连接模态、[取消] 关该 tab（2026-12-20，见 decisions.md 修订）。建连经注入点 `ws.dialRemote`（测试替换），`SSH.Close` 必须先断 SSH 再收 sftp（pkg/sftp 的会话关闭等对端 EOF，顺序反了挂死）。BDD 场景见 docs/context/bdd-ssh-remote.md。
 - **SSH 远程 git（2026-12-18，切片 3，BDD 见 docs/context/bdd-ssh-remote.md）**：
   git 层用 **ssh:// 前缀路径方言**路由——`Run/RunContext` 解析目录前缀转 SSH
   exec（连接由应用层注册进 fsx 注册表，workspace 持有、关闭注销），porcelain
@@ -79,10 +79,10 @@ internal/store/      最近目录、会话与全局配置 JSON 持久化（会�
 - **SSH 远程写操作与轮询刷新（2026-12-18，切片 4）**：写通道随切片 3 的路由
   全量生效（staging/撤销走 `runWriteGit` 的写互斥 + index.lock 退避，整文件
   还原/删除走 SFTP `WriteFile`/`Remove`）。远程无文件监听，刷新由 `startPoll`
-  承担：15s 一轮 `pollRefresh`——打开的 diff/文件重读、已加载目录重读、仓库
-  改动重采集；本地 `handleFsEvents` 把 "." 全量提示排除在采集外是防「写
-  index → 事件 → 再采集」自激励回环，远程没有这条反馈链，轮询采集正是其
-  目的。轮询随 `stopWatch`（换根/回选择态/关窗）停止。远程每条 exec 新开
+  承担：15s 一轮 `pollRefresh`——打开的 diff/文件重读、文件列表视图激活时的
+  已加载目录重读、仓库改动重采集；本地 `handleFsEvents` 把 "." 全量提示排除在
+  采集外是防「写 index → 事件 → 再采集」自激励回环，远程没有这条反馈链，
+  轮询采集正是其目的。轮询随 `stopWatch`（换根/回选择态/关窗）停止。远程每条 exec 新开
   一个 SSH session channel，`SSH.Output` 按连接限流 6 路（sshd `MaxSessions`
   默认 10 且长驻 SFTP 子系统占一条），避免轮询并发采集 + diff 重读把会话
   顶到上限被拒。git 错误区分「命令非零退出」（`Run` 的类型化退出码，本地

@@ -11,18 +11,15 @@ import (
 // cardActionW 是卡片右侧动作列宽：fetch 与 pull 同宽，纵向排齐。
 const cardActionW float32 = 52
 
-// projectSidebarView 是右栏：项目卡（上）+ 文件树（下），跨工作区/历史页
-// 常驻；上下分隔条可拖，卡片区与文件树各自滚动。
+// projectSidebarView 是右栏：只有项目卡，跨工作区/历史页常驻；外层
+// Split.Collapsed 与顶栏按钮控制显示隐藏，收起时整块不挂载（见 workView）。
 func (ws *workspace) projectSidebarView() {
 	tk := appTokens()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tk.Background)).Children(func() {
 		ui.DynamicOn(ws.projects.rev.Get, func(int) { ws.projectHeaderView(tk) })
-		ui.SplitVertical(ws.projects.splitSig,
-			func() { ws.projectCardsView(tk) },
-			func() { ws.fileTreeView(tk) }).
-			Limits(ui.SplitLimits{FirstMin: 80, SecondMin: 160}).
-			Key("project-cards-split").
-			Style(s.Width(s.Fill), s.Grow(1))
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ws.projectCardsView(tk)
+		})
 	})
 }
 
@@ -243,17 +240,5 @@ func (ws *workspace) cardPullButton(tk tokens, repo *git.Repo, name string, disa
 		Tooltip(func() string { return "--rebase：变基 pull；直接点 pull 只允许快进\n" + tip() })
 	pull.Arrow.Menu(func(m *ui.Menu) {
 		m.Item("--rebase").OnClick(func() { ws.pullRepo(repo.Path, true) })
-	})
-}
-
-// fileTreeView 是右栏下半段：窄头行 + 原有工作区文件树。
-func (ws *workspace) fileTreeView(tk tokens) {
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tk.Background)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, tk.Space(3), 0, tk.Space(3)), s.Align(s.Center)).Children(func() {
-			ui.Text("文件").Style(s.FontSize(tk.FontXS), s.FontWeight(600), s.TextColor(tk.Muted))
-		})
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ws.renderDirPane()
-		})
 	})
 }

@@ -239,21 +239,18 @@ func (ws *workspace) handleFsEvents(root string, paths []string) {
 	if ws.dirs.file != nil && hintHitAny(root, paths, ws.dirs.file.abs, true) {
 		ws.reloadOpenFile()
 	}
-	// 右栏文件树常驻：受影响的已加载目录重读（缓存检查在 reloadDirs 内）
-	targets := []string{root}
-	for abs := range ws.dirs.expanded {
-		if _, cached := ws.dirs.cache[abs]; cached {
-			targets = append(targets, abs)
+	// 文件列表视图显示时才重读目录：隐藏期间跳过（可复用缓存保留），
+	// 切回文件视图时由 ensureDirView 统一刷新根与已展开目录。
+	if ws.dirViewVisible() {
+		var affected []string
+		for _, target := range ws.dirReloadTargets(root) {
+			if hintHitAny(root, paths, target, true) {
+				affected = append(affected, target)
+			}
 		}
-	}
-	var affected []string
-	for _, target := range targets {
-		if hintHitAny(root, paths, target, true) {
-			affected = append(affected, target)
+		if len(affected) > 0 {
+			ws.reloadDirs(affected)
 		}
-	}
-	if len(affected) > 0 {
-		ws.reloadDirs(affected)
 	}
 	// 受影响仓库 → 后台重新采集（主线程不做 git 调用）。采集口径不含 "."
 	// 全量提示：它无法归属到具体仓库，而根仓库 .git 的目录项变化（status
@@ -416,10 +413,10 @@ func (ws *workspace) structureChanged(found []git.Repo) bool {
 }
 
 // pollTick 是远程工作区的一轮轮询刷新：本地 watch 的职责在远程由它
-// 承担——打开的 diff/文件重读、已加载目录重读（内容没变不动）、仓库
-// 改动重采集。本地 handleFsEvents 把 "." 全量提示排除在采集外是防
-// 「写 index → 事件 → 再采集」自激励回环，远程没有这条反馈链，轮询
-// 采集就是它的目的。主线程调用。
+// 承担——打开的 diff/文件重读、文件列表视图激活时的已加载目录重读
+// （内容没变不动）、仓库改动重采集。本地 handleFsEvents 把 "." 全量提示
+// 排除在采集外是防「写 index → 事件 → 再采集」自激励回环，远程没有这条
+// 反馈链，轮询采集就是它的目的。主线程调用。
 func (ws *workspace) pollRefresh(root string) {
 	if ws.mode != "work" || ws.root != root || ws.remote == nil {
 		return
@@ -431,13 +428,9 @@ func (ws *workspace) pollRefresh(root string) {
 	if ws.dirs.file != nil {
 		ws.reloadOpenFile()
 	}
-	targets := []string{root}
-	for abs := range ws.dirs.expanded {
-		if _, cached := ws.dirs.cache[abs]; cached {
-			targets = append(targets, abs)
-		}
+	if ws.dirViewVisible() {
+		ws.reloadDirs(ws.dirReloadTargets(root))
 	}
-	ws.reloadDirs(targets)
 	if len(ws.repos) > 0 {
 		ws.collectChanges(ws.repos, root)
 	}

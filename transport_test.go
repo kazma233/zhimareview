@@ -169,6 +169,11 @@ func TestRemoteRootEnterWorkMode(t *testing.T) {
 	if ws.remote == nil || ws.remote.Host != "h" || ws.remote.User != "u" {
 		t.Fatalf("remote = %+v, want u@h", ws.remote)
 	}
+	// 默认 diff 视图不读取目录；切到文件视图才激活远程 SFTP 首读。
+	if _, cached := ws.dirs.cache["ssh://u@h/srv/proj"]; cached {
+		t.Fatalf("default diff view must not read dir cache: %+v", ws.dirs.cache)
+	}
+	ws.setLeftView(leftViewFiles)
 	if entries := ws.dirs.cache["ssh://u@h/srv/proj"]; len(entries) != 1 || entries[0].name != "src" {
 		t.Errorf("dir cache = %+v, want remote listing keyed by spec", entries)
 	}
@@ -829,6 +834,7 @@ func TestRemotePollRefresh(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.dirPick.fs = f
 	ws.chooseDirConnected("ssh://u@h:2222/home/tester", f)
+	ws.setLeftView(leftViewFiles)
 
 	// 展开一个目录并打开一个文件，制造可刷新对象
 	ws.toggleDir("ssh://u@h:2222/home/tester/src")

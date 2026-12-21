@@ -98,17 +98,14 @@ func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo,
 	}
 	ws.scanning = false
 	ws.clearErr()
-	// 根目录变化时目录模式状态重置；改动树显式收起的目录按条目 id 记录
-	//（tree.collapsed），跨扫描天然保持，无需重置
+	// 根目录变化时目录模式状态重置（行一并清空）；默认 diff 视图不读目录，
+	// 文件视图激活时根层随扫描就位，loadDir 对缓存命中是 no-op。
 	if ws.root != ws.dirs.rootLoaded {
-		ws.dirs.cache = map[string][]fsEntry{}
-		ws.dirs.loading = map[string]bool{}
-		ws.dirs.fail = map[string]string{}
-		ws.dirs.expanded = map[string]bool{}
-		ws.dirs.rootLoaded = ws.root
+		ws.resetDirState(ws.root)
 	}
-	// 右栏文件树常驻：根层随扫描就位，loadDir 对缓存命中是 no-op
-	ws.loadDir(ws.root)
+	if ws.dirViewVisible() {
+		ws.loadDir(ws.root)
+	}
 	// 默认仓库落在第一个有改动的仓库，其次第一个仓库；当前仓库消失时
 	// 自动切到默认仓库。历史归旧仓库了，无论是否正显示历史页都先失效，
 	// 在历史页则立即重载，否则下次进入按需加载
@@ -143,7 +140,8 @@ func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo,
 
 // applyChangedModel 是改动模型变更后的统一收尾：先重建派生（reconcile
 // 的目录入口回落要按新索引判断文件还有没有改动），再让打开中的 diff
-// 跟随模型，最后重建侧栏行。扫描与 watch 合并两条写入路径共用。
+// 跟随模型，最后重建侧栏行。扫描与 watch 合并两条写入路径共用。目录行
+// 聚合依赖共享 changes，保持统一重建（视图未挂载时只更新数据不渲染）。
 func (ws *workspace) applyChangedModel() {
 	ws.rebuildDerived()
 	ws.reconcileOpenDiff()

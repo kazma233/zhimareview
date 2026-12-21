@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -26,8 +27,8 @@ func assertPanelStat(t *testing.T, tt *ui.Tester, panel, stats string) {
 	}
 }
 
-// 工作区视图：面板头行统计（改动数归 diff 栏、仓库数归目录栏）、层级树
-// 默认全展开、列表布局显示完整路径。
+// 工作区视图：面板头行统计（改动数归左栏 diff、仓库数归右栏项目栏）、层级树
+// 默认全展开、列表布局显示完整路径；左栏默认 diff，文件视图不构建。
 func TestWorkView(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
@@ -40,11 +41,17 @@ func TestWorkView(t *testing.T) {
 	ws.applyScanState("D:/repos", repos, changes)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
-	// 面板头行：diff 栏带改动数，项目栏带仓库数与改动数（根目录不存在，目录树报读取错误）
+	// 面板头行：diff 栏带改动数，项目栏带仓库数与改动数（根目录不存在，默认 diff 不读目录）
 	assertPanelStat(t, tt, "diff", "2")
 	assertPanelStat(t, tt, "项目", "1 个 · 2 处改动")
-	if !tt.HasText("文件") {
-		t.Errorf("texts = %q, want file tree header", tt.Texts())
+	if ws.leftView != leftViewDiff {
+		t.Fatalf("leftView = %q, want default diff", ws.leftView)
+	}
+	if slices.Contains(tt.Texts(), "文件") {
+		t.Errorf("texts = %q, file header must not render in default diff view", tt.Texts())
+	}
+	if len(ws.dirs.cache) != 0 {
+		t.Errorf("dir cache = %v, want no directory read in default diff view", ws.dirs.cache)
 	}
 	// 层级树默认全展开：仓库行与文件行都可见
 	if !tt.HasText("demo") {
@@ -106,10 +113,17 @@ func TestTopBarOrder(t *testing.T) {
 	if !ok {
 		t.Fatalf("path missing, texts=%v", tt.Texts())
 	}
+	sidebar, ok := tt.AccessNamed("隐藏项目栏")
+	if !ok {
+		t.Fatalf("sidebar toggle missing")
+	}
 	if !(tab.X < search.Bounds.X && search.Bounds.X < refresh.Bounds.X &&
-		refresh.Bounds.X+refresh.Bounds.W <= path.X) {
-		t.Fatalf("top bar order: tab x=%v, search x=%v w=%v, refresh x=%v w=%v, path x=%v",
-			tab.X, search.Bounds.X, search.Bounds.W, refresh.Bounds.X, refresh.Bounds.W, path.X)
+		refresh.Bounds.X+refresh.Bounds.W <= path.X && path.X+path.W <= sidebar.Bounds.X) {
+		t.Fatalf("top bar order: tab x=%v, search x=%v w=%v, refresh x=%v w=%v, path x=%v w=%v, sidebar x=%v w=%v",
+			tab.X, search.Bounds.X, search.Bounds.W, refresh.Bounds.X, refresh.Bounds.W, path.X, path.W, sidebar.Bounds.X, sidebar.Bounds.W)
+	}
+	if right := sidebar.Bounds.X + sidebar.Bounds.W; right > 1180 || right < 1180-20 {
+		t.Fatalf("sidebar toggle right edge = %.0f, want pinned to top bar right edge", right)
 	}
 }
 

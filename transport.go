@@ -285,13 +285,12 @@ func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.F
 	ws.applyChangedModel()
 	ws.app.saveSession()
 	ws.rememberRoot(ws.root)
-	// 换根重置目录树会话状态（同 applyScanState 的根变化口径）
-	ws.dirs.cache = map[string][]fsEntry{}
-	ws.dirs.loading = map[string]bool{}
-	ws.dirs.fail = map[string]string{}
-	ws.dirs.expanded = map[string]bool{}
-	ws.dirs.rootLoaded = ws.root
-	ws.loadDir(ws.root)
+	// 换根重置目录树会话状态（同 applyScanState 的根变化口径）；root 清空
+	// 后的目录行重置；文件视图未激活时不发起目录读取，切入时统一激活。
+	ws.resetDirState(ws.root)
+	if ws.dirViewVisible() {
+		ws.loadDir(ws.root)
+	}
 	ws.rescan(ws.root)
 	ws.startPoll()
 }

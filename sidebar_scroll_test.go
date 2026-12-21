@@ -40,14 +40,6 @@ func wheelAtSidebar(t *testing.T, tt *ui.Tester, dy float32) {
 	tt.Advance(300 * time.Millisecond)
 }
 
-// wheelAtDirPane 在右栏（目录树）内容区滚一格：窗口加宽到三栏后，
-// 目录树在窗口末端，滚轮要落在它的视口里。
-func wheelAtDirPane(t *testing.T, tt *ui.Tester, dy float32) {
-	t.Helper()
-	tt.Scroll(ui.Point{X: float32(960), Y: float32(400)}, 0, dy)
-	tt.Advance(300 * time.Millisecond)
-}
-
 // assertScrollCycleAt 断言 down 行可滚出视口、far 行滚入、反向滚动后 down
 // 复现，滚轮落点由调用方给（两栏各在窗口一端）。
 func assertScrollCycleAt(t *testing.T, tt *ui.Tester, down, far string, wheel func(*testing.T, *ui.Tester, float32)) {
@@ -101,13 +93,11 @@ func TestSidebarScrollsDirTree(t *testing.T) {
 	// 目录模式状态（dirs.cache/dirs.loading）由 applyScanState 初始化，
 	// 这里空扫描只是走初始化分支，仓库发现为空不影响目录树
 	ws.applyScanState(dir, nil, nil)
-	ws.loadDir(dir)
+	ws.setLeftView(leftViewFiles)
 
-	// 窗口加宽到三栏：目录树在窗口末端，滚轮落点也跟着换（空扫描没有
-	// 改动行，左栏是空态，f000.txt 只在右栏）
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	assertScrollCycleAt(t, tt, "f000.txt", "f040.txt", wheelAtDirPane)
+	assertScrollCycleAt(t, tt, "f000.txt", "f040.txt", wheelAtSidebar)
 }
 
 // 中等行数（内容略超视口）的滚动：曾经视口被 Fill 失真到与内容等高，

@@ -10,8 +10,8 @@ import (
 	"zhimareview/internal/git"
 )
 
-// clickLeftPane 点击左栏里精确文本所在的行。右栏项目卡/文件树可能出现同名
-// 文本，tt.Click 只按文本找首个匹配会点错；用左栏实际宽度限定命中范围。
+// clickLeftPane 点击左栏里精确文本所在的行。项目卡可能出现同名文本，tt.Click
+// 只按文本找首个匹配会点错；用左栏实际宽度限定命中范围。
 func clickLeftPane(t *testing.T, ws *workspace, tt *ui.Tester, label string) {
 	t.Helper()
 	for _, info := range tt.AccessAll() {
@@ -28,9 +28,9 @@ func clickLeftPane(t *testing.T, ws *workspace, tt *ui.Tester, label string) {
 func TestChangesTreeToggle(t *testing.T) {
 	// 仓库放在工作区根的 demo 子目录：仓库行标签（demo）与顶栏项目名
 	//（根目录随机名）不同字——顶栏现在也显示根名，根即仓库时 Click 会
-	// 按构建序先点到顶栏。改动再放一层 sub：右栏目录树默认全收起（根层
+	// 按构建序先点到顶栏。改动再放一层 sub：文件视图目录树默认全收起（根层
 	// 只有 demo 行），base.txt 只出现在改动树里——HasText 是全窗子串
-	// 匹配，跨栏同名行会误判
+	// 匹配，跨视图同名行会误判
 	root := filepath.ToSlash(t.TempDir())
 	repo := root + "/demo"
 	gitInit(t, repo)

@@ -51,7 +51,7 @@ func readDirEntries(fs fsx.FS, dir, readPath string) ([]fsEntry, error) {
 }
 
 // dirLoadResult 打包一次目录读取的条目与错误：失败不写缓存，下一次扫描
-// 仍会重试（右栏据 fail 显示错误空态，而不是停在「加载中…」）。
+// 仍会重试（文件视图据 fail 显示错误空态，而不是停在「加载中…」）。
 type dirLoadResult struct {
 	entries []fsEntry
 	err     error
@@ -61,6 +61,12 @@ type dirLoadResult struct {
 // 失败的目录即使有旧缓存也重试：失败不覆盖缓存，但要让下一次扫描有机会恢复。
 // fs 在发起时捕获：后台 goroutine 不读 workspace 状态，连接切换不污染在途读取。
 func (ws *workspace) loadDir(abs string) {
+	if ws.dirs.cache == nil {
+		ws.dirs.cache = map[string][]fsEntry{}
+	}
+	if ws.dirs.loading == nil {
+		ws.dirs.loading = map[string]bool{}
+	}
 	if _, cached := ws.dirs.cache[abs]; (cached && ws.dirs.fail[abs] == "") || ws.dirs.loading[abs] {
 		return
 	}
@@ -105,9 +111,10 @@ func (ws *workspace) toggleDir(abs string) {
 	bumpSig(&ws.dirs.rev)
 }
 
-// dirPane 是目录侧栏与文件查看的状态。唯一写点：loadDir/applyDir/toggleDir
-// 的缓存与展开态、rebuildRows 的拍平行、openFile/applyFile 的文件态、
-// 渲染帧里的选区（selList 经 newSelList 构造，坑 11 的 -1 起步由 selList 承载）。
+// dirPane 是文件列表视图与文件查看的状态。唯一写点：loadDir/applyDir/
+// toggleDir 的缓存与展开态、rebuildRows 的拍平行、openFile/applyFile 的
+// 文件态、渲染帧里的选区（selList 经 newSelList 构造，坑 11 的 -1 起步由
+// selList 承载）。目录数据仍归本分区统一维护，视图只决定是否挂载与读取。
 type dirPane struct {
 	rev        *ui.Signal[int]
 	rootLoaded string
@@ -123,6 +130,58 @@ type dirPane struct {
 	// 从框架的 refs 移除，每次打开新建会随会话累积陈旧绑定
 	fileZoomHandle ui.Element
 	fileEdHandle   ui.Element
+}
+
+// dirViewVisible 报告文件列表视图是否处于激活态：默认 diff 视图既不挂载
+// 文件视图，也不发起目录读取/重读；共享行派生仍由 applyChangedModel 统一做。
+func (ws *workspace) dirViewVisible() bool {
+	return ws.mode == "work" && ws.leftView == leftViewFiles
+}
+
+// resetDirState 在新根上清空目录缓存/展开态并重建空行（可复用数据统一重置，
+// 根层读取由 ensureDirView/扫描按视图激活态决定是否发起）。
+func (ws *workspace) resetDirState(root string) {
+	ws.dirs.cache = map[string][]fsEntry{}
+	ws.dirs.loading = map[string]bool{}
+	ws.dirs.fail = map[string]string{}
+	ws.dirs.expanded = map[string]bool{}
+	ws.dirs.rootLoaded = root
+	ws.dirs.rebuildRows(root, ws.changes)
+	bumpSig(&ws.dirs.rev)
+}
+
+// ensureDirView 在文件视图激活时统一触发目录数据：根未缓存就首读，已有缓存
+// 则刷新根与已展开的缓存目录（隐藏期间 watch/poll 跳过重读）。只由切换视图
+// 的入口调用，避免在扫描/watch 各点散落可见性门控。
+func (ws *workspace) ensureDirView() {
+	if !ws.dirViewVisible() || ws.root == "" {
+		return
+	}
+	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.dirs.rev)
+	if ws.dirs.loading[ws.root] {
+		return
+	}
+	if _, cached := ws.dirs.cache[ws.root]; cached && ws.dirs.fail[ws.root] == "" {
+		ws.reloadDirs(ws.dirReloadTargets(ws.root))
+		return
+	}
+	ws.loadDir(ws.root)
+}
+
+// dirReloadTargets 是一轮目录重读的统一目标集：根 + 已展开且有缓存的目录；
+// watch/poll 与切回文件视图的刷新共用。
+func (ws *workspace) dirReloadTargets(root string) []string {
+	targets := []string{root}
+	for abs := range ws.dirs.expanded {
+		if abs == root {
+			continue
+		}
+		if _, cached := ws.dirs.cache[abs]; cached {
+			targets = append(targets, abs)
+		}
+	}
+	return targets
 }
 
 // rebuildRows 把目录缓存按展开态拍平成渲染行，并聚合各目录的改动状态。

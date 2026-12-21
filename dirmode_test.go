@@ -71,7 +71,7 @@ func mustReadDir(t *testing.T, dir string) []fsEntry {
 	return entries
 }
 
-// 右栏目录树的加载空态要占满文件树区域并居中。1.0 的 List.Children 只在
+// 左栏文件视图的加载空态要占满文件树区域并居中。1.0 的 List.Children 只在
 // 无行时把额外子元素当滚动内容排版，Height(Fill) 解析不出高度，空态会缩成
 // 顶部一条小字；空态必须与列表平级，用 ui.Show 切换。
 func TestDirPaneLoadingStateCentered(t *testing.T) {
@@ -81,6 +81,7 @@ func TestDirPaneLoadingStateCentered(t *testing.T) {
 	ws.root = root
 	// 初始扫描在途：目录行尚未就绪
 	ws.scanning = true
+	ws.setLeftView(leftViewFiles)
 
 	const w, h float32 = 1180, 800
 	tt := newWorkspaceTester(ws, w, h)
@@ -102,11 +103,11 @@ func TestDirPaneLoadingStateCentered(t *testing.T) {
 	if !ok {
 		t.Fatalf("file tree header missing, texts=%v", tt.Texts())
 	}
-	// 文件树区域从 24 高的头行之下开始，到窗口底部；空态应在其垂直中心。
-	paneTop := hdr.Y + hdr.H/2 + 12
-	wantY := (paneTop + h) / 2
+	// 左栏统一头行高 30，文件树区域从头行之下开始，到窗口底部；空态应在其垂直中心。
+	hdrRowBottom := hdr.Y + hdr.H/2 + 15
+	wantY := (hdrRowBottom + h) / 2
 	if got := r.Y + r.H/2; math.Abs(float64(got-wantY)) > 12 {
-		t.Errorf("loading state center y = %.1f, want near %.1f (rect %+v, pane top %.1f)", got, wantY, r, paneTop)
+		t.Errorf("loading state center y = %.1f, want near %.1f (rect %+v, pane top %.1f)", got, wantY, r, hdrRowBottom)
 	}
 }
 
@@ -117,6 +118,7 @@ func TestDirPaneEmptyDirState(t *testing.T) {
 	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
+	ws.setLeftView(leftViewFiles)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
@@ -128,13 +130,14 @@ func TestDirPaneEmptyDirState(t *testing.T) {
 	}
 }
 
-// 根目录读取失败：右栏显示错误空态，失败不写缓存，下一次扫描重试成功。
+// 根目录读取失败：文件视图显示错误空态，失败不写缓存，下一次扫描重试成功。
 func TestDirPaneLoadErrorRetries(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir()) + "/missing"
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
+	ws.setLeftView(leftViewFiles)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
@@ -239,8 +242,7 @@ func TestRebuildDirRows(t *testing.T) {
 // 目录树行点击契约：点目录行开合，已选中的行也不例外——再点一次必须收起。
 // List 的 Changed 只在「选择变化」时给信号，已选中行的重复点击是 no-op；
 // 目录行是瞬时开合动作，点完让选区归 -1 才能让下一次点击仍是新选择。
-// 断言走 dirs.rows（渲染数据源）而非 HasText：左栏改动树有压缩链行
-// demo/src，子串匹配会跨栏误判。
+// 断言走 dirs.rows（渲染数据源）而非 HasText：同名文件可能出现在其它文本里。
 func TestDirTreeRowToggle(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -252,8 +254,8 @@ func TestDirTreeRowToggle(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	ws.setLeftView(leftViewFiles)
 
-	// 窗口要容下三栏：右栏目录树在窗口末端
 	tt := newWorkspaceTester(ws, 1000, 600)
 	tt.Frame()
 	tt.Frame()

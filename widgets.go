@@ -263,11 +263,14 @@ func tapRow(label string, build func()) ui.Element {
 // painter Transform 自己摆放：Modal 层里 path 与 rect 的坐标基准不一致，
 // 手动变换会画偏（实抓）。
 var (
-	icSearch   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`))
-	icRefresh  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>`))
-	icArrowUp  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>`))
-	icClose    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
-	icSettings = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>`))
+	icSearch     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`))
+	icRefresh    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>`))
+	icArrowUp    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>`))
+	icClose      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
+	icSettings   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>`))
+	icFolderView = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>`))
+	icDiffView   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/></svg>`))
+	icPanelRight = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`))
 )
 
 // drawSearchIcon 画放大镜（全局搜索入口）：lucide search。
@@ -293,6 +296,20 @@ func drawCloseIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 // drawSettingsIcon 画设置入口图标（lucide sliders-horizontal，三条滑杆）。
 func drawSettingsIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	p.Icon(icSettings, r, color)
+}
+
+// drawFilesViewIcon / drawDiffViewIcon 是左栏视图切换按钮的当前视图图标。
+func drawFilesViewIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	p.Icon(icFolderView, r, color)
+}
+
+func drawDiffViewIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	p.Icon(icDiffView, r, color)
+}
+
+// drawPanelRightIcon 画顶栏右栏开关图标（lucide panel-right）。
+func drawPanelRightIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	p.Icon(icPanelRight, r, color)
 }
 
 // toolbarIconInset 把 24px 按钮的图标收进 15px：12px 正文的 1.25 倍，
@@ -443,6 +460,33 @@ func loadingState() ui.Element {
 	return ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
 		ui.Spinner().Style(s.Width(16), s.Height(16))
 		ui.Text("加载中…").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
+	})
+}
+
+// leftViewToggle 是左栏头行右上角的视图切换图标按钮：图标表达期望结果
+// （点击后切到的目标视图），不是当前视图——diff 视图显示文件图标，文件视图
+// 显示 diff 图标；tooltip 与图标同指目标。与 diff 的树/列表布局按钮并排，
+// 各自吃掉点击、互不触发。隐藏视图不构建，读到切换才激活目录数据。
+func leftViewToggle(ws *workspace) {
+	tk := appTokens()
+	view := ws.leftViewSig.Peek()
+	hint := "切换到文件列表"
+	if view == leftViewFiles {
+		hint = "切换到 diff 视图"
+	}
+	iconButton(tk, "left-view-toggle", "切换左栏视图", hint, false, toolbarIconInset,
+		func(p *ui.Painter, r ui.Rect, col s.Color) {
+			if view == leftViewFiles {
+				drawDiffViewIcon(p, r, col)
+			} else {
+				drawFilesViewIcon(p, r, col)
+			}
+		}).OnClick(func() {
+		if view == leftViewFiles {
+			ws.setLeftView(leftViewDiff)
+			return
+		}
+		ws.setLeftView(leftViewFiles)
 	})
 }
 

@@ -54,6 +54,8 @@ func TestE2ERemoteWorkspace(t *testing.T) {
 	if ws.mode != "work" || ws.root != spec {
 		t.Fatalf("mode = %q root = %q, want work at %s", ws.mode, ws.root, spec)
 	}
+	// 目录树只在左栏切到文件视图时激活；默认 diff 视图不发起目录读取。
+	ws.setLeftView(leftViewFiles)
 	if len(ws.repos) != 1 || ws.repos[0].Rel != "proj" {
 		t.Fatalf("repos = %+v, want e2e-root/proj", ws.repos)
 	}

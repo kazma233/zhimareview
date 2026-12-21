@@ -187,33 +187,6 @@ func TestProjectCardContentUpdatesWithoutRemake(t *testing.T) {
 	}
 }
 
-// 历史页点右栏文件：切回工作区再打开，不在后台偷开。
-func TestHistoryFileClickLeavesHistory(t *testing.T) {
-	root := filepath.ToSlash(t.TempDir())
-	gitInit(t, root)
-
-	ws := newWorkspace(nil)
-	ws.setMode("work")
-	ws.root = root
-	repos := git.FindRepos(root)
-	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	ws.setMainTab(1)
-
-	tt := newWorkspaceTester(ws, 1180, 800)
-	tt.Frame()
-	tt.Frame()
-	if err := tt.Click("base.txt"); err != nil {
-		t.Fatalf("click tree file: %v", err)
-	}
-	tt.Frame()
-	if ws.mainTab != 0 {
-		t.Fatalf("mainTab = %d, want workspace after opening a tree file", ws.mainTab)
-	}
-	if ws.dirs.file == nil || ws.dirs.file.abs != root+"/base.txt" {
-		t.Fatalf("opened file = %+v, want base.txt", ws.dirs.file)
-	}
-}
-
 // 历史页点项目卡：切换当前仓库并重载该仓库历史，页面不跳走。
 func TestProjectCardClickOnHistoryReloads(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
@@ -370,13 +343,12 @@ func TestProjectCardsRevealActiveOnHistoryEntry(t *testing.T) {
 	if !ok || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
 		t.Fatalf("active card %q not visible after entering history: %+v ok=%v", last, info, ok)
 	}
-	// 卡片区在文件树头行之上：用实际渲染位置定位区域，不写死头行高度
-	fileTop, ok := tt.Find("文件")
-	if !ok {
-		t.Fatalf("file tree header not found: %v", tt.Texts())
+	// 右栏只剩项目卡，无文件树头行；当前卡片滚入视区（可见且在窗口内）。
+	if info.Bounds.Y < 0 || info.Bounds.Y+info.Bounds.H > 800 {
+		t.Errorf("active card bounds = %+v, want inside window after reveal", info.Bounds)
 	}
-	if info.Bounds.Y < 0 || info.Bounds.Y+info.Bounds.H > fileTop.Y {
-		t.Errorf("active card bounds = %+v, want inside project cards area above y=%v", info.Bounds, fileTop.Y)
+	if ws.projects.reveal {
+		t.Error("reveal should be consumed by active card on history entry")
 	}
 }
 
@@ -403,15 +375,15 @@ func TestProjectCardFailureBadgeLifecycle(t *testing.T) {
 	}
 }
 
-// 没有仓库：项目区空态 + 全部 fetch 禁用，文件树仍在。
+// 没有仓库：项目区空态 + 全部 fetch 禁用；切到历史页也有空态。
 func TestProjectCardsEmptyState(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "D:/empty"
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	if !tt.HasText("没有找到 git 仓库") || !tt.HasText("文件") {
-		t.Fatalf("texts = %q, want empty state and tree header", tt.Texts())
+	if !tt.HasText("没有找到 git 仓库") {
+		t.Fatalf("texts = %q, want empty state", tt.Texts())
 	}
 	if info, ok := tt.AccessNamed("全部 fetch"); !ok || !info.Disabled {
 		t.Fatalf("全部 fetch = %+v ok=%v, want disabled with no repos", info, ok)
@@ -447,7 +419,7 @@ func TestProjectCardFetchAllReopensProgress(t *testing.T) {
 	}
 }
 
-// 最小窗口（1000×600）两页都能放下项目卡 + 文件树；历史页列表/详情不溢出。
+// 最小窗口（1000×600）两页都能放下项目卡；历史页列表/详情不溢出。
 func TestProjectSidebarMinWindow(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
@@ -462,22 +434,15 @@ func TestProjectSidebarMinWindow(t *testing.T) {
 
 	tt := newWorkspaceTester(ws, 1000, 600)
 	tt.Frame()
-	for _, want := range []string{"项目", "a", "b", "文件"} {
+	for _, want := range []string{"项目", "a", "b"} {
 		if !tt.HasText(want) {
 			t.Errorf("workspace texts = %q, want %q", tt.Texts(), want)
 		}
 	}
-	fileTop, ok := tt.Find("文件")
-	if !ok {
-		t.Fatalf("file tree header not found: %v", tt.Texts())
-	}
-	for _, name := range []string{"项目 a", "项目 b"} {
+	for _, name := range []string{"项目 a", "项目 b", "隐藏项目栏"} {
 		info, ok := tt.AccessNamed(name)
 		if !ok || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
 			t.Fatalf("card %q not visible: %+v ok=%v", name, info, ok)
-		}
-		if info.Bounds.Y+info.Bounds.H > fileTop.Y {
-			t.Errorf("card %q bounds = %+v, overflows into tree at y=%v", name, info.Bounds, fileTop.Y)
 		}
 		assertInsideWindow(t, tt, name, 1000, 600)
 	}
@@ -485,12 +450,12 @@ func TestProjectSidebarMinWindow(t *testing.T) {
 	tt.Click("提交历史")
 	tt.Frame()
 	tt.Frame()
-	for _, want := range []string{"提交历史", "搜索提交", "项目", "文件"} {
+	for _, want := range []string{"提交历史", "搜索提交", "项目"} {
 		if !tt.HasText(want) {
 			t.Errorf("history texts = %q, want %q", tt.Texts(), want)
 		}
 	}
-	for _, name := range []string{"搜索提交", "项目 a", "项目 b"} {
+	for _, name := range []string{"搜索提交", "项目 a", "项目 b", "隐藏项目栏"} {
 		assertInsideWindow(t, tt, name, 1000, 600)
 	}
 }

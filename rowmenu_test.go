@@ -138,6 +138,7 @@ func TestDirListRowMenus(t *testing.T) {
 		root + "/group/a/src": true, root + "/group/b": true,
 	}
 	ws.dirs.rebuildRows(root, changes)
+	ws.setLeftView(leftViewFiles)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()

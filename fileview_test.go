@@ -52,6 +52,7 @@ func TestCopyFilePath(t *testing.T) {
 
 	ws.dirs.cache = map[string][]fsEntry{root: mustReadDir(t, root)}
 	ws.dirs.rebuildRows(root, ws.changes)
+	ws.setLeftView(leftViewFiles)
 	tt.Frame()
 	if err := tt.RightClick("base.txt"); err != nil {
 		t.Fatal(err)
@@ -65,7 +66,7 @@ func TestCopyFilePath(t *testing.T) {
 	}
 }
 
-// 右栏目录树打开文件的分流契约：「查看 diff」勾选且带改动的文件直接进 diff
+// 文件视图打开文件的分流契约：「查看 diff」勾选且带改动的文件直接进 diff
 // （展开态取全局偏好，ws.file 让位）；不勾选（默认）时带改动的文件也只读
 // 查看原内容；无改动的文件任何状态下都走只读查看（editor 状态加载完成）。
 func TestOpenFileRoutesToDiff(t *testing.T) {
@@ -406,8 +407,8 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 	gitInit(t, root)
 	writePNG(t, root, "a.png", pngBytes(t, 255, 0, 0))
 	writePNG(t, root, "b.png", pngBytes(t, 0, 255, 0))
-	// 提交成干净工作区：图片行只存在于右栏目录树（若留在改动集里，左栏
-	// 改动树有同名行，Click 按首个精确匹配会点到左栏的 diff 而不是文件）
+	// 提交成干净工作区：图片行只存在于左栏文件视图（若留在改动集里，
+	// diff 视图有同名行，Click 按首个精确匹配会点到 diff 行而不是文件）
 	if _, err := git.Run(root, "add", "."); err != nil {
 		t.Fatal(err)
 	}
@@ -423,6 +424,7 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	ws.setLeftView(leftViewFiles)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()

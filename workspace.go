@@ -64,6 +64,14 @@ type workspace struct {
 	mode   string
 	root   string
 	recent []string
+	// leftView 是工作区左栏当前视图：默认 diff，文件列表视图按需挂载。
+	// leftViewSig 驱动左栏头行与内容局部切换，不 bump 整页。
+	leftView    string
+	leftViewSig *ui.Signal[string]
+	// rightCollapsed 是右栏项目区是否收起；镜像同步供测试/逻辑读取，
+	// rightCollapsedSig 绑外层 Split.Collapsed 与顶栏切换按钮。
+	rightCollapsed    bool
+	rightCollapsedSig *ui.Signal[bool]
 	// recentQuery 是入口页「最近使用」的搜索词；筛选只更新列表，不重建
 	// 入口页（避免丢搜索框焦点与滚动位置）。
 	recentQuery string
@@ -150,32 +158,41 @@ type workspace struct {
 	dialRemote func(*fsx.Remote, string, bool) (fsx.FS, error)
 }
 
+// 左栏视图常量：默认 diff；文件列表视图只在激活时挂载与读取目录。
+const (
+	leftViewDiff  = "diff"
+	leftViewFiles = "files"
+)
+
 // newWorkspace 构造初始 workspace（选择态）。侧栏选区经 newSelList
 // （-1 起步，坑 11：零值 0 会让列表首行凭空选中并卡死滚轮）；历史页选区
 // 是自成一套的 ui.List（非 sideRow 渲染），初值在此一并集中。
 func newWorkspace(app *application) *workspace {
 	return &workspace{
-		app:             app,
-		mode:            "pick",
-		rev:             ui.NewSignal(0),
-		recentRev:       ui.NewSignal(0),
-		recentFilterRev: ui.NewSignal(0),
-		mainRev:         ui.NewSignal(0),
-		mainTabSig:      ui.NewSignal(0),
-		errRev:          ui.NewSignal(0),
-		restoreFailRev:  ui.NewSignal(0),
-		leftSizeSig:     ui.NewSignal(float32(300)),
-		rightSizeSig:    ui.NewSignal(float32(320)),
-		diffv:           diffPane{ed: &editor.DiffState{}},
-		tree:            changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
-		hist:            historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
-		dirs:            dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
-		search:          searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
-		projects:        repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), splitSig: ui.NewSignal(float32(240)), scroll: ui.NewScrollState()},
-		fetchAll:        fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
-		dirPick:         dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
-		connect:         connectPane{rev: ui.NewSignal(0)},
-		fs:              fsx.NewLocal(),
+		app:               app,
+		mode:              "pick",
+		leftView:          leftViewDiff,
+		leftViewSig:       ui.NewSignal(leftViewDiff),
+		rightCollapsedSig: ui.NewSignal(false),
+		rev:               ui.NewSignal(0),
+		recentRev:         ui.NewSignal(0),
+		recentFilterRev:   ui.NewSignal(0),
+		mainRev:           ui.NewSignal(0),
+		mainTabSig:        ui.NewSignal(0),
+		errRev:            ui.NewSignal(0),
+		restoreFailRev:    ui.NewSignal(0),
+		leftSizeSig:       ui.NewSignal(float32(300)),
+		rightSizeSig:      ui.NewSignal(float32(320)),
+		diffv:             diffPane{ed: &editor.DiffState{}},
+		tree:              changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
+		hist:              historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
+		dirs:              dirPane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), list: newSelList()},
+		search:            searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		projects:          repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
+		fetchAll:          fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
+		dirPick:           dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
+		connect:           connectPane{rev: ui.NewSignal(0)},
+		fs:                fsx.NewLocal(),
 	}
 }
 
@@ -188,6 +205,33 @@ func (ws *workspace) setMainTab(v int) {
 		bumpSig(&ws.projects.rev)
 		// 卡片列表按结构信号重造；reveal 需要现有卡片重新执行滚入视区。
 		bumpSig(&ws.projects.structureRev)
+	}
+}
+
+// setLeftView 切换左栏视图：默认 diff 不读取目录，切到文件视图时才激活
+// 目录数据（隐藏分支不构建，见 leftSidebarView）。
+func (ws *workspace) setLeftView(view string) {
+	if ws.leftView == view {
+		return
+	}
+	ws.leftView = view
+	if ws.leftViewSig != nil {
+		ws.leftViewSig.Set(view)
+	}
+	if view == leftViewFiles {
+		ws.ensureDirView()
+	}
+}
+
+// setRightCollapsed 收起/展开右栏项目区：只写独立信号，不重建主内容；
+// Split.Collapsed 保留右栏宽度与收起前的宽度供展开恢复。
+func (ws *workspace) setRightCollapsed(collapsed bool) {
+	if ws.rightCollapsed == collapsed {
+		return
+	}
+	ws.rightCollapsed = collapsed
+	if ws.rightCollapsedSig != nil {
+		ws.rightCollapsedSig.Set(collapsed)
 	}
 }
 
@@ -289,9 +333,9 @@ func (ws *workspace) tabTooltip() string {
 }
 
 // workView 是工作区态：顶栏（页面切换也在这里）+ 页面内容 + 右栏。
-// 右栏（项目卡 + 文件树）跨工作区/提交历史两页常驻：外层 Split 的 size
-// 绑右栏宽度，页面内容占剩余；工作区页再内嵌 diff 列表 | 主区，历史页
-// 内嵌提交列表 | 提交详情。搜索浮层盖在整页之上（searchOverlay）。
+// 右栏只有项目卡，跨工作区/提交历史两页常驻且可收起（顶层 Split.Collapsed，
+// 宽度保留）。工作区页左栏承载 diff（默认）/文件列表视图切换；历史页为
+// 提交列表/详情，不涉及左栏文件视图。搜索浮层盖在整页之上（searchOverlay）。
 func (ws *workspace) workView() {
 	tk := appTokens()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -303,14 +347,18 @@ func (ws *workspace) workView() {
 			ui.TabPanels(ws.mainTabSig,
 				func() {
 					ui.Split(ws.leftSizeSig,
-						func() { ws.diffSidebarView() },
+						func() { ws.leftSidebarView() },
 						func() { ws.mainView() }).Key("sidebar-split-left").
 						Style(s.Width(s.Fill), s.Height(s.Fill))
 				},
 				ws.historyView)
 		}, func() {
-			ws.projectSidebarView()
-		}).Second().Key("page-split").
+			// 收起时不挂载项目卡子树：卡片侧 Watch/分支状态补读随之停止；
+			// Go 侧状态（当前项目/滚动/结果）保留，展开后重新挂载。
+			ui.Show(func() bool { return !ws.rightCollapsedSig.Get() }, func() {
+				ws.projectSidebarView()
+			})
+		}).Second().Collapsed(ws.rightCollapsedSig).Key("page-split").
 			Style(s.Width(s.Fill), s.Grow(1))
 		// 搜索浮层与窗口快捷键：焦点在任何位置都能唤出（见 searchOverlay）
 		ws.searchOverlay()
@@ -328,8 +376,9 @@ func (ws *workspace) searchEntryView() {
 }
 
 // topBarView 是顶栏：导航与动作靠左（远离窗口右侧控制按钮，tooltip 不被
-// 遮挡），项目名加重 + 完整路径弱化随其后（两级定位，长路径中截）。
-// 全部 fetch 归右栏项目区头行，这里只留页面切换、搜索与刷新。
+// 遮挡），项目名加重 + 完整路径弱化随其后（两级定位，长路径中截）。最右
+// 是右栏项目区显示/隐藏按钮（工作区与历史页共用顶栏）。全部 fetch 归右栏
+// 项目区头行，这里只留页面切换、搜索与刷新。
 func (ws *workspace) topBarView(tk tokens) {
 	ui.Row().Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 12), s.Gap(10), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
 		ui.Tabs(ws.mainTabSig, "工作区", "提交历史").Key("main-tab")
@@ -345,8 +394,24 @@ func (ws *workspace) topBarView(tk tokens) {
 		// 路径与动作之间再分一组：左边是操作，右边是当前项目位置
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(tk.Border), s.NoShrink(true))
 		// 路径末段已是项目名（tab 标题也同源），不再重复显示 basename；
-		// 不用 Grow 占中间，ClipX 放弃 min-content 地板，过长时中截
+		// ClipX 放弃 min-content 地板，过长时中截；Spacer 把右栏开关钉到最右
 		ui.Text(ws.root).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
+		ui.Spacer()
+		ws.sidebarToggleView(tk)
+	})
+}
+
+// sidebarToggleView 是顶栏最右的右栏项目区显示/隐藏图标按钮：文案与图标
+// 随收起状态刷新，只写独立 signal（不重建主内容），工作区/历史页共用。
+func (ws *workspace) sidebarToggleView(tk tokens) {
+	ui.DynamicOn(ws.rightCollapsedSig.Get, func(collapsed bool) {
+		label := "隐藏项目栏"
+		if collapsed {
+			label = "显示项目栏"
+		}
+		iconButton(tk, "toggle-project-sidebar", label, label, false, toolbarIconInset, drawPanelRightIcon).OnClick(func() {
+			ws.setRightCollapsed(!collapsed)
+		})
 	})
 }
 
@@ -378,10 +443,31 @@ func (ws *workspace) panelStats(count string) string {
 	}
 }
 
-// diffSidebarView 是左栏：diff 列表（层级树/平铺列表，布局图标按钮在头行）。
-func (ws *workspace) diffSidebarView() {
+// leftSidebarView 是左栏：diff 视图（默认）与文件列表视图共用；头行右上角
+// 放文件/diff 切换，diff 内保留原树/列表布局图标按钮。ui.Show 只执行激活
+// 分支的闭包，隐藏视图不构建列表、空态与其信号订阅，也不触发目录读取。
+func (ws *workspace) leftSidebarView() {
 	tk := appTokens()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tk.Background)).Children(func() {
+		ws.leftSidebarHeader(tk)
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.Show(func() bool { return ws.leftViewSig.Get() == leftViewFiles }, func() {
+				ws.renderDirPane()
+			}, func() {
+				ws.renderDiffPane()
+			})
+		})
+	})
+}
+
+// leftSidebarHeader 统一左栏头行：文件视图只显示标识与视图切换；diff 视图
+// 带改动统计与树/列表布局图标（既有可反复点击切换契约不变）。
+func (ws *workspace) leftSidebarHeader(tk tokens) {
+	ui.DynamicOn(ws.leftViewSig.Get, func(view string) {
+		if view == leftViewFiles {
+			panelHeader(tk, "文件", nil, func() { leftViewToggle(ws) })
+			return
+		}
 		panelHeader(tk, "diff", func() string {
 			// 扫描开始/结束只 bump 面板 rev：统计文案必须在这里订阅，
 			// 否则首帧算出的「扫描中…」会一直留在头行。
@@ -389,9 +475,7 @@ func (ws *workspace) diffSidebarView() {
 			return ws.panelStats(fmt.Sprintf("%d", len(ws.changes)))
 		}, func() {
 			ui.DynamicOn(ws.tree.layoutSig.Get, func(bool) { layoutToggle(ws) })
-		})
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ws.renderDiffPane()
+			leftViewToggle(ws)
 		})
 	})
 }
@@ -429,8 +513,9 @@ func (ws *workspace) isOpenDiff(id string) bool {
 	return ws.openDiffID() == id
 }
 
-// renderDirPane 是右栏主体：真实文件树（拍平行 + 原生 List，treeList +
-// sideRowView）。搜索不再接管这里：浮层有自己的结果区。
+// renderDirPane 是左栏文件列表视图主体：真实文件树（拍平行 + 原生 List，
+// treeList + sideRowView）。只在左栏切到文件视图时由 ui.Show 挂载，不显示时
+// 不创建列表、空态与其信号订阅。
 func (ws *workspace) renderDirPane() {
 	// 根目录读取失败时即使缓存里还有上一版行，也要让错误空态接管：
 	// 失败不覆盖缓存，但继续显示旧内容会掩盖目录已经读不了的事实。
@@ -446,11 +531,6 @@ func (ws *workspace) renderDirPane() {
 			if sr.branch {
 				ws.toggleDir(sr.id)
 			} else {
-				// 右栏在历史页也可用：点文件是导航到工作区，不能在后台打开
-				// 文件、用户还停在提交历史页
-				if ws.mainTab != 0 {
-					ws.setMainTab(0)
-				}
 				ws.openFile(sr.id)
 			}
 		})
