@@ -67,16 +67,20 @@ var defaultDialRemote = func(remote *fsx.Remote, password string, trust bool) (f
 	return fsx.Dial(remote, password, trust, "")
 }
 
-// dialResult 打包一次建连。
+// dialResult 打包一次建连。rememberHost 捕获未知主机确认时是否勾选了
+// 写入 known_hosts（拨号期间工具栏状态不应被回读，与密码捕获同约束）。
 type dialResult struct {
-	conn       fsx.FS
-	err        error
-	auth       string
-	durationMs int64
+	conn         fsx.FS
+	err          error
+	auth         string
+	rememberHost bool
+	durationMs   int64
 }
 
 // chooseDir 进入工作区：spec 是本地路径或 ssh:// 远程根。远程异步建连，
-// 失败错误弹窗并回选择态；本地行为不变（监听 + 扫描）。
+// 失败错误弹窗并回选择态；本地行为不变（监听 + 扫描）。有密码认证档案时
+// 不先做注定失败的空密码密钥拨号，直接开预填密码模态；密钥档案与无档案
+// 旧记录仍走 dialAndEnter。
 func (ws *workspace) chooseDir(spec string) {
 	remote, path, err := parseRootSpec(spec)
 	if err != nil {
@@ -87,6 +91,10 @@ func (ws *workspace) chooseDir(spec string) {
 	}
 	if remote == nil {
 		ws.enterLocalRoot(path)
+		return
+	}
+	if sv, ok := ws.findSSHServer(remote); ok && sv.Auth == store.SSHAuthPassword {
+		ws.openPasswordPrompt(remote, remote.EncodeRoot(path))
 		return
 	}
 	ws.dialAndEnter(remote, path, "")
@@ -181,13 +189,21 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 			return
 		}
 		logInfo("transport", "remote.connect.ok", "远程连接成功", attrs...)
+		ws.rememberSSHServer(remote, auth)
 		ws.applyRemoteRoot(remote, path, r.conn)
 	})
 }
 
 // restoreRemoteRoot 是重启恢复入口：与选择页入口同一建连管线，失败的
-// 出口不同（提醒模态，取消关 tab）。
+// 出口不同（提醒模态，取消关 tab）；密码档案不先拨密钥，直接回选择态并
+// 弹出预填目标的密码模态（成功后 pendingRoot 续接目标根）。
 func (ws *workspace) restoreRemoteRoot(remote *fsx.Remote, path string) {
+	if sv, ok := ws.findSSHServer(remote); ok && sv.Auth == store.SSHAuthPassword {
+		ws.setMode("pick")
+		ws.loadRecent()
+		ws.openPasswordPrompt(remote, remote.EncodeRoot(path))
+		return
+	}
 	ws.restoreDial = true
 	ws.dialAndEnter(remote, path, "")
 }
@@ -313,38 +329,42 @@ func (ws *workspace) pureRoot() string {
 }
 
 // retryRemoteConnect 重连失败转连接模态：目标按远程预填，pendingRoot 记住
-// 目标根——连接成功后直接进入，不再绕浏览。主机密钥类失败的展示口径与
-// 首连一致：未知主机给指纹确认、记录不符给新旧指纹并列，不降级成错误文本。
+// 目标根——连接成功后直接进入，不再绕浏览（path 为空表示只要打开目录选择器，
+// 不预设根）。主机密钥类失败的展示口径与首连一致：未知主机给指纹确认、
+// 记录不符给新旧指纹并列，不降级成错误文本。认证方式优先取档案；无档案的
+// 认证失败默认切到密码方式，成功后写回档案。
 func (ws *workspace) retryRemoteConnect(remote *fsx.Remote, path string, dialErr error) {
 	logWarn("transport", "remote.connect.retry", "重连失败转连接模态",
 		"host_id", hostID(remote), "port", remote.Port, "err_kind", errKind(dialErr))
-	p := &ws.connect
-	p.open = true
-	p.target = remote.Target()
-	p.pass, p.trust, p.khPath = "", false, fsx.DefaultKnownHostsPath()
-	p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
-	p.fpr, p.err = "", dialErr.Error()
-	var uhe *fsx.UnknownHostError
-	var hme *fsx.HostKeyMismatchError
-	switch {
-	case errors.As(dialErr, &uhe):
-		p.fpr, p.err = uhe.Fingerprint, ""
-	case errors.As(dialErr, &hme):
-		p.fpr, p.err = "", ""
-		p.mismatchRecorded, p.mismatchNew, p.mismatchKey = hme.Recorded, hme.Fingerprint, hme.Key
+	pending := ""
+	if path != "" {
+		pending = remote.EncodeRoot(path)
 	}
-	p.pendingRoot = remote.EncodeRoot(path)
-	// 新模态会话：旧世代在途拨号作废，busy 复位（旧拨号落地也不会占着
-	// 新模态的「连接中…」）
-	p.gen++
-	p.busy = false
-	bumpSig(&p.rev)
+	auth := store.SSHAuthKeys
+	if sv, ok := ws.findSSHServer(remote); ok {
+		auth = sv.Auth
+	} else if dialErr != nil && (errKind(dialErr) == "auth_failed" ||
+		strings.Contains(dialErr.Error(), "没有可用认证") ||
+		strings.Contains(dialErr.Error(), "默认私钥已加密")) {
+		auth = store.SSHAuthPassword
+	}
+	ws.openConnectWith(remote.Target(), auth, pending, dialErr)
 }
 
 // sameRemote 判断两个连接目标是否同一 user@host:port（pendingRoot 归属
-// 校验：模态里改过目标就不能再套旧根）。
+// 校验：模态里改过目标就不能再套旧根）。默认端口 0/22 与 host 大小写归一。
 func sameRemote(a, b *fsx.Remote) bool {
-	return a != nil && b != nil && a.User == b.User && a.Host == b.Host && a.Port == b.Port
+	if a == nil || b == nil {
+		return false
+	}
+	pa, pb := a.Port, b.Port
+	if pa == 0 {
+		pa = 22
+	}
+	if pb == 0 {
+		pb = 22
+	}
+	return a.User == b.User && strings.EqualFold(a.Host, b.Host) && pa == pb
 }
 
 // rememberRoot 写最近列表（异步；headless 测试由 store 层单测覆盖）。

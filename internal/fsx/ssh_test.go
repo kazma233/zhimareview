@@ -197,6 +197,42 @@ func TestSSHUnknownHostFingerprint(t *testing.T) {
 	c.Close()
 }
 
+// 未知主机确认后可把出示的公钥写入 known_hosts（含目录不存在时自动创建），
+// 之后同目标以 trust=false 直接通过校验。
+func TestSSHUnknownHostPersistsKnownHosts(t *testing.T) {
+	setSSHDir(t, t.TempDir())
+	addr, _ := sshtest.StartServer(t, "pw", nil)
+	host, port := sshtest.SplitHostPort(t, addr)
+	remote := &Remote{User: "u", Host: host, Port: port}
+	kh := filepath.Join(t.TempDir(), "missing-dir", "known_hosts")
+
+	if _, err := Dial(remote, "pw", false, kh); err == nil {
+		t.Fatal("unknown host should fail verification first")
+	} else {
+		var uhe *UnknownHostError
+		if !errors.As(err, &uhe) {
+			t.Fatalf("err = %v, want UnknownHostError", err)
+		}
+	}
+	c, err := Dial(remote, "pw", true, kh)
+	if err != nil {
+		t.Fatalf("trusted dial: %v", err)
+	}
+	hostKey := c.HostKey()
+	c.Close()
+	if hostKey == nil {
+		t.Fatal("trusted dial should record presented host key")
+	}
+	if err := UpdateKnownHosts(kh, remote, hostKey); err != nil {
+		t.Fatalf("persist host key: %v", err)
+	}
+	c2, err := Dial(remote, "pw", false, kh)
+	if err != nil {
+		t.Fatalf("persisted host key should pass verification: %v", err)
+	}
+	c2.Close()
+}
+
 // Output 的远程 exec：cd 语义（在指定目录解析仓库）、stdout 捕获、
 // 非零退出时错误携带 stderr。命令用 git 本体（测试环境必备件）。
 func TestSSHOutput(t *testing.T) {

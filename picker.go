@@ -25,7 +25,7 @@ func (ws *workspace) pickBody() {
 		// 两个入口并排：连接远程先建连再浏览，选择目录直接浏览本地
 		ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
 			ui.Button("连接远程…").OnClick(func() {
-				ws.openConnect()
+				ws.openServers()
 			})
 			ui.PrimaryButton("选择目录…").OnClick(func() {
 				ws.browse()

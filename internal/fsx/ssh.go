@@ -118,7 +118,8 @@ func SplitUserHostPort(s string) (user, host string, port int, err error) {
 }
 
 // UnknownHostError 是服务器公钥不在 known_hosts 里的失败：Fingerprint
-// 供连接模态展示指纹与「信任并连接」确认；信任仅本次连接生效。
+// 供连接模态展示指纹与「信任并连接」确认；用户显式确认后由应用层决定
+// 仅本次信任还是写入 known_hosts。
 type UnknownHostError struct{ Fingerprint string }
 
 func (e *UnknownHostError) Error() string {

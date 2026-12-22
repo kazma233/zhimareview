@@ -8,21 +8,27 @@ import (
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 	"zhimareview/internal/fsx"
+	"zhimareview/internal/store"
 )
 
 // connectPane 是连接远程的模态状态。target 是单个输入框（user@host，
-// 兼容 ssh 前缀与 :端口）；每次打开空着起步，重连重试除外（由转模态
-// 路径按失败根预填）。密码与信任态只在模态生命周期内存在，不落盘。
-// 字段唯一写点：openConnect/connectRemote 与渲染帧里的草稿回写。
+// 兼容 ssh 前缀与 :端口）；auth 是显式认证方式（keys 用 ~/.ssh 默认密钥，
+// password 每次连接输入密码）。密码只在模态生命周期与本次拨号内存在，不写入
+// 任何持久状态；rememberHost 控制未知主机确认是否写入 known_hosts。
+// 字段唯一写点：openConnect/openConnectWith/connectRemote 与渲染帧里的草稿回写。
 type connectPane struct {
-	open   bool
-	rev    *ui.Signal[int]
-	target string // user@host[:port]，兼容 "ssh " 与 ssh:// 前缀
-	pass   string
-	trust  bool // 未知主机「信任并连接」勾选，仅影响本次连接
-	err    string
-	busy   bool
-	fpr    string // 未知主机指纹：非空时模态显示确认勾选
+	open          bool
+	rev           *ui.Signal[int]
+	target        string // user@host[:port]，兼容 "ssh " 与 ssh:// 前缀
+	auth          string // store.SSHAuthKeys | store.SSHAuthPassword
+	pass          string
+	saveMode      bool   // 新建/编辑保存模式：只校验并保存档案，不拨号、不收集密码
+	editKey       string // 编辑已有档案的原身份 key；空=新建
+	fixedIdentity bool   // 目标/认证方式来自已保存档案：只展示，只有密码可输入
+	rememberHost  bool   // 未知主机「写入 known_hosts」勾选，仅 fpr 非空时生效
+	err           string
+	busy          bool
+	fpr           string // 未知主机指纹：非空时模态显示确认勾选
 	// 主机密钥记录不符（轮换）：新旧指纹都展示，用户确认后更新
 	// known_hosts 再连；mismatchKey 是本次出示的新公钥本体
 	mismatchRecorded string
@@ -30,7 +36,7 @@ type connectPane struct {
 	mismatchKey      ssh.PublicKey
 	updateHK         bool
 	khPath           string
-	// pendingRoot 是重连重试的目标根（非空时连接成功直接进入该根，
+	// pendingRoot 是重连/最近密码根的目标根（非空时连接成功直接进入该根，
 	// 不绕浏览）；仅与模态当前目标一致时生效
 	pendingRoot string
 	// gen 是模态会话世代：关闭/重开/重试转写都会 +1，在途拨号按它作废
@@ -39,33 +45,109 @@ type connectPane struct {
 	gen int
 }
 
-// openConnect 打开连接模态；目标每次空着起步（远程根可从最近列表直接
-// 进，重连重试的预填在转模态路径）。
+// resetConnectPane 清空模态草稿（新建连接或重新预填前调用）。
+func resetConnectPane(p *connectPane) {
+	p.target, p.auth, p.pass = "", store.SSHAuthKeys, ""
+	p.saveMode, p.editKey, p.fixedIdentity = false, "", false
+	p.rememberHost = true
+	p.err, p.fpr = "", ""
+	p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
+	p.khPath = fsx.DefaultKnownHostsPath()
+	p.pendingRoot = ""
+	p.busy = false
+}
+
+// openConnect 打开连接模态（重连兜底等无档案场景）：目标空着起步、默认密钥。
 func (ws *workspace) openConnect() {
+	ws.openConnectModal("", store.SSHAuthKeys, "", nil, false, "", false)
+}
+
+// openNewServer 打开「新建连接」模态（保存模式）：只收集目标与认证方式，
+// 保存后回到下层服务器列表，不拨号。叠在服务器列表上，不关闭列表。
+func (ws *workspace) openNewServer() {
+	ws.openConnectModal("", store.SSHAuthKeys, "", nil, true, "", false)
+}
+
+// openPasswordPrompt 打开密码认证连接模态：目标与认证方式来自已保存档案，
+// 固定展示不可编辑，只有密码输入框可操作。
+func (ws *workspace) openPasswordPrompt(rp *fsx.Remote, pendingRoot string) {
+	ws.openConnectModal(rp.Target(), store.SSHAuthPassword, pendingRoot, nil, false, "", true)
+}
+
+// openConnectWith 打开预填的连接模态：target/auth/pendingRoot 来自服务器
+// 档案或失败重连；dialErr 非空时按类型化主机密钥错误转成指纹/新旧指纹
+// 确认态（与首连同口径）。每次打开都开新世代并复位 busy，并压入模态栈
+// 顶（下层服务器列表保持打开，取消/关闭后自动回来）。
+func (ws *workspace) openConnectWith(target, auth, pendingRoot string, dialErr error) {
+	ws.openConnectModal(target, auth, pendingRoot, dialErr, false, "", false)
+}
+
+func (ws *workspace) openConnectModal(target, auth, pendingRoot string, dialErr error, saveMode bool, editKey string, fixedIdentity bool) {
 	p := &ws.connect
-	if !p.open {
-		p.target, p.pass, p.trust, p.err, p.fpr, p.khPath = "", "", false, "", "", fsx.DefaultKnownHostsPath()
-		p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
-		p.pendingRoot = ""
-		// 全新模态会话：旧世代在途拨号作废，busy 复位
-		p.gen++
-		p.busy = false
+	resetConnectPane(p)
+	p.target, p.auth, p.pendingRoot, p.saveMode, p.editKey, p.fixedIdentity = target, auth, pendingRoot, saveMode, editKey, fixedIdentity
+	if p.auth == "" {
+		p.auth = store.SSHAuthKeys
+	}
+	if dialErr != nil {
+		p.err = dialErr.Error()
+		var uhe *fsx.UnknownHostError
+		var hme *fsx.HostKeyMismatchError
+		switch {
+		case errors.As(dialErr, &uhe):
+			p.fpr = uhe.Fingerprint
+			p.err = ""
+		case errors.As(dialErr, &hme):
+			p.mismatchRecorded, p.mismatchNew, p.mismatchKey = hme.Recorded, hme.Fingerprint, hme.Key
+			p.err = ""
+		}
 	}
 	p.open = true
+	p.gen++
+	p.busy = false
+	ws.modals.push(modalConnect)
 	bumpSig(&p.rev)
 }
 
+// connectAuth 返回当前生效的认证方式；零值（测试直构/旧调用只填 pass）
+// 按是否填了密码回落，UI 路径始终显式写入 auth。
+func connectAuth(p *connectPane) string {
+	switch p.auth {
+	case store.SSHAuthPassword:
+		return store.SSHAuthPassword
+	case store.SSHAuthKeys:
+		return store.SSHAuthKeys
+	default:
+		if p.pass != "" {
+			return store.SSHAuthPassword
+		}
+		return store.SSHAuthKeys
+	}
+}
+
 // connectRemote 发起连接：目标解析成 Remote（错误留在模态内），建连在
-// 后台。未知主机失败带指纹回模态，勾选信任后重连；其他失败留在模态内
-// 显示。成功关闭模态并打开远程目录选择器（起始位置 = 远程主目录）。
+// 后台。认证方式显式决定（密码方式必须输入密码；密码/信任在发起前捕获，
+// 拨号期间改输入框不会形成数据竞争）。未知主机失败带指纹回模态，勾选
+// 信任后重连；记录不符走新旧指纹确认；成功后保存/更新服务器档案，关闭
+// 模态并打开远程目录选择器（或进入 pendingRoot）。
 func (ws *workspace) connectRemote() {
 	p := &ws.connect
 	if p.busy {
 		return
 	}
+	if p.saveMode {
+		ws.saveServer()
+		return
+	}
 	rp, err := parseSshTarget(p.target)
 	if err != nil {
 		p.err = err.Error()
+		bumpSig(&p.rev)
+		return
+	}
+	auth := connectAuth(p)
+	if auth == store.SSHAuthPassword && p.pass == "" {
+		p.err = "请输入密码"
 		bumpSig(&p.rev)
 		return
 	}
@@ -77,18 +159,36 @@ func (ws *workspace) connectRemote() {
 		dial = defaultDialRemote
 	}
 	// 后台闭包不得读 workspace 状态（决策六）：密码与信任在发起前捕获
-	// ——拨号期间用户仍在输入框改密码、勾信任，读共享字段是数据竞争
-	password, trust := p.pass, p.trust || p.updateHK
-	auth := "key"
-	if password != "" {
-		auth = "password"
+	password := ""
+	authLabel := "key"
+	if auth == store.SSHAuthPassword {
+		password = p.pass
+		authLabel = "password"
 	}
+	trust := p.fpr != "" || p.updateHK
+	rememberHost := p.fpr != "" && p.rememberHost
 	gen := p.gen
 	start := time.Now()
 	loadAsync(ws, func() dialResult {
 		conn, err := dial(rp, password, trust)
-		return dialResult{conn: conn, err: err, auth: auth, durationMs: time.Since(start).Milliseconds()}
+		return dialResult{conn: conn, err: err, auth: authLabel, rememberHost: rememberHost, durationMs: time.Since(start).Milliseconds()}
 	}, func(r dialResult) { ws.finishConnect(gen, rp, r) })
+}
+
+// saveServer 是新建连接模态的「保存」动作：校验目标后按规范化目标新增/
+// 更新档案（密码认证只存 auth 方式，不收集密码、不拨号），关闭新建弹窗并
+// 回到下层服务器列表刷新。校验失败留在弹窗内提示。
+func (ws *workspace) saveServer() {
+	p := &ws.connect
+	rp, err := parseSshTarget(p.target)
+	if err != nil {
+		p.err = err.Error()
+		bumpSig(&p.rev)
+		return
+	}
+	ws.saveSSHServer(rp, connectAuth(p), p.editKey)
+	ws.closeConnect()
+	bumpSig(&ws.servers.rev)
 }
 
 // finishConnect 是连接管线的落地段，仅当模态世代未变时生效：模态被关闭/
@@ -122,12 +222,12 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 		bumpSig(&p.rev)
 		return
 	}
-	// 记录不符经用户确认重连的：更新 known_hosts 后才算完成，失败留在
-	// 模态里重试（连接显式关闭，不悬空等重试再拨一条）
-	if p.updateHK {
+	// 主机密钥落盘：记录不符经确认更新，或未知主机经确认且勾选记住。
+	// 更新失败不发连接：留在模态里重试，连接显式关闭不悬空。
+	if p.updateHK || r.rememberHost {
 		key := p.mismatchKey
-		if s, ok := r.conn.(*fsx.SSH); ok && s.HostKey() != nil {
-			key = s.HostKey()
+		if hk, ok := r.conn.(interface{ HostKey() ssh.PublicKey }); ok && hk.HostKey() != nil {
+			key = hk.HostKey()
 		}
 		if uerr := fsx.UpdateKnownHosts(p.khPath, rp, key); uerr != nil {
 			discardDialConn(r.conn)
@@ -139,9 +239,16 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 		}
 	}
 	logInfo("transport", "remote.connect.ok", "远程连接成功", attrs...)
+	// 连接成功即按规范化目标保存/更新服务器档案（只含 user/host/port/auth）。
+	ws.rememberSSHServer(rp, r.auth)
+	p.pass = ""
 	p.open = false
+	// 连接模态自身已收尾：只摘栈记录（不走 closeConnectState，避免清掉
+	// 下面的 pendingRoot/世代），再关闭可能压在下面的服务器列表。
+	ws.modals.leave(modalConnect)
 	bumpSig(&p.rev)
-	// 重连重试路径：连接成功直接进入目标根（同一目标才有效，模态里
+	ws.closeServers()
+	// 重连/最近密码根路径：连接成功直接进入目标根（同一目标才有效，模态里
 	// 改过目标就回落浏览流程）
 	if p.pendingRoot != "" {
 		if pr, ppath, perr := parseRootSpec(p.pendingRoot); perr == nil && sameRemote(pr, rp) {
@@ -154,34 +261,32 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 	ws.openDirPicker()
 }
 
-// closeConnect 取消连接（清错误与确认态，host/user 保留供下次预填）。
-// 世代 bump 让在途拨号的结果整体作废；busy 复位，重开模态不被旧拨号
-// 占住「连接中…」。
+// closeConnect 经模态栈关闭连接/新建模态：只关顶层，下层服务器列表保持
+// 打开并自动恢复。
 func (ws *workspace) closeConnect() {
+	ws.modals.close(modalConnect)
+}
+
+// closeConnectState 是连接/新建模态的真实关闭收尾（清密码/错误与确认态）。
+// 世代 bump 让在途拨号的结果整体作废；busy 复位，重开模态不被旧拨号占住。
+func (ws *workspace) closeConnectState() {
 	p := &ws.connect
 	p.open = false
 	p.busy = false
 	p.gen++
+	p.pass = ""
 	p.err = ""
 	p.fpr = ""
 	p.pendingRoot = ""
+	p.saveMode, p.editKey, p.fixedIdentity = false, "", false
 	p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
 	bumpSig(&p.rev)
 }
 
-// connectDialog 挂载连接远程模态（dirPickDialog 同款挂载与回写口径）。
+// connectDialog 挂载连接/新建模态（统一走 mountModal 的 open signal 回写）。
 func connectDialog(ws *workspace) {
 	p := &ws.connect
-	ui.DynamicOn(p.rev.Get, func(int) {
-		if !p.open {
-			return
-		}
-		open := ui.NewSignal(true)
-		ui.Watch(open.Get, func(v, _ bool) {
-			if !v {
-				ws.closeConnect()
-			}
-		})
+	mountModal(p.rev, func() bool { return p.open }, ws.closeConnect, func(open *ui.Signal[bool]) {
 		connectDialogBody(ws, open)
 	})
 }
@@ -189,30 +294,80 @@ func connectDialog(ws *workspace) {
 func connectDialogBody(ws *workspace, open *ui.Signal[bool]) {
 	p := &ws.connect
 	tk := appTokens()
+	title := "连接远程"
+	subtitle := "经 SSH/SFTP 浏览远程目录；密码不保存，仅本次连接使用"
+	if p.saveMode {
+		title = "新建连接"
+		subtitle = "保存服务器配置；密码不保存，连接时再输入"
+		if p.editKey != "" {
+			title = "编辑连接"
+			subtitle = "修改服务器配置；密码不保存，连接时再输入"
+		}
+	} else if p.fixedIdentity {
+		subtitle = "目标与认证方式来自已保存服务器；密码不保存，仅本次连接使用"
+	}
 	showDialog(open, dialogOptions{
-		title:    "连接远程",
-		subtitle: "经 SSH/SFTP 浏览远程目录；目标填 user@host，密码留空用默认密钥",
+		title:    title,
+		subtitle: subtitle,
 		width:    480,
 		body: func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(2))).Children(func() {
-				// 单目标框：用户按 ssh 习惯写 user@host（兼容 ssh 前缀与 :端口）
-				connectInput("user@host（可带 :端口），如 root@10.0.0.5:2222", "connect-target", &p.target, "目标")
-				// 密码框不显示回显：认证凭据只进内存，不进任何日志或配置
-				pass := ui.NewSignal(p.pass)
-				inp := ui.TextInputBase(pass).Placeholder("留空使用默认密钥")
-				inp.OnChange(func() { p.pass = pass.Peek() })
-				inp.Password(true)
-				inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Width(s.Fill)).
-					Key("connect-pass").Label("密码")
+				if p.fixedIdentity && !p.saveMode {
+					// 已保存档案的连接：地址与认证方式只读展示，只有密码可输入
+					connectFixedIdentity(tk, p.target, connectAuth(p))
+				} else {
+					// 单目标框：用户按 ssh 习惯写 user@host（兼容 ssh 前缀与 :端口）
+					connectInput("user@host（可带 :端口），如 root@10.0.0.5:2222", "connect-target", &p.target, "目标")
+					// 认证方式显式选择（不靠密码框空/非空猜）；切换会重建正文
+					authIdx := 0
+					if connectAuth(p) == store.SSHAuthPassword {
+						authIdx = 1
+					}
+					authSig := ui.NewSignal(authIdx)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+						ui.Text("认证方式").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.NoShrink(true))
+						ui.Segmented(authSig, "密钥认证", "密码认证").Key("connect-auth").Label("认证方式")
+					})
+					ui.Watch(authSig.Get, func(v, _ int) {
+						next := store.SSHAuthKeys
+						if v == 1 {
+							next = store.SSHAuthPassword
+						}
+						if connectAuth(p) == next && p.auth != "" {
+							return
+						}
+						p.auth = next
+						p.pass = ""
+						bumpSig(&p.rev)
+					})
+				}
+				if p.saveMode {
+					hint := "使用 ~/.ssh 默认密钥（id_ed25519 / id_ecdsa / id_rsa）"
+					if connectAuth(p) == store.SSHAuthPassword {
+						hint = "密码不保存，连接时再输入"
+					}
+					ui.Text(hint).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+				} else if connectAuth(p) == store.SSHAuthPassword {
+					// 密码框不显示回显：认证凭据只进内存，不进任何日志或配置
+					pass := ui.NewSignal(p.pass)
+					inp := ui.TextInputBase(pass).Placeholder("输入密码（不保存，仅本次连接）")
+					inp.OnChange(func() { p.pass = pass.Peek() })
+					inp.Password(true)
+					inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Width(s.Fill)).
+						Key("connect-pass").Label("密码")
+				} else {
+					ui.Text("使用 ~/.ssh 默认密钥（id_ed25519 / id_ecdsa / id_rsa）").
+						Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+				}
 				if p.fpr != "" {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
 						ui.Text("首次连接该主机，请核对服务器公钥指纹：").
 							Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 						ui.Text(p.fpr).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(s.Fill))
-						trust := ui.NewSignal(p.trust)
-						ui.Checkbox(trust, "本次连接信任此主机，不写入 known_hosts")
-						ui.Watch(trust.Get, func(v, _ bool) {
-							p.trust = v
+						remember := ui.NewSignal(p.rememberHost)
+						ui.Checkbox(remember, "信任此主机并写入 known_hosts")
+						ui.Watch(remember.Get, func(v, _ bool) {
+							p.rememberHost = v
 						})
 					})
 				}
@@ -243,6 +398,10 @@ func connectDialogBody(ws *workspace, open *ui.Signal[bool]) {
 		},
 		actions: func() {
 			ui.Button("取消").OnClick(func() { ws.closeConnect() })
+			if p.saveMode {
+				ui.PrimaryButton("保存").OnClick(func() { ws.saveServer() })
+				return
+			}
 			label := "连接"
 			switch {
 			case p.fpr != "":
@@ -252,6 +411,21 @@ func connectDialogBody(ws *workspace, open *ui.Signal[bool]) {
 			}
 			ui.PrimaryButton(label).OnClick(func() { ws.connectRemote() })
 		},
+	})
+}
+
+// connectFixedIdentity 是已保存档案的只读连接信息：SSH 地址与认证方式
+// 固定展示，不提供输入/切换控件；密码在下方单独输入。
+func connectFixedIdentity(tk tokens, target, auth string) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+			ui.Text("SSH 地址").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.NoShrink(true))
+			ui.Text(target).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1)).TruncateMiddle().Tooltip(target)
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+			ui.Text("认证方式").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.NoShrink(true))
+			ui.Text(serverAuthLabel(auth)).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Text))
+		})
 	})
 }
 

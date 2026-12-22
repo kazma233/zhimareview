@@ -35,3 +35,7 @@ _Avoid_: 当前 tab、当前目录、当前仓库
 **远程根规格（remote root spec）**:
 入口层的根表示法：本地根是纯路径，远程根编码为 `ssh://user@host[:port]/path`（默认端口省略，IPv6 主机带方括号）。最近列表、会话恢复、选择器确认都存规格；workspace 内部保存纯路径与连接目标，目录/文件读取经传输层按规格路由（git exec 同路）。行尾徽标 `ssh://user@host:port` 标连接目标。解析处拒绝 Windows 盘符远程路径（远程仅 POSIX）。
 _Avoid_: ssh 地址、连接串、远程路径（指规格时）
+
+**服务器档案（SSH server profile）**:
+非秘密 SSH 连接配置，存 `ssh_servers.json`：`user`/`host`/`port`/`auth`（`keys` 用 `~/.ssh` 默认密钥，`password` 每次连接重输密码），身份 key 是规范化 `user@host:port`（host 小写、默认端口归一 22），同目标更新不重复。结构上没有密码字段，密码不落任何状态。入口页服务器列表按档案分流：密钥档案自动建连到目录选择器，密码档案直接开预填目标的密码模态。
+_Avoid_: 连接串、SSH 配置（OpenSSH `~/.ssh/config` 的配置）、凭据档案

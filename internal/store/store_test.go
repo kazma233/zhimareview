@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -244,6 +245,79 @@ func TestConfigTabGroupsRoundtrip(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("tab groups[%d] = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// SSH 服务器档案往返：非秘密字段规范化落盘（host 小写、默认端口 22、
+// 认证方式收敛），缺失/损坏降级为空，文件 0600。
+func TestSSHServerStoreRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	if got := LoadSSHServers(dir); got != nil {
+		t.Fatalf("LoadSSHServers(missing) = %v, want nil", got)
+	}
+	want := []SSHServer{
+		{User: " Root ", Host: "Example.COM", Port: 0, Auth: ""},
+		{User: "u", Host: "h", Port: 2222, Auth: SSHAuthPassword},
+	}
+	if err := SaveSSHServers(dir, want); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadSSHServers(dir)
+	if len(got) != 2 {
+		t.Fatalf("LoadSSHServers = %+v, want 2", got)
+	}
+	if got[0] != (SSHServer{User: "Root", Host: "example.com", Port: 22, Auth: SSHAuthKeys}) {
+		t.Errorf("normalized[0] = %+v", got[0])
+	}
+	if got[1] != (SSHServer{User: "u", Host: "h", Port: 2222, Auth: SSHAuthPassword}) {
+		t.Errorf("normalized[1] = %+v", got[1])
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(dir, "ssh_servers.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("ssh_servers.json mode = %o, want 600", perm)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ssh_servers.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSSHServers(dir); got != nil {
+		t.Errorf("LoadSSHServers(corrupt) = %v, want nil", got)
+	}
+}
+
+// 同目标（规范化后相同）更新不重复；移除保持其余顺序；清空后落盘 [] 不复
+// 活旧记录。
+func TestSSHServerStoreUpsertDedupeNormalizes(t *testing.T) {
+	dir := t.TempDir()
+	list := UpsertSSHServer(nil, SSHServer{User: "u", Host: "H", Port: 0, Auth: SSHAuthKeys})
+	list = UpsertSSHServer(list, SSHServer{User: "u", Host: "h", Port: 22, Auth: SSHAuthPassword})
+	if len(list) != 1 || list[0].Auth != SSHAuthPassword || list[0].Key() != "u@h:22" {
+		t.Fatalf("upsert dedupe = %+v, want single normalized password entry", list)
+	}
+	list = UpsertSSHServer(list, SSHServer{User: "u", Host: "other", Port: 2222, Auth: "weird"})
+	if len(list) != 2 || list[1].Auth != SSHAuthKeys || list[1].Key() != "u@other:2222" {
+		t.Fatalf("upsert second = %+v", list)
+	}
+	list = UpsertSSHServer(list, SSHServer{User: "", Host: "h"})
+	if len(list) != 2 {
+		t.Errorf("invalid server should be ignored: %+v", list)
+	}
+	list = RemoveSSHServer(list, "u@h:22")
+	if len(list) != 1 || list[0].Key() != "u@other:2222" {
+		t.Fatalf("remove = %+v, want other preserved", list)
+	}
+	if err := SaveSSHServers(dir, list); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSSHServers(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSSHServers(dir); len(got) != 0 {
+		t.Errorf("empty save reloaded = %+v, want empty", got)
 	}
 }
 

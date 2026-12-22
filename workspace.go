@@ -117,8 +117,11 @@ type workspace struct {
 	mdOpts    markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
 	// localDiff 是 headless（无 application）时的全局 diff 偏好落点；
 	// 生产环境读写 application.cfg.Diff（见 diffPrefs）
-	localDiff   store.DiffPrefs
-	watchCancel context.CancelFunc
+	localDiff store.DiffPrefs
+	// localServers 是 headless（无 application）时的服务器档案落点；
+	// 生产环境归 application.sshServers（跨 tab 共享并落盘）
+	localServers []store.SSHServer
+	watchCancel  context.CancelFunc
 	// collectInFlight 标记 watch 增量采集在途：提示间隔（300ms 合批）可能短于
 	// 一轮 git status（大仓库 + 杀软逐进程扫描），重叠轮次并发跑同一仓库的
 	// status 会互相撞 index.lock，刷新全部失败后 index 缓存建立不起来，每轮
@@ -128,14 +131,17 @@ type workspace struct {
 	collectPending  map[string]bool
 
 	// 视图分区（值字段，永远在场；字段与其唯一写点见各分区类型）
-	tree     changeTreePane
-	diffv    diffPane
-	hist     historyPane
-	dirs     dirPane
-	search   searchPane
-	projects repoPane
-	dirPick  dirPicker
-	connect  connectPane
+	tree         changeTreePane
+	diffv        diffPane
+	hist         historyPane
+	dirs         dirPane
+	search       searchPane
+	projects     repoPane
+	dirPick      dirPicker
+	connect      connectPane
+	servers      serverPane
+	serverRemove serverRemovePane
+	modals       modalManager
 
 	// 传输层：目录/文件读取一律经 fs（本地 Local 或远程 SSH）；remote
 	// 非 nil 即远程工作区（watch 换轮询，见 watch.go）。唯一写点：transport.go。
@@ -171,7 +177,7 @@ const (
 // （-1 起步，坑 11：零值 0 会让列表首行凭空选中并卡死滚轮）；历史页选区
 // 是自成一套的 ui.List（非 sideRow 渲染），初值在此一并集中。
 func newWorkspace(app *application) *workspace {
-	return &workspace{
+	ws := &workspace{
 		app:               app,
 		mode:              "pick",
 		leftView:          leftViewDiff,
@@ -198,13 +204,20 @@ func newWorkspace(app *application) *workspace {
 			rowsSig:  ui.NewSignalFunc([]sideRow(nil), nil),
 			list:     newSelList(),
 		},
-		search:   searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
-		projects: repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
-		fetchAll: fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
-		dirPick:  dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
-		connect:  connectPane{rev: ui.NewSignal(0)},
-		fs:       fsx.NewLocal(),
+		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
+		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
+		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), fs: fsx.NewLocal(), sel: ui.NewSignal("")},
+		connect:      connectPane{rev: ui.NewSignal(0)},
+		servers:      serverPane{rev: ui.NewSignal(0)},
+		serverRemove: serverRemovePane{rev: ui.NewSignal(0)},
+		fs:           fsx.NewLocal(),
 	}
+	ws.modals.register(modalDirPick, ws.closeDirPickState)
+	ws.modals.register(modalServers, ws.closeServersState)
+	ws.modals.register(modalConnect, ws.closeConnectState)
+	ws.modals.register(modalServerRemove, ws.closeServerRemoveState)
+	return ws
 }
 
 // setMainTab 同步页面状态与 Tabs 信号；页面切换副作用也走 enterMainTab，
@@ -696,6 +709,8 @@ func (ws *workspace) view() {
 	// 目录选择器与连接模态挂在工作区视图旁：与内容同一重建层，测试复刻
 	// app.content 的层数时自然可见
 	dirPickDialog(ws)
+	serversDialog(ws)
+	serverRemoveDialog(ws)
 	connectDialog(ws)
 	restoreFailDialog(ws)
 }

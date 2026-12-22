@@ -7,16 +7,25 @@
 ## 范围与边界
 
 - 做：连接管理（host/user/密码表单）、默认密钥与密码认证、未知主机指纹确认、
-  远程目录浏览、远程文件只读查看、远程根的会话/最近列表持久化（`ssh://user@host[:port]/path` 编码）。
+  远程目录浏览、远程文件只读查看、远程根的会话/最近列表持久化（`ssh://user@host[:port]/path` 编码）；
+  服务器档案（非秘密连接配置：`user@host:port` + 认证方式 `keys`/`password`）
+  持久化到 `ssh_servers.json`，入口页「连接远程…」变为已保存服务器列表，密钥
+  服务器一键自动建连直达目录选择器，密码服务器每次连接重新输入密码（密码永不
+  保存、不缓存跨操作），未知主机确认可显式写入 `known_hosts` 使同一服务器只
+  确认一次（2026-12-22 修订）。
 - 切片 3/4 追加（2026-12-18）：远程 git 全面接入（仓库发现/status/diff/历史/
   搜索按 ssh:// 前缀路由远程 exec）、远程写操作（暂存/撤销/整文件还原/git
   checkout，index.lock 退避随写互斥生效）、轮询刷新（15s，无文件监听）。
 - 不做（显式边界，后续切片）：ssh-agent 认证
-  （Windows 管道需额外依赖）、加密私钥的口令输入（明确报错）、远程 Markdown
+  （Windows 管道需额外依赖）、加密私钥的口令输入（明确报错）、自定义私钥
+  路径（只用 `~/.ssh` 默认密钥）、远程 Markdown
   内引用的图片（按本地路径加载必然失败）、Windows 远程主机——远程仅支持
   POSIX 路径（决策 2026-12-18）：盘符路径（`C:/…`）的 ssh:// 规格在
   ParseRoot 明确报错（最近列表/会话恢复/选择器确认都落到显式错误），
   远程 git 层的 find/env 命令串也只在 POSIX shell 下成立。
+- 密码边界（2026-12-22 再次确认）：密码不写入 `ssh_servers.json`、
+  `session.json`、`recent.json`、`config.json`、日志或诊断包，也不做钥匙串
+  或跨操作内存缓存；密码只存在于连接模态到本次建连调用之间。
 - 远程搜索可取消（2026-12-18 完成此前待办）：`SSH.Output` 加 ctx，
   取消时关闭 session channel——客户端立即放弃等待，真实 sshd 会随之
   终止远端子进程（尽力而为语义：夹具只验证客户端侧立即返回）；本地
@@ -26,11 +35,44 @@
 
 ## 交互契约
 
-- 入口页新增「连接远程…」：模态单个目标框（`user@host`，兼容 `ssh ` 前缀与
-  `ssh://` 写法及 `:端口`），密码可空（空则用 `~/.ssh` 默认密钥
-  id_ed25519/id_ecdsa/id_rsa 逐个尝试）。
-- 主机密钥：`known_hosts` 已有的主机自动校验；未知主机首次连接失败并显示 SHA256 指纹，
-  模态内勾选「信任并连接」后重连成功——信任仅本次连接生效，不写 `known_hosts`。
+- 服务器档案：`ssh_servers.json` 保存非秘密配置（`user`/`host`/`port`/
+  `auth`），身份 key 是规范化 `user@host:port`（host 小写、默认端口归一 22），
+  同目标更新不重复；结构上没有密码字段。读取损坏降级为空列表，文件权限 `0600`。
+- 入口页「连接远程…」打开**已保存服务器列表**（无服务器时显示单行空态提示
+  「还没有保存的服务器」），底部动作是「取消」与「新建连接…」；每行是紧凑
+  卡片：最前面是认证图标（密钥绿/密码橙，tooltip/无障碍名标明认证方式），
+  后面紧跟目标左对齐等宽主文本，不展示冗余行为说明；行 hover 时右侧显示浮动编辑（铅笔）与移除（叉）图标，静止时
+  点击穿透到整行连接。默认点击整行连接 SSH；编辑/移除图标只执行各自动作，不
+  触发连接。编辑打开预填目标与认证方式的「编辑连接」模态，保存更新原档案
+  （改目标时移除旧身份档案），关闭后回到刷新后的列表；移除先弹「移除服务器」
+  二次确认（显示目标，取消不改列表），确认后才删除档案（不触碰 `known_hosts`
+  与其他目录记录）。列表超长时限高滚动并左右对称让出滚动条槽。
+- 新建连接模态标题「新建连接」：目标框（`user@host`，兼容 `ssh `、`ssh://`
+  与 `:端口`）+ 认证方式显式开关（密钥认证/密码认证）；密钥方式提示使用
+  `~/.ssh` 默认密钥 id_ed25519/id_ecdsa/id_rsa，密码方式只提示「密码不保存，
+  连接时再输入」而不收集密码。底部动作是「取消」与「保存」：**保存不是连接**
+  ——校验目标后按规范化目标新增/更新档案（密码认证只保存认证方式，不拨号），
+  关闭新建弹窗并回到原地刷新后的服务器列表，由用户在列表里选择服务器再建连；
+  校验失败留在弹窗内提示，取消不改档案。
+- 选择服务器：密钥档案直接后台建连，成功后打开远程目录选择器（起始位置 =
+  远程主目录）；密码档案不先尝试空密码密钥拨号，直接打开密码模态。该模态的
+  SSH 地址与认证方式来自已保存档案，**只读展示、不可编辑**，只有密码输入框
+  可操作（密码不保存）；输入密码连接成功后打开远程目录选择器。新建/编辑连接
+  以及无档案的失败重试仍可编辑目标与认证方式。选择目录进入工作区复用浏览
+  连接，不再二次询问。
+- 模态栈（`modalManager` + `mountModal`）：服务器列表、连接/新建弹窗与目录
+  选择器是 workspace 级可叠模态，后开者在栈顶；打开连接/新建弹窗**不关闭**
+  下层服务器列表，关闭/Esc/取消顶层后自动回到仍打开的服务器列表；连接成功
+  时关闭连接与服务器列表再打开选择器/目标根；关闭下层模态会连带从顶向下
+  关闭其上模态。
+- 最近列表/会话恢复按档案认证方式分流：密钥档案自动建连；密码档案直接打开
+  预填目标的密码模态（最近列表点击输入密码后直达目标根；重启恢复选中 tab
+  回到选择态并弹密码模态，成功后直达目标根，取消/关闭模态留在选择态 tab）。
+  无档案的旧远程记录保持原行为（尝试默认密钥，失败自动开预填目标的连接
+  模态）；连接成功后补建档案。
+- 主机密钥：`known_hosts` 已有的主机自动校验；未知主机首次连接显示 SHA256
+  指纹，勾选「信任此主机并写入 known_hosts」（默认勾选）后点「信任并连接」，
+  连接成功写入 `known_hosts`，下次连接不再确认；取消勾选则仅本次信任、不写盘。
   记录不符（服务器重装/换机导致的密钥轮换）走二次确认：模态正文固定五行——
   错误提示（危险色短句）、标签「known_hosts 记录」、「旧：指纹」、「新：指纹」、
   勾选「我已确认主机身份，更新 known_hosts 记录并连接」；确认后以该密钥重连并
@@ -41,13 +83,15 @@
   工作区左栏切到文件列表视图时远程文件树经 SFTP 按需加载（默认 diff 视图不读目录）；
   git 经 ssh:// 前缀路由远程 exec，改动树/项目卡/历史与本地同语义（切片 3）。
 - 最近列表/会话里的远程根：显示与本地同款的目录行（路径为主体，行尾
-  `[ssh://user@host:port]` 徽标，默认端口省略）；点击/恢复时重新建连。
-- 重连失败：回选择态并自动打开连接模态（目标预填、错误行内显示），输入密码
-  连接成功后直接进入目标根，不绕浏览；模态里改过目标则回落浏览流程
+  `[ssh://user@host:port]` 徽标，默认端口省略）；点击/恢复时按档案分流重新建连。
+- 重连失败：回选择态并自动打开连接模态（目标预填、错误行内显示；若失败原因
+  是认证失败且无档案，默认切到密码方式），输入密码连接成功后直接进入目标根，
+  不绕浏览；模态里改过目标则回落浏览流程；成功后的认证方式写回档案
   （2026-12-17 修订，替代初版错误弹窗死端）。
-- 重启恢复的远程根建连失败（含根规格无法解析）：先弹「无法恢复远程工作区」
+- 重启恢复的密钥档案建连失败（含根规格无法解析）：先弹「无法恢复远程工作区」
   提醒模态交代原因，[重连] 转上述连接模态（目标预填续接），[取消]/Esc/点背景
-  关闭该 tab——恢复失败的 tab 留着只会重复失败（2026-12-20 修订）。
+  关闭该 tab——恢复失败的 tab 留着只会重复失败（2026-12-20 修订）。密码档案
+  恢复不走该失败提醒，直接弹密码模态。
 - 远程下不启动文件监听（本地 watch 语义不适用），刷新走 15s 轮询；
   git 扫描照常——远程发现/采集经 ssh:// 路由（切片 4）。
 
@@ -92,6 +136,26 @@ When Dial(remote, trust=true)
 Then 连接成功
 ```
 
+#### Scenario: 未知主机显式确认后写入 known_hosts，下次不再确认
+```gherkin
+Given known_hosts 为空
+And 连接模态已显示未知主机指纹
+When 用户保持「信任此主机并写入 known_hosts」勾选并点击「信任并连接」
+Then 以信任态重连成功
+And 该主机公钥写入 known_hosts
+When 再次连接同一主机（trust=false）
+Then 自动通过主机密钥校验，不再显示指纹确认
+```
+
+#### Scenario: 未知主机仅本次信任不写盘
+```gherkin
+Given known_hosts 为空
+And 连接模态已显示未知主机指纹
+When 用户取消勾选「信任此主机并写入 known_hosts」并点击「信任并连接」
+Then 本次连接成功
+But known_hosts 未写入该主机记录
+```
+
 #### Scenario: known_hosts 已登记的主机自动通过
 ```gherkin
 Given known_hosts 文件含服务器公钥行
@@ -118,11 +182,101 @@ And ReadFile 返回字节内容
 
 ### Feature: 应用内连接与远程工作区
 
-#### Scenario: 连接远程入口
+#### Scenario: 连接远程入口打开服务器列表
 ```gherkin
 Given 入口选择态
-When 点击「连接远程…」并在目标框输入 root@example.com，连接成功
-Then 连接模态关闭，打开远程目录选择器，起始位置为远程主目录
+When 点击「连接远程…」
+Then 打开已保存服务器列表模态（空列表显示「还没有保存的服务器」），有「新建连接…」入口
+```
+
+#### Scenario: 新建连接只保存并回到刷新后的列表
+```gherkin
+Given 入口选择态，服务器列表为空
+When 点击「连接远程…」→「新建连接…」，输入 root@example.com，选择密码认证并点击「保存」
+Then 不发起任何 SSH 拨号
+And 新建弹窗关闭，服务器列表模态仍打开并刷新出 root@example.com 行（密码徽标）
+And 服务器档案按规范化目标 root@example.com:22 保存（auth=password，无密码字段）
+When 在列表中点击该服务器
+Then 打开预填目标的密码模态，输入密码连接成功后才打开远程目录选择器
+```
+
+#### Scenario: 关闭连接弹窗回到服务器列表
+```gherkin
+Given 服务器列表有两条服务器档案
+When 点击其中一条打开连接模态（密码档案直接开密码模态；密钥档案失败转预填模态）
+Then 服务器列表保持在连接模态下层
+When 点击「取消」/Esc/关闭连接模态
+Then 只关闭顶层连接模态，服务器列表仍打开并显示原列表
+```
+
+#### Scenario: 密钥服务器档案一键直达目录选择器
+```gherkin
+Given 已保存 root@example.com 的密钥认证档案
+When 入口页点击「连接远程…」并选择该服务器
+Then 无需填写连接表单，后台以默认密钥建连
+And 连接成功打开远程目录选择器，选择目录进入工作区不再二次询问
+```
+
+#### Scenario: 密码服务器每次连接重新输入密码
+```gherkin
+Given 已保存 u@h:2222 的密码认证档案（档案不含密码）
+When 入口页点击「连接远程…」并选择该服务器
+Then 不尝试空密码密钥拨号，直接打开密码模态
+And SSH 地址与认证方式只读展示（不可编辑/切换），只有密码输入框可操作
+When 输入密码并连接成功
+Then 打开远程目录选择器
+And ssh_servers.json / session.json / recent.json / config.json 与日志均不含该密码
+When 重启应用后再次选择该服务器
+Then 再次要求输入密码
+```
+
+#### Scenario: 最近列表与会话恢复按档案认证方式分流
+```gherkin
+Given 最近列表/会话记录远程根 ssh://u@h:2222/srv/proj
+And 该目标有密钥认证档案
+When 点击最近根或重启恢复
+Then 自动以默认密钥建连，无模态；成功进入目标根
+Given 该目标有密码认证档案
+When 点击最近根
+Then 直接打开目标预填的密码模态，输入密码成功后直达目标根
+When 重启恢复
+Then 回到选择态并直接打开预填目标的密码模态（不弹失败提醒），成功后续接目标根
+```
+
+#### Scenario: 编辑服务器档案
+```gherkin
+Given 服务器列表有一条密钥认证档案 u@h:2222
+When 鼠标悬停该行并点击右侧浮动编辑图标
+Then 打开预填 u@h:2222 / 密钥认证的「编辑连接」模态，服务器列表保持在下层
+And 不发起 SSH 拨号
+When 改为密码认证并点击「保存」
+Then 档案按原身份更新为 auth=password（不保存密码、不拨号）
+And 编辑弹窗关闭，回到刷新后的服务器列表
+When 编辑时把目标改为 u@h2:2222 并保存
+Then 旧身份 u@h:2222 档案移除，只保留 u@h2:2222，不产生重复条目
+```
+
+#### Scenario: 移除服务器档案需二次确认
+```gherkin
+Given 服务器列表有两条档案
+When 鼠标悬停其中一行并点击行尾的移除图标
+Then 弹出「移除服务器」确认模态（显示目标），列表保持在下层
+And 档案尚未删除
+When 点击「取消」/Esc/点背景
+Then 确认模态关闭，档案与列表不变
+When 再次点击移除并确认「移除」
+Then 该档案从 ssh_servers.json 与列表移除，另一条保留，服务器列表保持打开
+And known_hosts 与最近目录记录不变
+```
+
+#### Scenario: 移除图标静止时不可误触
+```gherkin
+Given 服务器列表有两条档案
+Then 行尾移除图标静止时不显示
+When 未悬停该行时点击移除图标位置
+Then 不触发移除
+When 悬停该行
+Then 移除图标显示并可点击
 ```
 
 #### Scenario: 连接失败留在连接模态
@@ -221,11 +375,24 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 认证失败 | `TestSSHAuthFailure` |
 | 主机不可达 | `TestSSHUnreachable` |
 | 未知主机指纹与信任 | `TestSSHUnknownHostFingerprint`（信任重连同场景覆盖） |
+| 未知主机确认写入 known_hosts / 仅本次不写 | `TestConnectRemoteUnknownHost` / `TestConnectRemoteUnknownHostOnceOnly` / `TestSSHUnknownHostPersistsKnownHosts` |
 | known_hosts 自动通过 | `TestSSHKnownHostsPass` |
 | 建连超时盖住握手 | `TestSSHHandshakeTimeout` |
 | 记录不符二次确认更新 | `TestSSHHostKeyMismatchFingerprints` / `TestUpdateKnownHosts` / `TestUpdateKnownHostsCommaAlias` / `TestConnectRemoteMismatchConfirm` / `TestE2EHostKeyMismatchFlow` |
 | SFTP 目录语义 | `TestSSHPasswordAuth`（含 ReadDir 语义与 ReadFile 字节） |
-| 连接远程入口 | `TestConnectRemoteOpensPicker` |
+| 连接远程入口打开服务器列表 | `TestConnectRemoteEntryOpensServerList` |
+| 新建连接保存档案 | `TestConnectRemoteOpensPicker` / `TestSSHServerStoreRoundtrip` |
+| 服务器档案去重/归一/移除 | `TestSSHServerStoreUpsertDedupeNormalizes` |
+| 新建连接只保存并回到刷新列表 | `TestNewServerSaveReturnsToList` / `TestConnectRemoteOpensPicker` |
+| 关闭连接弹窗回到服务器列表 / 模态栈 | `TestConnectModalCancelReturnsToServerList` / `TestModalManagerCascadeClose` |
+| 悬停编辑不触发连接 / 更新档案 / 改目标替换旧档案 | `TestServerListEditUpdatesProfile` / `TestServerListEditTargetReplacesOldProfile` |
+| 密钥档案一键直达目录选择器 | `TestSavedKeyServerConnectsToPicker` / `TestSavedKeyServerUnknownHostConfirms` / `TestServerListCancelDiscardsInFlightKeyDial` |
+| 密码档案每次输入密码且不保存 | `TestSavedPasswordServerPromptsPassword` / `TestPasswordNeverPersisted` |
+| 密钥档案失败切密码并更新档案 | `TestKeyProfileAuthFailureSwitchPasswordUpdatesProfile` |
+| 最近/会话恢复按档案分流 | `TestRecentPasswordProfilePromptsPassword` / `TestRestorePasswordProfilePromptsPassword` / `TestRestoreKeyProfileAutoDials` |
+| 无档案旧远程行为不变 | `TestRemoteRootRecentAndReconnect` / `TestReconnectRetryWithPassword` |
+| 移除服务器档案（悬停显示图标 + 二次确认） | `TestServerListRemoveKeepsOthersAndClosesNothing` / `TestServerListRemoveIconHoverOnly` |
+| 认证图标在目标文字最前面 | `TestServerListAuthIconPrecedesTarget` |
 | 连接目标解析 | `TestParseSshTarget` |
 | 连接失败留模态 | `TestConnectRemoteFailureStaysOpen` |
 | 选定远程根进工作区 | `TestRemoteRootEnterWorkMode` |

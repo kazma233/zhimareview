@@ -30,6 +30,9 @@ type application struct {
 	// cfg 是应用级配置（config.json）：diff 查看偏好与 tab 自动配色规则
 	// 全局一份，所有 tab 共享同一结构，显式切换时立即落盘
 	cfg store.Config
+	// sshServers 是已保存的 SSH 服务器档案（ssh_servers.json，非秘密配置：
+	// user/host/port/auth，无密码字段）；跨 tab 共享，连接成功或移除时落盘
+	sshServers []store.SSHServer
 	// tabGroups 是自动配色规则模态的编辑态；规则跨 tab 共享，归应用级
 	tabGroups tabGroupsPane
 	// settings 是应用级「设置」模态状态（日志开关/级别/路径/导出反馈）。
@@ -59,6 +62,9 @@ func newApplication(userDir string) *application {
 	a := restoreApplication(sess)
 	a.userDir = userDir
 	a.cfg = cfg
+	if userDir != "" {
+		a.sshServers = store.LoadSSHServers(userDir)
+	}
 	// 规则颜色与路径归应用层语义（主题色键/glob），store 只负责结构；
 	// 手改配置留下的非法项在这里统一丢弃，匹配侧因此不必反复校验路径。
 	a.cfg.TabGroups = sanitizeTabGroups(a.cfg.TabGroups)
@@ -73,6 +79,15 @@ func (a *application) saveConfig() {
 		return
 	}
 	_ = store.SaveConfig(a.userDir, a.cfg)
+}
+
+// saveSSHServers 持久化服务器档案（连接成功/移除触发）；写失败静默，
+// 内存列表仍可用，下次显式操作重试（与 saveConfig 同契约）。
+func (a *application) saveSSHServers() {
+	if a == nil || a.userDir == "" {
+		return
+	}
+	_ = store.SaveSSHServers(a.userDir, a.sshServers)
 }
 
 // restoreApplication 按会话重建 tab 集合：每个 root 一个干净的 work 态
@@ -148,9 +163,10 @@ func openAppWindow() {
 			ws.loadRecent()
 			continue
 		}
-		// 恢复入口按根规格分流：本地根走监听+扫描（原行为），远程根异步
-		// 建连（凭据不落盘，密码型远程失败回选择态）；无法解析的远程根
-		//（Windows 盘符路径）与拨号失败同一提醒模态，重连只能手输目标
+		// 恢复入口按根规格分流：本地根走监听+扫描（原行为），远程根按档案
+		// 认证方式由 restoreRemoteRoot 分流（密钥自动建连；密码档案回选择态
+		// 直接弹密码模态，不落盘）；无法解析的远程根（Windows 盘符路径）与
+		// 密钥拨号失败同一提醒模态，重连只能手输目标
 		remote, path, perr := parseRootSpec(ws.root)
 		if perr != nil {
 			ws.setMode("pick")

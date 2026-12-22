@@ -16,6 +16,7 @@ import (
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
 	"zhimareview/internal/sshtest"
+	"zhimareview/internal/store"
 )
 
 // 根规格解析：本地路径原样透传，ssh:// 编码可往返。
@@ -283,7 +284,8 @@ func TestConnectOpensEmpty(t *testing.T) {
 	}
 }
 
-// 连接模态：表单连接成功后关闭并打开远程目录选择器（起始在远程主目录）。
+// 新建连接只保存（不拨号、不收集密码）并回到刷新后的服务器列表；在列表
+// 选择密码服务器才弹密码模态，连接成功后关闭两层并打开远程目录选择器。
 func TestConnectRemoteOpensPicker(t *testing.T) {
 	ws := newWorkspace(nil)
 	f := &fakeFS{
@@ -293,8 +295,10 @@ func TestConnectRemoteOpensPicker(t *testing.T) {
 			"/home/u/proj": {fdir("src")},
 		},
 	}
+	dials := 0
 	var dialedPass string
 	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		dials++
 		dialedPass = pass
 		return f, nil
 	}
@@ -305,13 +309,59 @@ func TestConnectRemoteOpensPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("连接远程") {
-		t.Fatalf("texts = %q, want connect dialog", tt.Texts())
+	if err := tt.Click("新建连接…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("新建连接") || !tt.HasText("保存") {
+		t.Fatalf("texts = %q, want new-server save dialog", tt.Texts())
 	}
 	if err := tt.Focus("目标"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("root@example.com")
+	if err := tt.Click("密码认证"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("密码不保存，连接时再输入") {
+		t.Fatalf("texts = %q, want password save hint without password input", tt.Texts())
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if dials != 0 {
+		t.Fatalf("save must not dial, dials = %d", dials)
+	}
+	if ws.connect.open {
+		t.Fatal("new-server dialog should close after save")
+	}
+	if !ws.servers.open {
+		t.Fatal("server list should remain open after save")
+	}
+	if !tt.HasText("root@example.com") {
+		t.Fatalf("texts = %q, want refreshed server list with saved row", tt.Texts())
+	}
+	if _, ok := tt.Find("密码认证"); !ok {
+		t.Fatalf("access = %v, want password auth icon", tt.AccessAll())
+	}
+	if len(ws.localServers) != 1 || ws.localServers[0].Key() != "root@example.com:22" || ws.localServers[0].Auth != "password" {
+		t.Errorf("localServers = %+v, want saved root@example.com password profile", ws.localServers)
+	}
+
+	// 在列表选择刚保存的密码服务器：弹密码模态（列表在下面保持打开）
+	if err := tt.Click("root@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !ws.connect.open || ws.connect.auth != "password" || !ws.servers.open {
+		t.Fatalf("connect=%+v servers.open=%v, want password modal stacked over list", ws.connect, ws.servers.open)
+	}
+	if dials != 0 {
+		t.Fatalf("password profile must not dial before password, dials = %d", dials)
+	}
 	if err := tt.Focus("密码"); err != nil {
 		t.Fatal(err)
 	}
@@ -321,11 +371,14 @@ func TestConnectRemoteOpensPicker(t *testing.T) {
 	}
 	tt.Frame()
 
-	if dialedPass != "pw" {
-		t.Errorf("pass = %q, want typed password", dialedPass)
+	if dialedPass != "pw" || dials != 1 {
+		t.Errorf("dial = calls %d pass %q, want typed password", dials, dialedPass)
 	}
 	if !ws.dirPick.open {
 		t.Fatal("remote picker should open after connect")
+	}
+	if ws.servers.open || ws.connect.open {
+		t.Error("server list and connect modals should close on successful connect")
 	}
 	if ws.dirPick.remote == nil || ws.dirPick.remote.Host != "example.com" || ws.dirPick.remote.User != "root" {
 		t.Errorf("picker remote = %+v, want root@example.com", ws.dirPick.remote)
@@ -335,9 +388,10 @@ func TestConnectRemoteOpensPicker(t *testing.T) {
 	}
 }
 
-// 连接失败：模态保持打开，错误显示在模态内。
+// 连接失败：预填连接模态叠在服务器列表上并保持打开，错误显示在模态内。
 func TestConnectRemoteFailureStaysOpen(t *testing.T) {
 	ws := newWorkspace(nil)
+	ws.localServers = []store.SSHServer{{User: "root", Host: "example.com", Port: 22, Auth: store.SSHAuthKeys}}
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
 		return nil, errors.New("connection refused")
 	}
@@ -348,17 +402,16 @@ func TestConnectRemoteFailureStaysOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Focus("目标"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("root@example.com")
-	if err := tt.Click("连接"); err != nil {
+	if err := tt.Click("root@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 
 	if !ws.connect.open {
 		t.Fatal("connect dialog should stay open on failure")
+	}
+	if !ws.servers.open {
+		t.Fatal("server list should stay open under connect dialog")
 	}
 	if !tt.HasText("connection refused") {
 		t.Errorf("texts = %q, want error in dialog", tt.Texts())
@@ -368,10 +421,17 @@ func TestConnectRemoteFailureStaysOpen(t *testing.T) {
 	}
 }
 
-// 未知主机：先显示指纹要求确认；勾选信任后以信任态重连成功。
+// 未知主机：先显示指纹要求确认；默认勾选记住并写入 known_hosts，确认后
+// 写入主机公钥、下次不再确认。
 func TestConnectRemoteUnknownHost(t *testing.T) {
+	hostKey := ed25519PubMain(t)
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	oldPath := fsx.DefaultKnownHostsPath
+	fsx.DefaultKnownHostsPath = func() string { return kh }
+	t.Cleanup(func() { fsx.DefaultKnownHostsPath = oldPath })
 	ws := newWorkspace(nil)
-	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("proj")}}}
+	ws.localServers = []store.SSHServer{{User: "root", Host: "example.com", Port: 22, Auth: store.SSHAuthKeys}}
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("proj")}}, hostKey: hostKey}
 	calls := 0
 	var dialedTrust bool
 	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
@@ -389,11 +449,7 @@ func TestConnectRemoteUnknownHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Focus("目标"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("root@example.com")
-	if err := tt.Click("连接"); err != nil {
+	if err := tt.Click("root@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -401,14 +457,16 @@ func TestConnectRemoteUnknownHost(t *testing.T) {
 	if !tt.HasText("SHA256:testfp") {
 		t.Fatalf("texts = %q, want fingerprint shown", tt.Texts())
 	}
+	if !tt.HasText("信任此主机并写入 known_hosts") {
+		t.Fatalf("texts = %q, want persistent trust option", tt.Texts())
+	}
 	if ws.dirPick.open {
 		t.Fatal("picker should not open before trust confirm")
 	}
-
-	if err := tt.Click("本次连接信任此主机，不写入 known_hosts"); err != nil {
-		t.Fatal(err)
+	if !ws.servers.open {
+		t.Fatal("server list should stay open under trust confirm modal")
 	}
-	tt.Frame()
+
 	if err := tt.Click("信任并连接"); err != nil {
 		t.Fatal(err)
 	}
@@ -423,6 +481,73 @@ func TestConnectRemoteUnknownHost(t *testing.T) {
 	if !ws.dirPick.open {
 		t.Fatal("picker should open after trusted connect")
 	}
+	if ws.servers.open || ws.connect.open {
+		t.Error("modals should close after successful connect")
+	}
+	data, err := os.ReadFile(kh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lineHasKeyMain(string(data), hostKey) {
+		t.Errorf("known_hosts missing trusted host key:\n%s", data)
+	}
+
+	// 已写入 known_hosts 后再次连接同一主机不再弹指纹确认
+	ws2 := newWorkspace(nil)
+	ws2.localServers = []store.SSHServer{{User: "root", Host: "example.com", Port: 22, Auth: store.SSHAuthKeys}}
+	ws2.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		if trust {
+			t.Error("known host should not be asked to trust again")
+		}
+		return &fakeFS{home: "/home/u"}, nil
+	}
+	ws2.openServers()
+	ws2.selectServer(ws2.localServers[0])
+	if !ws2.dirPick.open {
+		t.Fatal("picker should open directly for known host")
+	}
+}
+
+// 未知主机取消勾选写入 known_hosts：仅本次连接，不落盘。
+func TestConnectRemoteUnknownHostOnceOnly(t *testing.T) {
+	hostKey := ed25519PubMain(t)
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	oldPath := fsx.DefaultKnownHostsPath
+	fsx.DefaultKnownHostsPath = func() string { return kh }
+	t.Cleanup(func() { fsx.DefaultKnownHostsPath = oldPath })
+	ws := newWorkspace(nil)
+	ws.localServers = []store.SSHServer{{User: "root", Host: "example.com", Port: 22, Auth: store.SSHAuthKeys}}
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("proj")}}, hostKey: hostKey}
+	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
+		if trust {
+			return f, nil
+		}
+		return nil, &fsx.UnknownHostError{Fingerprint: "SHA256:testfp"}
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	if err := tt.Click("连接远程…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("root@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("信任此主机并写入 known_hosts"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("信任并连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !ws.dirPick.open {
+		t.Fatal("picker should open after once-only trust")
+	}
+	if data, err := os.ReadFile(kh); err == nil && lineHasKeyMain(string(data), hostKey) {
+		t.Errorf("known_hosts should not be written for once-only trust:\n%s", data)
+	}
 }
 
 // 记录不符（密钥轮换）：模态展示新旧指纹要求确认，勾选更新后以信任态
@@ -431,6 +556,7 @@ func TestConnectRemoteMismatchConfirm(t *testing.T) {
 	newKey := ed25519PubMain(t)
 	oldKey := ed25519PubMain(t)
 	ws := newWorkspace(nil)
+	ws.localServers = []store.SSHServer{{User: "root", Host: "127.0.0.1", Port: 2222, Auth: store.SSHAuthKeys}}
 	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("proj")}}}
 	calls := 0
 	var dialedTrust bool
@@ -460,11 +586,7 @@ func TestConnectRemoteMismatchConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Focus("目标"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("root@127.0.0.1:2222")
-	if err := tt.Click("连接"); err != nil {
+	if err := tt.Click("root@127.0.0.1:2222"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -474,6 +596,9 @@ func TestConnectRemoteMismatchConfirm(t *testing.T) {
 	}
 	if ws.dirPick.open {
 		t.Fatal("picker should not open before mismatch confirm")
+	}
+	if !ws.servers.open {
+		t.Fatal("server list should stay open under mismatch confirm modal")
 	}
 
 	if err := tt.Click("我已确认主机身份，更新 known_hosts 记录并连接"); err != nil {

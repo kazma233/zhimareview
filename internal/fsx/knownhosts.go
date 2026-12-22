@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -14,9 +15,9 @@ import (
 )
 
 // UpdateKnownHosts 把 remote 在 known_hosts 里的记录替换为 key：先删该
-// 主机的旧行，再追加新行。只在用户于连接模态看到新旧指纹并显式确认后
-// 调用——这是主机密钥轮换的正常处理（OpenSSH 手工 ssh-keygen -R 的应用
-// 内等价），绝不在校验失败的默认路径上静默改用户文件。
+// 主机的旧行，再追加新行。只在用户于连接模态看到指纹并显式确认后调用
+// （未知主机的「信任并写入 known_hosts」，或密钥轮换的更新确认），是用户
+// 显式授权的落盘，绝不在校验失败的默认路径上静默改用户文件。
 //
 // 行首匹配两种形态：明文 host 与 OpenSSH 哈希行（|1|salt|hash，对候选
 // 主机名做 HMAC-SHA1 比对，哈希盐就在行里）。其它行原样保留。
@@ -48,6 +49,9 @@ func UpdateKnownHosts(path string, remote *Remote, key ssh.PublicKey) error {
 	}
 	line := knownhosts.Line([]string{knownhosts.Normalize(remote.addr())}, key)
 	kept = append(kept, line)
+	if derr := os.MkdirAll(filepath.Dir(path), 0o700); derr != nil {
+		return derr
+	}
 	return os.WriteFile(path, []byte(strings.Join(kept, "\n")+"\n"), mode)
 }
 

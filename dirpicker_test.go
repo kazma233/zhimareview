@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/crypto/ssh"
 	"zhimareview/internal/fsx"
 )
 
@@ -23,7 +24,12 @@ type fakeFS struct {
 	fileReads int
 	// closes 记录 Close 调用次数：连接替换/作废路径的泄漏观察点
 	closes int
+	// hostKey 模拟握手时服务器出示的主机公钥（已知主机确认写盘用）
+	hostKey ssh.PublicKey
 }
+
+// HostKey 让 fakeFS 参与现实 SSH 连接的 HostKey() 探测；nil 表示未提供。
+func (f *fakeFS) HostKey() ssh.PublicKey { return f.hostKey }
 
 func (f *fakeFS) Roots() []string { return f.roots }
 func (f *fakeFS) Home() string    { return f.home }

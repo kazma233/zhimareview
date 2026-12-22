@@ -83,8 +83,23 @@ func (ws *workspace) openDirPicker() {
 		p.draft = p.cur
 	}
 	p.open = true
+	ws.modals.push(modalDirPick)
 	bumpSig(&p.openRev)
 	ws.dirPickLoad(p.cur)
+}
+
+// closeDirPick 经模态栈关闭目录选择器；closeDirPickState 收尾状态并卸载。
+func (ws *workspace) closeDirPick() {
+	ws.modals.close(modalDirPick)
+}
+
+func (ws *workspace) closeDirPickState() {
+	p := &ws.dirPick
+	if !p.open {
+		return
+	}
+	p.open = false
+	bumpSig(&p.openRev)
 }
 
 // dirPickLoad 后台读一层目录。单飞：在途时只记住最后一次导航请求，落地
@@ -199,8 +214,7 @@ func (ws *workspace) dirPickConfirm() {
 	spec := encodeRootSpec(p.remote, p.cur)
 	fs := p.fs
 	remote := p.remote
-	p.open = false
-	bumpSig(&p.openRev)
+	ws.closeDirPick()
 	if remote == nil {
 		ws.chooseDir(spec)
 		return
@@ -229,17 +243,7 @@ func normalizeDirPath(p string) string {
 // open 并 bump 卸载。挂在工作区视图旁，不套额外重建层。
 func dirPickDialog(ws *workspace) {
 	p := &ws.dirPick
-	ui.DynamicOn(p.openRev.Get, func(int) {
-		if !p.open {
-			return
-		}
-		open := ui.NewSignal(true)
-		ui.Watch(open.Get, func(v, _ bool) {
-			if !v {
-				ws.dirPick.open = false
-				bumpSig(&ws.dirPick.openRev)
-			}
-		})
+	mountModal(p.openRev, func() bool { return p.open }, ws.closeDirPick, func(open *ui.Signal[bool]) {
 		dirPickDialogBody(ws, open)
 	})
 }
