@@ -24,6 +24,11 @@ func (a *application) openTabGroupsDialog(root string) {
 		return
 	}
 	a.tabGroups.open = true
+	// 远程 tab 的配色规则按剥掉 ssh:// 前缀的远程路径匹配；预填也必须是
+	// 纯路径，不能把连接规格写进规则。
+	if remote, path, err := parseRootSpec(root); err == nil && remote != nil {
+		root = path
+	}
 	// 预填的是真实目录，不是用户写的 glob；字面转义后直接添加即可命中
 	// 该 tab（含 [ * ? 这类合法目录名）。用户可继续编辑成通配规则。
 	a.tabGroups.path = tabGroupPatternLiteral(root)

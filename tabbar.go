@@ -297,7 +297,7 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 		m.Separator()
 		m.Item("自动配色规则…").OnClick(func() {
 			if ws.app != nil {
-				ws.app.openTabGroupsDialog(ws.root)
+				ws.app.openTabGroupsDialog(ws.pureRoot())
 				ws.app.bump()
 			}
 		})

@@ -50,6 +50,16 @@ func TestNormalizeTabGroupPattern(t *testing.T) {
 }
 
 // 预填真实路径时把 glob 元字符按字面转义，目录名里的 * ? [ 不会改变语义。
+// 远程 tab 预填规则路径：剥掉 ssh:// 连接规格，只留远程纯路径（规则
+// 匹配口径同 ws.pureRoot）。
+func TestOpenTabGroupsDialogStripsRemoteSpec(t *testing.T) {
+	a := newApplication("")
+	a.openTabGroupsDialog("ssh://u@h:2222/srv/proj")
+	if a.tabGroups.path != "/srv/proj" {
+		t.Fatalf("prefill = %q, want /srv/proj without ssh spec", a.tabGroups.path)
+	}
+}
+
 func TestTabGroupPatternLiteral(t *testing.T) {
 	cases := map[string]string{
 		"/Users/me/work": "/Users/me/work",
