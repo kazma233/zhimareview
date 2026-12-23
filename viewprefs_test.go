@@ -61,21 +61,21 @@ func TestDiffLayoutSwitchKeepsContent(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	assertDiffLinePainted(t, tt, "A")
-	assertNoUntracked(t, tt)
+	assertTesterClean(t, tt)
 
 	if err := tt.Click("分栏"); err != nil {
 		t.Fatalf("click 分栏: %v", err)
 	}
 	tt.Frame()
 	assertDiffLinePainted(t, tt, "A")
-	assertNoUntracked(t, tt)
+	assertTesterClean(t, tt)
 
 	if err := tt.Click("统一"); err != nil {
 		t.Fatalf("click 统一: %v", err)
 	}
 	tt.Frame()
 	assertDiffLinePainted(t, tt, "A")
-	assertNoUntracked(t, tt)
+	assertTesterClean(t, tt)
 }
 
 // 三个偏好都是全局的：显式切换即落盘；重启后打开任意文件都按同一份偏好。
@@ -191,7 +191,7 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 		t.Fatalf("initial history layout = %v, want unified", got)
 	}
 	assertDiffLinePainted(t, tt, "changed")
-	assertNoUntracked(t, tt)
+	assertTesterClean(t, tt)
 
 	// 历史页切换分栏：全局配置更新、落盘，详情渲染跟随
 	if err := tt.Click("分栏"); err != nil {
@@ -205,7 +205,7 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 		t.Errorf("history layout = %v, want split", got)
 	}
 	assertDiffLinePainted(t, tt, "changed")
-	assertNoUntracked(t, tt)
+	assertTesterClean(t, tt)
 	if cfg := store.LoadConfig(userDir); cfg.Diff.Layout != 1 {
 		t.Errorf("persisted layout = %d, want split", cfg.Diff.Layout)
 	}
