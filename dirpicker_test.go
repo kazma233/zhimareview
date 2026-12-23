@@ -128,7 +128,7 @@ func TestDirPickerOpensAtHome(t *testing.T) {
 	}
 	ws, tt := pickTester(t, f)
 	openPicker(t, ws, tt)
-	assertNoUntracked(t, tt)
+	assertTesterClean(t, tt)
 
 	if !tt.HasText("选择工作区根目录") {
 		t.Fatalf("texts = %q, want dialog title", tt.Texts())

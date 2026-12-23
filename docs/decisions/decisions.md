@@ -52,6 +52,21 @@
 > 归一（macOS `/var` 临时目录是 `/private/var` 软链）。
 > `CGO_ENABLED=0 go test ./...` 全通过，焦点/diff 定位相关用例 `-race` 通过。
 > 窗口内渲染与交互需人工冒烟。
+>
+> 2026-12-23：依赖升级到 MyGo 1.0.0-beta.15。迁移被移除的 `Tester.Access`：
+> 改用 `AccessAll`（`Label`→`Name`，`Bounds` 直接是 `ui.Rect`），提交详情
+> 高度测试改按 `UnclippedBounds` 断言布局高（`Bounds` 是滚动裁剪后的可见
+> 界，过滤条件同步对齐，避免视口外元素被误滤）。Tester 验收补
+> `StaticEffects()` 断言（`assertNoUntracked` 更名 `assertTesterClean`）；
+> `migrate-ui` 预览 0 TODO，仅修 `history_test.go` 一处缩进错位闭括号。
+> beta.15 的 `List.Toggles` 是多选勾选语义，不适用侧栏行内披露三角；
+> `RowLabel` 跟随信号与搜索行「静态 label 即 a11y 有界预览」的设计冲突，
+> 均不采用。新增 `e2e_automation.go`（`-tags e2e` 挂 automation 插件），
+> 真机冒烟脚本化：目录选择器、工作区扫描、diff、统一/分栏、左栏视图
+> 切换、右栏收起、提交历史与设置模态全部通过，此后升级验收可复跑。
+> `go build`、`go vet`、`go tool mygo vet .`、`go test ./...`（含
+> `CGO_ENABLED=0`）通过；applog 轮转与 fsx ssh 两失败经 beta.14 A/B
+> 对照确认为既有 Windows 环境问题（文件锁、PATH 无 sleep），与升级无关。
 
 ## 项目定位
 

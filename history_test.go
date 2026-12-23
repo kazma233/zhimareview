@@ -405,7 +405,7 @@ func TestHistoryFirstLoadOutsideViewBody(t *testing.T) {
 	if writes := tt.OwnedWrites(); len(writes) > 0 {
 		t.Errorf("signals written during view build: %v", writes)
 	}
-	assertNoUntracked(t, tt)
+	assertTesterClean(t, tt)
 }
 
 // 搜索逐键过滤时必须保住搜索框焦点：详情重建不能把正在输入的搜索框抢走
@@ -645,7 +645,7 @@ func seedHistoryDetail(t *testing.T, ws *workspace) {
 		t.Fatalf("detail not loaded: files=%d detailText=%q loading=%v",
 			len(ws.hist.files), ws.hist.detailText, ws.hist.detailLoading)
 	}
-	}
+}
 
 // 重过滤清掉选中后，补丁必须随详情一起释放：补丁是按选中加载的派生数据，
 // 选中消失后留在模型里是纯内存占用（大补丁提交可到十几 MB）。

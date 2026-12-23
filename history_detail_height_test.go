@@ -41,15 +41,15 @@ func TestCommitDetailFileDiffHeights(t *testing.T) {
 
 	var editors []ui.Rect
 	hdrB, foundB := float32(0), false
-	for _, n := range tt.Access().Nodes {
-		if n.Bounds.W <= 0 || n.Bounds.H <= 0 {
+	for _, n := range tt.AccessAll() {
+		if n.UnclippedBounds.W <= 0 || n.UnclippedBounds.H <= 0 {
 			continue
 		}
-		r := ui.Rect{X: float32(n.Bounds.X), Y: float32(n.Bounds.Y), W: float32(n.Bounds.W), H: float32(n.Bounds.H)}
+		r := n.UnclippedBounds
 		switch {
-		case n.Label == "b.txt":
+		case n.Name == "b.txt":
 			hdrB, foundB = r.Y, true
-		case n.Label == "New text": // diff 新侧编辑器的无障碍名，一个 DiffView 一个
+		case n.Name == "New text": // diff 新侧编辑器的无障碍名，一个 DiffView 一个
 			editors = append(editors, r)
 		}
 	}

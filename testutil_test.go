@@ -70,12 +70,16 @@ func waitFileLoaded(t *testing.T, ws *workspace) {
 		5*time.Second, "file not loaded")
 }
 
-// assertNoUntracked 断言视图构建没有在绑定外读窗口值（Theme/Preferences
-// 等）；dev 运行时 mygo 会把这类读取打成警告。
-func assertNoUntracked(t *testing.T, tt *ui.Tester) {
+// assertTesterClean 断言视图没有在绑定外读窗口值（Theme/Preferences 等，
+// dev 运行时 mygo 会把这类读取打成警告），也没有静态效应（先读普通 Go 值
+// 就返回的 Watch/Effect 之后永不重跑）。
+func assertTesterClean(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked window reads: %v", u)
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("static effects: %v", s)
 	}
 }
 
@@ -86,11 +90,11 @@ func assertDiffLinePainted(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	var bounds ui.Rect
 	found := false
-	for _, n := range tt.Access().Nodes {
-		if n.Label != label || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
+	for _, n := range tt.AccessAll() {
+		if n.Name != label || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
 			continue
 		}
-		bounds = ui.Rect{X: float32(n.Bounds.X), Y: float32(n.Bounds.Y), W: float32(n.Bounds.W), H: float32(n.Bounds.H)}
+		bounds = n.Bounds
 		found = true
 	}
 	if !found {
