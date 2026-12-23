@@ -143,6 +143,8 @@ func (ws *workspace) startWatch() {
 				if _, err := os.Stat(root); err != nil {
 					return
 				}
+				// watch 只服务本地根（远程走轮询）；本地发现逐目录吞错，
+				// 不会整轮失败，失败语义只属于远程路径的 FindReposChecked。
 				found := git.FindRepos(root)
 				if ws.post == nil {
 					continue
@@ -419,6 +421,11 @@ func (ws *workspace) structureChanged(found []git.Repo) bool {
 // 反馈链，轮询采集就是它的目的。主线程调用。
 func (ws *workspace) pollRefresh(root string) {
 	if ws.mode != "work" || ws.root != root || ws.remote == nil {
+		return
+	}
+	// 重连中/断线态：连接不可用，本轮不发起读取（每次调用都是注定失败的
+	// 网络往返），等重连落地恢复轮询。
+	if ws.conn.down() {
 		return
 	}
 	logDebug("poll", "poll.tick", "远程轮询一轮")

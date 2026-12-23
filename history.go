@@ -138,6 +138,10 @@ func (ws *workspace) applyAllCommits(gen int, repo string, commits []git.CommitR
 	ws.hist.allLoading = false
 	ws.hist.allTried = true
 	if err != nil {
+		// 连接失活：保留当前已加载页等重连，失败由断线态呈现，不弹窗
+		if ws.noteTransportFailure(err) {
+			return
+		}
 		ws.setErr("搜索提交失败", err.Error())
 		return
 	}
@@ -184,6 +188,9 @@ func (ws *workspace) applyCommitPage(gen int, repo string, page []git.CommitRow,
 		return
 	}
 	if err != nil {
+		if ws.noteTransportFailure(err) {
+			return // 等重连后由刷新/重读接管，不标记已到末页
+		}
 		ws.setErr("读取提交历史失败", err.Error())
 		ws.hist.done = true
 		return
@@ -215,6 +222,9 @@ func (ws *workspace) applyCommits(gen int, repo string, commits []git.CommitRow,
 		return
 	}
 	if err != nil {
+		if ws.noteTransportFailure(err) {
+			return // 保留上一版列表，等重连后重读
+		}
 		ws.setErr("读取提交历史失败", err.Error())
 		ws.hist.all = []git.CommitRow{}
 		ws.refilterCommits()
@@ -322,6 +332,9 @@ func (ws *workspace) applyReloadedCommits(gen int, repo string, page []git.Commi
 		return
 	}
 	if err != nil {
+		if ws.noteTransportFailure(err) {
+			return // 保留现有列表，等重连后重读
+		}
 		ws.setErr("读取提交历史失败", err.Error())
 		return
 	}
@@ -406,6 +419,9 @@ func (ws *workspace) applyCommitDetail(repo string, row git.CommitRow, patch str
 	}
 	ws.hist.detailLoading = false
 	if err != nil {
+		if ws.noteTransportFailure(err) {
+			return
+		}
 		ws.setErr("读取提交详情失败", err.Error())
 		return
 	}

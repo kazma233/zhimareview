@@ -93,6 +93,38 @@ internal/store/      最近目录、会话、服务器档案与全局配置 JSON
   只把前者当对象不存在；`loadSides` 读取失败返回 error 不落成空旧侧（否则
   diff 变成整文件新增）——已打开会话的重读失败保留上一版 diff 等下一轮，
   首次打开失败退出加载态并报错。
+- **SSH 连接生命周期：死链检测与断线重连（2026-12-23，设计见
+  docs/context/ssh-reconnect.md，BDD 见 bdd-ssh-remote.md）**：`fsx.SSH` 持有
+  两个失活信号源——`client.Wait()` 返回（对端断开/网络错误）与 keepalive
+  （30s 一次 `keepalive@openssh.com`、10s 超时、连续 2 次失败判死并主动
+  Close），都收敛到 `Done()` channel（唯一关闭者是 Dial 里的 Wait goroutine，
+  参数在 Dial 时快照，运行期只读）。`workspace` 的连接可用性是三态
+  `connState`（idle/reconnecting/disconnected，`down()` 唯一判据）+
+  `connRev` 信号：远程根落地后经 `watchRemoteDone` 监听失活，经 `post` 回
+  主线程走 `handleRemoteDisconnect`：守卫（closed/换根/连接已被替换）→
+  停轮询 → 密钥可达远程进指数退避自动重连（2/5/10/30/60s），密码档案
+  （密码永不缓存）直接落显式断线态等手动；断线态顶栏刷新=手动重连
+  （用户决策），切 tab/窗口聚焦的自动刷新直接跳过。读失败经
+  `noteTransportFailure` 统一判定：断线态静默；SFTP 终态失活
+  （`fsx.IsConnLost`）在正常态下立即转断线重连（不等 keepalive）。
+  重连成功走 `resumeRemoteRoot`（同根落地，保留
+  目录缓存/打开的文件与 diff 会话/旧模型，重读打开内容、重扫、重启轮询）；
+  与 `applyRemoteRoot`（进新根、重置会话）是两条路径：密码模态 pendingRoot
+  续接时当前就停在该根的断线态则走 resume（connectdialog 显式分流），否则
+  走重置进入。`reconnectGen` 作废迟到重连结果
+  （守卫还核对目标根未变），`transportGen` 作废旧连接在途的文件/目录读取
+  ——重连成功后旧连接迟到的失败不再弹窗、不覆盖新内容。断线期间轮询短路，
+  `applyFile`/`applyDiffLoad`/提交历史各 apply 的失败不弹窗；界面表现统一为
+  「重连中…」/「连接已断开 + 重新连接」（主区空态、diff/目录列表空态、顶栏
+  徽标，打开着内容时徽标仍可见；文案与动作共用一份常量）。
+- **扫描失败 ≠ 没有仓库（2026-12-23，随死链检测一并修）**：`git.FindReposChecked`
+  把远程仓库发现的 find 失败上抛（`FindRepos` 保留为忽略错误的兼容入口）；
+  `rescan` 携带 `findErr`，落地段 `applyScanFindFailure` 保留上一版
+  `repos/changes`（与 `CollectChangesChecked.Failed`「失败不等于改动消失」同一
+  口径），按根 key `scan:root:<HashID(root)>` 走失败冷却日志（根间隔离）、
+  恢复记 recover。watch 只服务本地根，兜底扫描维持 `FindRepos`。此前 find
+  失败被当成「根下没有仓库」，把模型清空成「diff 0」并刷出伪
+  `scan.repo_recover`（诊断 5cf4b576 的第二个 bug）。
 - **日志、设置与诊断（2026-12-21，BDD 见 docs/context/bdd-logging.md，调研见
   docs/context/logging-best-practices.md）**：默认开启，落
   `mygo.App.Path(mygo.PathLogs)/zhimareview.log`（JSON Lines，slog

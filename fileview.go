@@ -58,7 +58,13 @@ func (ws *workspace) fileMainView() {
 
 		switch {
 		case v.loading:
-			loadingState()
+			// 断线态下首次加载失败的会话停在加载态：改显示断线提示与
+			// 重连入口，重连落地后由重读接管
+			if ws.conn.down() {
+				remoteDisconnectState(ws)
+			} else {
+				loadingState()
+			}
 		case v.kind == "image" && v.bitmap != nil:
 			// 可缩放图片（滚轮/捏合缩放、拖拽平移、双击重置）。非 Clip/滚动
 			// 的列不许收缩（min-content=图片自然高），高图会把列底撑出
@@ -120,11 +126,17 @@ func (ws *workspace) reloadOpenFile() {
 	}
 	abs := ws.dirs.file.abs
 	fs := ws.fs
+	gen := ws.transportGen
 	readPath := ws.fsPath(abs)
 	loadAsyncView(ws, func() fileResult {
 		content, err := fs.ReadFile(readPath)
 		return fileResult{content: content, err: err}
-	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
+	}, func(r fileResult) {
+		if ws.transportGen != gen {
+			return // 读取属于旧连接（期间换根/重连落地）：结果作废
+		}
+		ws.applyFile(abs, r.content, r.err)
+	})
 }
 
 // openFileAt 是 openFile 的带跳转版本：打开后跳到 line 行（1 起，0 = 从头
@@ -152,11 +164,17 @@ func (ws *workspace) openFileAt(abs string, line int) {
 	bumpSig(&ws.dirs.rev)
 	ws.bumpMain()
 	fs := ws.fs
+	gen := ws.transportGen
 	readPath := ws.fsPath(abs)
 	loadAsyncView(ws, func() fileResult {
 		content, err := fs.ReadFile(readPath)
 		return fileResult{content: content, err: err}
-	}, func(r fileResult) { ws.applyFile(abs, r.content, r.err) })
+	}, func(r fileResult) {
+		if ws.transportGen != gen {
+			return // 读取属于旧连接（期间换根/重连落地）：结果作废
+		}
+		ws.applyFile(abs, r.content, r.err)
+	})
 }
 
 // fileResult 是文件读取管线的加载结果。
@@ -197,9 +215,25 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 		ws.jumpToFileLine()
 		return
 	}
+	firstLoad := ws.dirs.file.loading
 	ws.dirs.file.loading = false
 	if err != nil {
 		ws.consumeFileFocus() // 请求作废：没有可聚焦的内容
+		// 连接失活（已断或 SFTP 终态丢失）：失败由断线态统一呈现，轮询
+		// 重读不逐次弹窗；已有内容的会话保留上一版，首次加载保持加载态
+		// 等重连后的重读接管（fileMainView 在断线态改显示断线提示）。
+		if ws.noteTransportFailure(err) {
+			if firstLoad {
+				ws.dirs.file.loading = true
+			}
+			return
+		}
+		// 首次打开就失败：会话没有可展示的内容，关掉会话回空态并明确报错
+		// ——留下 kind 为空、ed 为 nil 的会话，重挂主区时会撞上空编辑器状态。
+		if firstLoad {
+			ws.dirs.file = nil
+			ws.bumpMain()
+		}
 		ws.setErr("读取文件失败", err.Error())
 		return
 	}

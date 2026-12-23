@@ -68,6 +68,21 @@
 > `CGO_ENABLED=0`）通过；applog 轮转与 fsx ssh 两失败经 beta.14 A/B
 > 对照确认为既有 Windows 环境问题（文件锁、PATH 无 sleep），与升级无关。
 
+2026-12-23（连接生命周期）：诊断 5cf4b576 暴露「SSH 静默断链后应用永不重连，
+8 小时每 15s 重试失败、模型被清空、错误反复弹窗」。归属源定案：死链检测归
+传输层（`fsx.SSH` 的 `Done()`：`client.Wait()` + keepalive 判死主动 Close），
+重连编排归 workspace（`transport.go`），失败呈现归各 apply 守卫与断线态，
+「扫描失败 ≠ 没有仓库」归 `FindReposChecked` + 扫描落地段。密码档案不自动
+重连（密码永不缓存，直接落断线态等手动密码模态）；密钥远程指数退避自动
+重连，成功后同根恢复会话（`resumeRemoteRoot`），不重走重置路径。断线期间
+轮询短路、读失败不弹窗，界面统一「重连中…/连接已断开 + 重新连接」。
+设计见 docs/context/ssh-reconnect.md，BDD 见 bdd-ssh-remote.md。
+同日两项用户决策：断线态顶栏「刷新」= 手动重连（刷新的语义是重新拉取，
+先要连上；切 tab/窗口聚焦的自动刷新直接跳过）；SFTP 终态失活
+（`sftp.ErrSSHFxConnectionLost`，pkg/sftp 首败即标记连接关闭）在读失败落地
+时立即按断线处理进入重连，不等 keepalive 判死（最长约 107 秒）；裸 EOF/exec
+错误仍走 keepalive，避免把单条会话错误当断链。
+
 ## 项目定位
 
 唯一动机：**同时看多个根目录**。界面形态 native UI（无 webview，启动即开窗）。

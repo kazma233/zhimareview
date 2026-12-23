@@ -93,10 +93,33 @@ func startServer(t *testing.T, password string, acceptKey ssh.PublicKey, pathMap
 			if err != nil {
 				return
 			}
+			serverConnsMu.Lock()
+			serverConns[ln.Addr().String()] = append(serverConns[ln.Addr().String()], c)
+			serverConnsMu.Unlock()
 			go serveConn(c, cfg, pathMap)
 		}
 	}()
 	return ln.Addr().String(), hostSigner.PublicKey()
+}
+
+// serverConns 记录每个夹具服务器已接受的客户端连接（按监听地址分桶），
+// CloseServerConns 据此模拟服务端断开。测试串行（无 t.Parallel），
+// 但连接 goroutine 会活过测试函数，读写两端都过锁。
+var (
+	serverConnsMu sync.Mutex
+	serverConns   = map[string][]net.Conn{}
+)
+
+// CloseServerConns 关掉某夹具服务器上所有已接受的连接：模拟服务端重启/
+// 网络断开，客户端应观察到连接失活（Done 触发/读取失败）。
+func CloseServerConns(addr string) {
+	serverConnsMu.Lock()
+	conns := serverConns[addr]
+	delete(serverConns, addr)
+	serverConnsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 // sandboxPath 把远程 POSIX 路径映射进沙箱根：/ 即沙箱根，越界（.. 出根）

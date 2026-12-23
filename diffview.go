@@ -320,6 +320,11 @@ func (ws *workspace) applyDiffLoad(seq int, v git.Change, r diffLoad) {
 	fileIDHash := applog.HashID(changeAbs(v) + "|" + v.Section)
 	key := "diff:" + fileIDHash
 	if r.err != nil {
+		// 连接失活（已断或 SFTP 终态丢失）：失败由断线态统一呈现，保留
+		// 上一版 diff 等恢复；首次打开保持 loading，主区显示断线提示。
+		if ws.noteTransportFailure(r.err) {
+			return
+		}
 		if ws.diffv.loading {
 			ws.diffv.loading = false
 			ws.diffv.sides = nil
@@ -851,7 +856,12 @@ func (ws *workspace) diffView() {
 
 		switch {
 		case ws.diffv.loading:
-			loadingState()
+			// 断线态下首次加载失败停在加载态：改显示断线提示与重连入口
+			if ws.conn.down() {
+				remoteDisconnectState(ws)
+			} else {
+				loadingState()
+			}
 		case ws.diffv.sides != nil && ws.diffv.sides.binary:
 			// 二进制：图片旧/新两侧并排对比（新增/删除单侧占满），非图片维持空态
 			ws.binaryDiffView(tk)

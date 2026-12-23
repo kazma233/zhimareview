@@ -39,9 +39,17 @@ func SkipDir(name string) bool {
 // 每层目录并发读取；找到仓库后不再往里深入（其中的嵌套仓库随子仓库一起管理），
 // 根仓库本身继续扫描子目录。单个目录读取失败按空目录处理。
 func FindRepos(root string) []Repo {
+	repos, _ := FindReposChecked(root)
+	return repos
+}
+
+// FindReposChecked 同 FindRepos，并把「整轮发现失败」上抛：远程根的 find
+// 失败（连接失活）与「根下没有仓库」是两个事实，调用方据此区分「清空模型」
+// 与「保留上一版」。本地逐目录吞错的既有口径不变（单目录失败按空目录）。
+func FindReposChecked(root string) ([]Repo, error) {
 	root = filepath.ToSlash(root)
 	if r, pure, perr := fsx.ParseRoot(root); perr == nil && r != nil {
-		return findReposRemote(r, pure)
+		return findReposRemoteChecked(r, pure)
 	}
 	var repos []Repo
 	frontier := []repoCandidate{{path: root, rel: ""}}
@@ -101,7 +109,7 @@ func FindRepos(root string) []Repo {
 		frontier = next
 	}
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Rel < repos[j].Rel })
-	return repos
+	return repos, nil
 }
 
 // isWorkTreeRoot 让 git 判定目录是不是工作树根：`--show-prefix` 为空表示

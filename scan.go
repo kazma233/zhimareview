@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"zhimareview/internal/applog"
 	"zhimareview/internal/git"
 )
 
@@ -30,11 +31,16 @@ func (ws *workspace) rescanWith(dir string, done func()) {
 	}
 	// 扫描可由对话框回调触发（不在渲染帧内），置旗标后主动请求重绘
 	ws.app.invalidate()
-	loadAsync(ws, func() scanResult {
-		found := git.FindRepos(dir)
-		r := git.CollectChangesChecked(found)
-		return scanResult{found: found, changes: r.Changes, failed: r.Failed}
-	}, func(r scanResult) {
+	loadAsync(ws, func() scanResult { return loadScan(dir) }, func(r scanResult) {
+		// 仓库发现失败（远程连接失活）：本轮什么都没读到，保留上一版模型
+		// ——失败不等于「根下没有仓库」。按根走失败冷却日志，恢复不再误记。
+		if r.findErr != nil {
+			ws.applyScanFindFailure(seq, dir, r.findErr)
+			if done != nil {
+				done()
+			}
+			return
+		}
 		// 读取失败的仓库沿用上一版条目：失败不等于改动消失
 		ws.applyScanStateSeq(seq, dir, r.found, carriedChanges(ws.changes, r.found, r.changes, r.failed), r.failed)
 		if done != nil {
@@ -44,11 +50,37 @@ func (ws *workspace) rescanWith(dir string, done func()) {
 }
 
 // scanResult 是 rescan 管线的加载结果（仓库集合 + 全量改动 + 采集失败的
-// 仓库：路径 → 错误）。
+// 仓库：路径 → 错误）。findErr 非空表示整轮仓库发现失败（远程连接失活
+// 的 find 失败/无连接）：发现失败与「根下没有仓库」是两个事实，落地段
+// 据此保留上一版模型。
 type scanResult struct {
 	found   []git.Repo
 	changes []git.Change
 	failed  map[string]error
+	findErr error
+}
+
+// loadScan 执行一轮扫描加载（后台段）。
+func loadScan(dir string) scanResult {
+	found, findErr := git.FindReposChecked(dir)
+	r := git.CollectChangesChecked(found)
+	return scanResult{found: found, changes: r.Changes, failed: r.Failed, findErr: findErr}
+}
+
+// scanRootKey 是「整轮仓库发现失败」的失败状态 key：按根区分，不同根/
+// 不同 tab 的成功扫描不会误清别的根的失败态，也不会共享冷却窗口。
+func scanRootKey(root string) string { return "scan:root:" + applog.HashID(root) }
+
+// applyScanFindFailure 落地一轮发现失败的扫描：结束扫描态、保留模型，
+// 按根 key 记失败冷却日志（连接恢复后记 recover）。
+func (ws *workspace) applyScanFindFailure(seq uint64, dir string, findErr error) {
+	if seq != ws.scanSeq || ws.root != dir || ws.mode != "work" {
+		return
+	}
+	ws.scanning = false
+	noteFailure("scan", scanRootKey(ws.root), "scan.root_fail", errKind(findErr), "root_id", applog.HashID(ws.root))
+	bumpSig(&ws.tree.rev)
+	bumpSig(&ws.projects.rev)
 }
 
 // carriedChanges 合并一次扫描结果：读取失败的仓库沿用上一版模型里的
@@ -88,6 +120,8 @@ func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo,
 	if seq != ws.scanSeq || ws.root != dir || ws.mode != "work" {
 		return
 	}
+	// 本轮发现成功：清掉上一轮「发现失败」的根级失败态（恢复记 recover）。
+	recoverFailure("scan", scanRootKey(dir), "scan.root_recover", "root_id", applog.HashID(dir))
 	ws.logRepoFailures(failed)
 	changed := !slices.Equal(ws.repos, found) || !slices.Equal(ws.changes, changes)
 	if changed {
@@ -236,7 +270,12 @@ func firstRepoWithChanges(found []git.Repo, changes []git.Change) string {
 // refresh 是顶栏刷新按钮：重扫当前根目录，并让提交历史失效（在历史页
 // 立即重读，不在则等进入页面再加载）；同时重读分支状态并清空已结束的
 // 远程操作结果（失败徽标/批量 fetch 结果）。在途远程操作不取消。
+// 断线态下刷新的语义是重新拉取 = 先重连（用户决策）：读取的前提是连接。
 func (ws *workspace) refresh() {
+	if ws.conn.down() {
+		ws.reconnectManually()
+		return
+	}
 	ws.projects.clearResults(ws.fetchAll.running)
 	ws.refreshModel()
 }
@@ -259,6 +298,11 @@ const refreshThrottle = 2 * time.Second
 // 刷新一次即可对上。焦点刷新不清空远程操作结果（只有手动刷新清）。
 func (ws *workspace) refreshOnDemand() {
 	if ws.mode != "work" || ws.root == "" {
+		return
+	}
+	// 断线态（重连中/已断开）：自动刷新静默跳过，读取失败由断线态呈现，
+	// 不逐次弹「读取提交历史失败」——切 tab/窗口聚焦的频率足以刷屏。
+	if ws.conn.down() {
 		return
 	}
 	if time.Since(ws.lastRefresh) < refreshThrottle {

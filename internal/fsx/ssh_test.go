@@ -556,8 +556,13 @@ func TestSSHHandshakeTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	// 接受连接的 goroutine 会活过测试函数（监听随 defer 关闭才退出）：
+	// held 的读写两端都过锁，否则 -race 下与 defer 里的遍历竞态（实抓）。
+	var heldMu sync.Mutex
 	var held []net.Conn
 	defer func() {
+		heldMu.Lock()
+		defer heldMu.Unlock()
 		for _, c := range held {
 			c.Close()
 		}
@@ -568,7 +573,9 @@ func TestSSHHandshakeTimeout(t *testing.T) {
 			if err != nil {
 				return
 			}
+			heldMu.Lock()
 			held = append(held, c) // 只持有连接，不回任何字节
+			heldMu.Unlock()
 		}
 	}()
 	host, port, err := net.SplitHostPort(ln.Addr().String())
@@ -591,5 +598,109 @@ func TestSSHHandshakeTimeout(t *testing.T) {
 	}
 	if el := time.Since(start); el > 5*time.Second {
 		t.Fatalf("dial took %v, want bounded by sshDialTimeout", el)
+	}
+}
+
+// setKeepalive 注入 keepalive 参数；测试结束后复原。
+func setKeepalive(t *testing.T, interval, timeout time.Duration, failures int) {
+	t.Helper()
+	oi, ot, of := keepaliveInterval, keepaliveTimeout, keepaliveMaxFailures
+	keepaliveInterval, keepaliveTimeout, keepaliveMaxFailures = interval, timeout, failures
+	t.Cleanup(func() {
+		keepaliveInterval, keepaliveTimeout, keepaliveMaxFailures = oi, ot, of
+	})
+}
+
+// waitDone 等连接失活信号在期限内关闭。
+func waitDone(t *testing.T, c *SSH, within time.Duration) {
+	t.Helper()
+	select {
+	case <-c.Done():
+	case <-time.After(within):
+		t.Fatalf("connection still alive after %v, want Done closed", within)
+	}
+}
+
+// Close 后 Done 立即关闭：持有方拆除路径的确定信号。
+func TestSSHDoneSignalsClose(t *testing.T) {
+	setKeepalive(t, time.Hour, time.Second, 2)
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, kh)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	select {
+	case <-c.Done():
+		t.Fatal("Done closed before Close")
+	default:
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	waitDone(t, c, time.Second)
+	// 幂等：重复 Close 不 panic（keepalive 判死与持有方关闭可能都发生）
+	_ = c.Close()
+}
+
+// 服务端断开（服务器重启/网络中断）后 Done 触发：断线检测的主路径。
+func TestSSHDoneSignalsServerDisconnect(t *testing.T) {
+	setKeepalive(t, time.Hour, time.Second, 2)
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, kh)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	sshtest.CloseServerConns(addr)
+	waitDone(t, c, 2*time.Second)
+	// 失活后读取给出错误（不是静默成功）
+	if _, err := c.ReadFile("/etc/hostname"); err == nil {
+		t.Error("read on dead connection should fail")
+	}
+}
+
+// keepalive 连续失败判死并主动断开：TCP 半开（写不进、Wait 永不返回）的
+// 检测路径。探测函数替换成必然失败，验证「判死 → 关闭 → Done」。
+func TestSSHKeepaliveDetectsDeadLink(t *testing.T) {
+	setKeepalive(t, 5*time.Millisecond, 20*time.Millisecond, 2)
+	oldProbe := keepaliveProbe
+	keepaliveProbe = func(*ssh.Client) error { return errors.New("probe failed") }
+	t.Cleanup(func() { keepaliveProbe = oldProbe })
+
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, kh)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	waitDone(t, c, 2*time.Second)
+}
+
+// keepalive 正常探测不伤害活连接：真实请求在活连接上成功，连接保持可用。
+func TestSSHKeepaliveKeepsLiveConnection(t *testing.T) {
+	setKeepalive(t, 5*time.Millisecond, 200*time.Millisecond, 2)
+	addr, hostKey := sshtest.StartServer(t, "pw", nil)
+	kh := sshtest.WriteKnownHosts(t, addr, hostKey)
+	host, port := sshtest.SplitHostPort(t, addr)
+	c, err := Dial(&Remote{User: "u", Host: host, Port: port}, "pw", false, kh)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	time.Sleep(60 * time.Millisecond) // 跑过 10+ 轮探测
+	select {
+	case <-c.Done():
+		t.Fatal("live connection closed by keepalive")
+	default:
+	}
+	root := seedTree(t)
+	if _, err := c.ReadDir(root); err != nil {
+		t.Fatalf("read after keepalives: %v", err)
 	}
 }

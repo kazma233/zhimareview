@@ -24,9 +24,18 @@ type fakeFS struct {
 	fileReads int
 	// closes 记录 Close 调用次数：连接替换/作废路径的泄漏观察点
 	closes int
+	// done 模拟连接失活信号（nil = 无信号，与不可监测的假连接同义）；
+	// 测试关闭它触发断线路径。
+	done chan struct{}
 	// hostKey 模拟握手时服务器出示的主机公钥（已知主机确认写盘用）
 	hostKey ssh.PublicKey
+	// fileErrs 让指定文件的读取失败（模拟连接丢失/权限错误）；优先于 files。
+	fileErrs map[string]error
 }
+
+// Done 让 fakeFS 参与连接失活监测（结构子类型 interface{ Done() <-chan struct{} }）；nil 表示
+// 该假连接不提供信号。
+func (f *fakeFS) Done() <-chan struct{} { return f.done }
 
 // HostKey 让 fakeFS 参与现实 SSH 连接的 HostKey() 探测；nil 表示未提供。
 func (f *fakeFS) HostKey() ssh.PublicKey { return f.hostKey }
@@ -78,6 +87,9 @@ func (f *fakeFS) ReadDir(dir string) ([]fsx.Entry, error) {
 
 func (f *fakeFS) ReadFile(path string) ([]byte, error) {
 	f.fileReads++
+	if err, ok := f.fileErrs[path]; ok {
+		return nil, err
+	}
 	data, ok := f.files[path]
 	if !ok {
 		return nil, errors.New("fake: no such file " + path)

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"zhimareview/internal/git"
+
 	"github.com/egoist/mygo"
 	"zhimareview/internal/applog"
 	"zhimareview/internal/fsx"
@@ -288,6 +290,9 @@ func errKind(err error) string {
 	if errors.Is(err, os.ErrNotExist) {
 		return "not_found"
 	}
+	if errors.Is(err, git.ErrRemoteNotConnected) {
+		return "not_connected"
+	}
 	msg := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(msg, "index.lock"):
@@ -300,10 +305,10 @@ func errKind(err error) string {
 		return "dns_failed"
 	case strings.Contains(msg, "connection refused"):
 		return "connection_refused"
+	case strings.Contains(msg, "connection lost"), msg == "eof", strings.Contains(msg, "use of closed network connection"):
+		return "connection_lost"
 	case strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
 		return "timeout"
-	case strings.Contains(msg, "远程未连接"):
-		return "not_connected"
 	default:
 		return "command_failed"
 	}

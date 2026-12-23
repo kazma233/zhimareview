@@ -160,7 +160,7 @@ func ReadWorktreeFile(repoPath, path string) (string, bool, error) {
 	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
 		conn := fsx.RemoteConn(r)
 		if conn == nil {
-			return "", false, fmt.Errorf("read worktree file — 远程未连接")
+			return "", false, fmt.Errorf("read worktree file — %w", ErrRemoteNotConnected)
 		}
 		data, err := conn.ReadFile(dir + "/" + path)
 		if err != nil {
@@ -186,7 +186,7 @@ func WriteWorktreeFile(repoPath, path, content string) error {
 	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
 		conn := fsx.RemoteConn(r)
 		if conn == nil {
-			return fmt.Errorf("write worktree file — 远程未连接")
+			return fmt.Errorf("write worktree file — %w", ErrRemoteNotConnected)
 		}
 		return conn.WriteFile(dir+"/"+path, []byte(content))
 	}
@@ -198,7 +198,7 @@ func RemoveWorktreeFile(repoPath, path string) error {
 	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
 		conn := fsx.RemoteConn(r)
 		if conn == nil {
-			return fmt.Errorf("remove worktree file — 远程未连接")
+			return fmt.Errorf("remove worktree file — %w", ErrRemoteNotConnected)
 		}
 		return conn.Remove(dir + "/" + path)
 	}

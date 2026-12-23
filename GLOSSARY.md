@@ -39,3 +39,11 @@ _Avoid_: ssh 地址、连接串、远程路径（指规格时）
 **服务器档案（SSH server profile）**:
 非秘密 SSH 连接配置，存 `ssh_servers.json`：`user`/`host`/`port`/`auth`（`keys` 用 `~/.ssh` 默认密钥，`password` 每次连接重输密码），身份 key 是规范化 `user@host:port`（host 小写、默认端口归一 22），同目标更新不重复。结构上没有密码字段，密码不落任何状态。入口页服务器列表按档案分流：密钥档案自动建连到目录选择器，密码档案直接开预填目标的密码模态。
 _Avoid_: 连接串、SSH 配置（OpenSSH `~/.ssh/config` 的配置）、凭据档案
+
+**连接失活（connection lost）/ 断线态（disconnected）**:
+已建立的远程连接不可再用的两种呈现。「连接失活」是传输层事实：`fsx.SSH.Done()`
+关闭（对端断开或 keepalive 判死）。「断线态」是工作区状态：`reconnecting`
+（自动重连在途，读失败静默）或 `disconnected`（放弃自动重连，空态给「重新连接」
+入口）。密钥可达远程自动重连并在成功后同根恢复会话；密码档案不自动拨号，直接
+落断线态。断线态下顶栏「刷新」等价于手动重连。日志分类码 `connection_lost`。
+_Avoid_: 掉线（口语可懂但不进代码/界面文案）、连接失败（指建连阶段失败，不是失活）

@@ -66,11 +66,20 @@ func (ws *workspace) loadDir(abs string) {
 	}
 	ws.dirs.loading[abs] = true
 	fs := ws.fs
+	gen := ws.transportGen
 	readPath := ws.fsPath(abs)
 	loadAsync(ws, func() dirLoadResult {
 		entries, err := readDirEntries(fs, abs, readPath)
 		return dirLoadResult{entries: entries, err: err}
-	}, func(res dirLoadResult) { ws.applyDir(abs, res) })
+	}, func(res dirLoadResult) {
+		if ws.transportGen != gen {
+			// 读取属于旧连接（期间换根/重连落地）：结果作废。在途标记
+			// 必须复位，否则新连接上的同一目录永远不再发起读取。
+			ws.dirs.loading[abs] = false
+			return
+		}
+		ws.applyDir(abs, res)
+	})
 }
 
 // applyDir 应用目录读取结果并重建目录行；失败只记错误不写缓存。
@@ -304,6 +313,7 @@ func (ws *workspace) reloadDirs(targets []string) {
 	}
 	fs := ws.fs
 	root := ws.root
+	gen := ws.transportGen
 	loadAsync(ws, func() []dirReload {
 		out := make([]dirReload, 0, len(cached))
 		for i, target := range cached {
@@ -311,7 +321,12 @@ func (ws *workspace) reloadDirs(targets []string) {
 			out = append(out, dirReload{target: target, entries: entries, err: err})
 		}
 		return out
-	}, func(res []dirReload) { ws.applyReloadDirs(root, res) })
+	}, func(res []dirReload) {
+		if ws.transportGen != gen {
+			return // 读取属于旧连接（期间换根/重连落地）：结果作废
+		}
+		ws.applyReloadDirs(root, res)
+	})
 }
 
 // applyReloadDirs 应用一轮目录重读：失败记错误保留旧缓存让根层报出来

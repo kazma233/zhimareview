@@ -252,7 +252,13 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 	// 改过目标就回落浏览流程）
 	if p.pendingRoot != "" {
 		if pr, ppath, perr := parseRootSpec(p.pendingRoot); perr == nil && sameRemote(pr, rp) {
-			ws.applyRemoteRoot(pr, ppath, r.conn)
+			// 当前就停在该根且连接不可用（断线手动重连）：同根恢复会话，
+			// 不重置目录/文件/diff 状态；否则是首次进入目标根。
+			if ws.mode == "work" && ws.root == p.pendingRoot && ws.conn.down() {
+				ws.resumeRemoteRoot(pr, ppath, r.conn)
+			} else {
+				ws.applyRemoteRoot(pr, ppath, r.conn)
+			}
 			return
 		}
 	}

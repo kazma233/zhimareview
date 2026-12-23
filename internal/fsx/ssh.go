@@ -149,9 +149,37 @@ func (e *HostKeyMismatchError) Error() string {
 // 「只有 git 读取失败」的半失效状态。
 const maxSSHExecSessions = 6
 
+// keepalive 参数（包级变量供测试注入小值）：周期发 keepalive@openssh.com，
+// wantReply 超时即计一次失败，连续失败判死并主动 Close——TCP 半开
+// （NAT/休眠/防火墙静默丢弃）不会让 ssh.Conn.Wait() 返回，主动断开让
+// Done() 触发、在途调用拿到错误，断链检测才有确定信号。
+// Dial 时快照到连接对象：运行中的 keepalive goroutine 只读快照，测试
+// 改全局不与之竞态。
+var (
+	keepaliveInterval    = 30 * time.Second
+	keepaliveTimeout     = 10 * time.Second
+	keepaliveMaxFailures = 2
+)
+
+// keepaliveProbe 发一次 keepalive 探测；错误即本次探测失败。测试替换
+// 它模拟半开连接（TCP 还在但写不进/收不到回应），不依赖真实网络故障。
+var keepaliveProbe = func(c *ssh.Client) error {
+	_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
+	return err
+}
+
+// keepaliveConfig 是一条连接生效的探测参数（Dial 时从包级变量快照）。
+type keepaliveConfig struct {
+	interval    time.Duration
+	timeout     time.Duration
+	maxFailures int
+	probe       func(*ssh.Client) error
+}
+
 // SSH 是 fsx.FS 的 SSH/SFTP 实现。连接建立一次，随持有方生命周期存活；
 // Close 由持有方负责。hostKey 是握手时服务器出示的公钥（known_hosts
-// 更新流程要用它落盘）。
+// 更新流程要用它落盘）。连接失活经 Done() 上报：对端断开由 ssh.Conn.Wait
+// 返回触发，TCP 半开由 keepalive 判死后主动 Close 触发。
 type SSH struct {
 	remote  Remote
 	client  *ssh.Client
@@ -160,6 +188,57 @@ type SSH struct {
 	// execSem 限制同时在途的 exec 会话数（见 maxSSHExecSessions）；测试
 	// 手构的 SSH（只测注册表）为 nil 时不限流。
 	execSem chan struct{}
+	// done 在连接关闭（对端断开或 Close）时关闭，唯一关闭者是 Dial 里
+	// 的 Wait goroutine。nil（测试手构的零值 SSH）= 无信号。
+	done chan struct{}
+	// keepalive 是本连接的探测参数快照（Dial 时取包级变量）。
+	keepalive keepaliveConfig
+}
+
+// Done 返回连接关闭信号：channel 关闭即连接已失活，后续调用全部失败。
+// nil（测试手构的零值 SSH）视为永不关闭。
+func (s *SSH) Done() <-chan struct{} {
+	if s == nil || s.done == nil {
+		return nil
+	}
+	return s.done
+}
+
+// startKeepalive 周期探测连接活性；连续 keepaliveMaxFailures 次失败判死，
+// 主动 Close 让 Done() 触发。连接正常关闭后 goroutine 随 done 退出。
+func (s *SSH) startKeepalive() {
+	cfg := s.keepalive
+	if cfg.interval <= 0 || cfg.probe == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(cfg.interval)
+		defer ticker.Stop()
+		failures := 0
+		for {
+			select {
+			case <-s.done:
+				return
+			case <-ticker.C:
+			}
+			ok := make(chan error, 1)
+			go func() { ok <- cfg.probe(s.client) }()
+			select {
+			case err := <-ok:
+				if err == nil {
+					failures = 0
+					continue
+				}
+				failures++
+			case <-time.After(cfg.timeout):
+				failures++
+			}
+			if failures >= cfg.maxFailures {
+				_ = s.client.Close()
+				return
+			}
+		}
+	}()
 }
 
 // HostKey 返回握手时服务器出示的公钥。
@@ -276,7 +355,28 @@ func Dial(remote *Remote, password string, trust bool, knownHosts string) (*SSH,
 		return nil, fmt.Errorf("SFTP 子系统不可用: %w", err)
 	}
 	conn.SetDeadline(time.Time{})
-	return &SSH{remote: *remote, client: client, sftp: s, hostKey: presented, execSem: make(chan struct{}, maxSSHExecSessions)}, nil
+	sc := &SSH{
+		remote:  *remote,
+		client:  client,
+		sftp:    s,
+		hostKey: presented,
+		execSem: make(chan struct{}, maxSSHExecSessions),
+		done:    make(chan struct{}),
+		keepalive: keepaliveConfig{
+			interval:    keepaliveInterval,
+			timeout:     keepaliveTimeout,
+			maxFailures: keepaliveMaxFailures,
+			probe:       keepaliveProbe,
+		},
+	}
+	// done 的唯一关闭者是 Wait goroutine：对端断开、keepalive 判死与持有
+	// 方 Close 都只是关 client，Wait 随之返回——done 只落一次，无并发竞争。
+	go func() {
+		_ = client.Wait()
+		close(sc.done)
+	}()
+	sc.startKeepalive()
+	return sc, nil
 }
 
 // hostKeyCallback 组装主机密钥校验。knownhosts 不在 KeyError 里带对端
@@ -318,13 +418,26 @@ func hostKeyCallback(trust bool, knownHosts string, presented *ssh.PublicKey) (s
 	}, nil
 }
 
+// IsConnLost 报告错误是否表示连接已不可恢复地失活。SFTP 的 connection lost
+// 是终态（pkg/sftp 在首次失败时把连接标记为关闭，后续调用全部失败），
+// 应用层据此立即按断线处理、不必等 keepalive 判死；裸 EOF/exec 错误可能
+// 只属于单条会话，不在此列。
+func IsConnLost(err error) bool {
+	return errors.Is(err, sftp.ErrSSHFxConnectionLost)
+}
+
 // Close 关闭 SSH 连接与 SFTP 会话。顺序必须先断 SSH 再收 sftp：
 // pkg/sftp 的会话关闭要等对端 EOF（它的 recv 循环才退出），先关 sftp
-// 会在 TCP 还活着时永远等不到。
+// 会在 TCP 还活着时永远等不到。幂等且对已断开的连接返回 nil：断链后
+// keepalive 判死先关 client、持有方随后 Close 是收尾而非失败。
 func (s *SSH) Close() error {
 	err := s.client.Close()
 	if serr := s.sftp.Close(); err == nil {
 		err = serr
+	}
+	if err != nil && (errors.Is(err, io.EOF) || errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		errors.Is(err, net.ErrClosed)) {
+		return nil
 	}
 	return err
 }

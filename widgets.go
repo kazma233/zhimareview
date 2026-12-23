@@ -459,6 +459,46 @@ func emptyState(title, hint string) ui.Element {
 	})
 }
 
+// 断线态的共享文案与动作：顶栏徽标与内容区空态共用同一份，避免两处
+// 文案漂移（统一用 GLOSSARY 的「重新连接」）。
+const (
+	connDownTitle      = "连接已断开"
+	connReconnectLabel = "重新连接"
+)
+
+// connDownHint 是断线态的解释行：带连接目标，说明重连后会话保留。
+func connDownHint(ws *workspace) string {
+	if ws.remote == nil {
+		return "网络中断或服务器重启，重连后可继续查看"
+	}
+	return "无法连接 " + remoteBadge(ws.remote) + "，重连后会话内容保留"
+}
+
+// reconnectButton 是断线态的主动作（空态用；顶栏紧凑徽标用 ButtonBase）。
+func (ws *workspace) reconnectButton() ui.Element {
+	return ui.Button(connReconnectLabel).OnClick(func() { ws.reconnectManually() })
+}
+
+// remoteDisconnectState 是断线态的内容区空态：重连中显示 spinner，
+// 自动重连用尽显示原因与重连入口（密钥档案直接重跑，密码档案开密码
+// 模态）。空态视图（主区/diff 列表/目录列表）优先展示它，避免把断线
+// 呈现成「没有仓库」这类误导性空态。
+func remoteDisconnectState(ws *workspace) ui.Element {
+	tk := appTokens()
+	return ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+		if ws.conn == connReconnecting {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Spinner().Style(s.Width(16), s.Height(16))
+				ui.Text("重连中…").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontMD))
+			})
+			return
+		}
+		ui.Text(connDownTitle).Style(s.TextColor(tk.Danger), s.FontSize(tk.FontMD), s.FontWeight(600))
+		ui.Text(connDownHint(ws)).Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
+		ws.reconnectButton()
+	})
+}
+
 // loadingState 是内容区的加载态：中心 spinner 动画 + 文案，文件/diff
 // 点击后落地前的占位（切换先过去，内容后到）。
 func loadingState() ui.Element {

@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,6 +14,10 @@ import (
 // 是纯文本协议，两端输出一致——解析层零改动，只有执行端分流。连接由
 // 应用层注册进 fsx 的注册表（workspace 持有，关闭时注销）。
 
+// ErrRemoteNotConnected 是远程路径没有可用连接的统一错误：errKind 按
+// errors.Is 归为 not_connected（连接失活 ≠ 命令失败），不依赖错误文本。
+var ErrRemoteNotConnected = errors.New("远程未连接")
+
 // runRemote 经注册连接在远程执行 git 命令。错误口径与本地 Run 一致：
 // 「git <前 3 段> — <stderr>」，非零退出/超时/取消都返回错误。ctx 取消
 // （搜索改写查询）经 Output 关闭 session channel，不再等旧 exec 跑完。
@@ -23,7 +28,7 @@ func runRemote(ctx context.Context, r *fsx.Remote, dir string, args []string) (s
 		if len(head) > 3 {
 			head = head[:3]
 		}
-		return "", fmt.Errorf("git %s — 远程未连接", strings.Join(head, " "))
+		return "", fmt.Errorf("git %s — %w", strings.Join(head, " "), ErrRemoteNotConnected)
 	}
 	// 本地 Run 的两个环境约束等价成 -c 传参：ssh exec 不经环境注入，
 	// core.optionalLocks 是 GIT_OPTIONAL_LOCKS 的配置口径
@@ -55,21 +60,22 @@ func remoteRepoPath(spec, rel string) string {
 	return spec + "/" + rel
 }
 
-// findReposRemote 用一条 find 命令镜像本地 BFS 的可达性口径：点目录与
-// 依赖目录整枝剪掉（find 不下探被剪目录，与本地「点目录不下探」同义），
+// findReposRemoteChecked 用一条 find 命令镜像本地 BFS 的可达性口径：点目录
+// 与依赖目录整枝剪掉（find 不下探被剪目录，与本地「点目录不下探」同义），
 // 输出的 .git 条目（目录与 worktree 指针文件都是）反推候选，再经
 // rev-parse 并发校验。一条命令换回整棵树，远程逐目录 RTT 不可承受。
-func findReposRemote(r *fsx.Remote, root string) []Repo {
+// find 执行失败（连接失活/命令不可用）上抛，不与「无仓库」混同。
+func findReposRemoteChecked(r *fsx.Remote, root string) ([]Repo, error) {
 	conn := fsx.RemoteConn(r)
 	if conn == nil {
-		return nil
+		return nil, ErrRemoteNotConnected
 	}
 	// 候选校验与仓库路径都走规格前缀（isWorkTreeRoot 经 Run 路由远程）
 	spec := r.EncodeRoot(root)
 	// 仓库发现不经 RunContext（不路由 git），超时兜底由 Output 自带
 	out, _, err := conn.Output(context.Background(), root, []string{"LC_ALL=C"}, "find", findPruneArgs()...)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	candidates := parseFindCandidates(out)
 
@@ -94,7 +100,7 @@ func findReposRemote(r *fsx.Remote, root string) []Repo {
 		repos = append(repos, Repo{Path: path, Name: repoName(repoCandidate{path: path, rel: rel}), Rel: rel})
 	}
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Rel < repos[j].Rel })
-	return repos
+	return repos, nil
 }
 
 // findPruneArgs 构造 find 的参数（不含命令名）：mindepth 1 让根目录不被

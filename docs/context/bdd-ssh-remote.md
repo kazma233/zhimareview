@@ -366,6 +366,74 @@ When 选择/进入/浏览
 Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 ```
 
+#### Scenario: 连接静默断链后自动重连（2026-12-23）
+```gherkin
+Given 远程工作区连接已建立（密钥可达）
+When 对端断开（ssh.Conn.Wait 返回）或 keepalive 连续失败判死（TCP 半开）
+Then 轮询停止、界面进入「重连中」态，读失败不再弹窗
+And 按 2/5/10/30/60s 退避自动重连，成功后同根落地：目录缓存、打开的文件/diff
+    会话与旧模型保留，重读打开内容、重扫、重启轮询
+```
+
+#### Scenario: 自动重连用尽落显式断线态（2026-12-23）
+```gherkin
+Given 自动重连连续失败超过退避序列
+Then 界面显示「连接已断开」（主区空态/列表空态/顶栏徽标）与「重新连接」入口，
+     不弹死端错误弹窗，模型保留
+When 用户点击重新连接
+Then 密钥档案直接再跑一轮自动重连；密码档案打开预填当前根的密码模态，
+     连接成功后同根落地保留会话
+```
+
+#### Scenario: 密码档案断线不自动重连（2026-12-23）
+```gherkin
+Given 工作区连接按密码档案建立
+When 连接失活
+Then 不发起任何自动拨号（密码永不缓存），直接落显式断线态
+And 手动重连开密码模态（目标/认证只读、预填当前根）
+```
+
+#### Scenario: 扫描失败不清空模型（2026-12-23）
+```gherkin
+Given 远程工作区已有仓库与改动模型
+When 一轮扫描的仓库发现整体失败（连接失活/无连接）
+Then repos/changes 保留上一版，不显示「没有找到 git 仓库」
+And 日志记 scan.root_fail（冷却），恢复后记 scan.root_recover，不再产生伪 repo_recover
+```
+
+#### Scenario: 旧连接的迟到结果作废（2026-12-23）
+```gherkin
+Given 重连已落地、新连接可用
+When 旧连接的在途文件/目录读取迟到返回（含失败）
+Then 结果被丢弃：不覆盖新内容、不弹错误（transportGen 守卫；目录懒加载
+     作废时复位在途标记）
+And 迟到的重连结果按 reconnectGen + 目标根守卫作废并关闭连接
+```
+
+#### Scenario: 断线期间读失败静默（2026-12-23）
+```gherkin
+Given 连接处于重连中或断线态（含 SFTP 终态失活）
+When 文件/diff/提交历史的自动读取失败
+Then 不弹错误弹窗，保留上一版内容（列表不清空）
+And 切 tab / 窗口聚焦触发的自动刷新直接跳过
+```
+
+#### Scenario: 断线态刷新触发重连（2026-12-23，用户决策）
+```gherkin
+Given 连接已断开（自动重连放弃或密码档案断线）
+When 用户点顶栏「刷新」
+Then 密钥档案立即重试自动重连；密码档案打开预填当前根的密码模态
+And 重连成功同根恢复会话，不重置目录/文件/diff 状态
+```
+
+#### Scenario: SFTP 终态失活立即重连（2026-12-23，用户决策）
+```gherkin
+Given 连接仍显示正常（keepalive 尚未判死）
+When 一次读取返回 sftp.ErrSSHFxConnectionLost（pkg/sftp 首败即标记连接关闭）
+Then 立即按断线处理进入重连，不等 keepalive 判死
+And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
+```
+
 ## 场景 → 测试映射
 
 | 场景 | 测试 |
@@ -415,4 +483,26 @@ Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 | 重启恢复失败提醒模态与重连 | `TestRestoreRemoteFailModalAndRetry` |
 | 恢复失败取消关 tab | `TestRestoreRemoteFailCancelClosesTab` |
 | 连接模态打开目标为空 | `TestConnectOpensEmpty` |
+| 主动 Close / 对端断开触发 Done | `TestSSHDoneSignalsClose` / `TestSSHDoneSignalsServerDisconnect` |
+| keepalive 判死主动断开 / 活连接不受影响 | `TestSSHKeepaliveDetectsDeadLink` / `TestSSHKeepaliveKeepsLiveConnection` |
+| 失活信号经主线程队列接线 | `TestWatchRemoteDonePostsDisconnect` |
+| 断链自动重连保留会话与模型 | `TestRemoteDisconnectAutoReconnect` |
+| 退避用尽落断线态 + 手动重连 | `TestRemoteDisconnectRetriesExhausted` |
+| 密码档案断线不自动拨号 | `TestRemoteDisconnectPasswordProfile` |
+| 断线期间读失败不弹窗 | `TestRemoteDisconnectSuppressesPollErrors` |
+| 断线态可见（空态 / 顶栏徽标） | `TestRemoteReconnectingStateVisible` / `TestRemoteDisconnectTopBarBadge` |
+| 迟到重连结果作废 | `TestRemoteReconnectStaleTargetDiscarded` |
+| 旧连接迟到读作废 | `TestStaleFileReadDiscardedAfterReconnect` |
+| 扫描发现失败保留模型 | `TestScanFindFailureKeepsModel` |
+| 同根重连保留会话 | `TestConnectRemoteSameRootResumesSession` |
+| 断链错误分类 | `TestErrKindConnectionLost` |
+| 首次打开失败的会话收尾（断线/非断线） | `TestFirstFileOpenFailureClosesSession` / `TestFirstFileOpenFailureDuringDisconnect` |
+| diff 首次打开失败呈现 | `TestFirstDiffOpenFailureStates` |
+| 断线期间历史刷新静默 | `TestDisconnectSuppressesHistoryRefresh` |
+| SFTP 终态失活立即重连 | `TestSFTPConnLostTriggersImmediateReconnect` |
+| 断线态刷新=重新连接 / 自动刷新跳过 | `TestRefreshWhenDisconnectedTriggersReconnect` / `TestRefreshOnDemandSkippedWhenDisconnected` |
+| 迟到读取失败作废 | `TestStaleReadFailureDiscardedAfterReconnect` |
+| 目录懒加载迟到作废 | `TestStaleDirLoadDiscardedAfterReconnect` |
+| 换成本地根后迟到重连作废 | `TestRemoteReconnectAfterLocalRootDiscarded` |
+| 扫描失败按根隔离 | `TestScanFindFailureKeepsModel` |
 | 本地零变化 | 既有全部本地用例（回归网）+ spec 解析透传 `TestParseRootSpec` |

@@ -149,6 +149,19 @@ type workspace struct {
 	remote     *fsx.Remote
 	connecting bool
 	pollCancel context.CancelFunc
+	// conn 是连接可用性三态（唯一写点 transport.go）：connIdle 正常；
+	// connReconnecting 自动重连在途（轮询短路、读失败静默、界面「重连中」）；
+	// connDisconnected 自动重连用尽/密码档案断线（空态给重连入口）。
+	conn connState
+	// connRev 通知连接状态变化：断线提示分散在主区/diff 列表/目录列表/
+	// 顶栏四处，各视图订阅它重画，不借项目卡/树的扫描信号。
+	connRev *ui.Signal[int]
+	// reconnectGen 是重连世代，手动重连、换根与重连落地推进它，作废在途
+	// 的迟到结果。transportGen 是连接世代：换根与重连落地推进，在途的
+	// 文件/目录读取捕获它，落地不一致即作废——旧连接迟到的失败不能落到
+	// 新连接的状态上（否则重连成功后还会弹一次旧连接的读错误）。
+	reconnectGen int
+	transportGen int
 	// closed 是 tab/窗口已关闭标记：在途异步管线落地时据此作废并关闭
 	// 连接——否则关 tab 时的在途建连会把连接注册、轮询启动泄漏在已移除
 	// 的 workspace 上（连接永远不关、轮询永远不停）。唯一写点：shutdown。
@@ -189,6 +202,7 @@ func newWorkspace(app *application) *workspace {
 		mainRev:           ui.NewSignal(0),
 		mainTabSig:        ui.NewSignal(0),
 		errRev:            ui.NewSignal(0),
+		connRev:           ui.NewSignal(0),
 		restoreFailRev:    ui.NewSignal(0),
 		leftSizeSig:       ui.NewSignal(float32(300)),
 		rightSizeSig:      ui.NewSignal(float32(320)),
@@ -436,8 +450,35 @@ func (ws *workspace) topBarView(tk tokens) {
 		// 路径末段已是项目名（tab 标题也同源），不再重复显示 basename；
 		// ClipX 放弃 min-content 地板，过长时中截；Spacer 把右栏开关钉到最右
 		ui.Text(ws.root).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
+		ws.remoteConnBadge(tk)
 		ui.Spacer()
 		ws.sidebarToggleView(tk)
+	})
+}
+
+// remoteConnBadge 是顶栏的连接状态徽标：断线/重连中在路径后即时可见，
+// 不依赖主区空态（打开着 diff/文件时主区仍显示上一版内容）。绑定
+// connRev：连接状态是传输层横切状态，不借项目卡/树的扫描信号刷新。
+func (ws *workspace) remoteConnBadge(tk tokens) {
+	if ws.remote == nil {
+		return
+	}
+	ui.DynamicOn(ws.connRev.Get, func(int) {
+		switch {
+		case ws.conn == connReconnecting:
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Spinner().Style(s.Width(12), s.Height(12))
+				ui.Text("重连中…").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true))
+			})
+		case ws.conn == connDisconnected:
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Text(connDownTitle).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Danger), s.SingleLine(true))
+				ui.ButtonBase().Label(connReconnectLabel).OnClick(func() { ws.reconnectManually() }).
+					Style(s.Padding(2, 6), s.Radius(4)).Children(func() {
+					ui.Text(connReconnectLabel).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Accent), s.SingleLine(true))
+				})
+			})
+		}
 	})
 }
 
@@ -579,16 +620,20 @@ func (ws *workspace) renderDirPane() {
 		ui.AfterFrame(func() { ws.consumeDirLocate(list) })
 	}, func() {
 		ui.DynamicOn(ws.dirs.rev.Get, func(int) {
-			switch {
-			case ws.connecting:
-				emptyState("连接远程中…", "")
-			case ws.dirs.fail[ws.root] != "" && !ws.scanning:
-				emptyState("无法读取目录", ws.dirs.fail[ws.root])
-			case ws.scanning || ws.dirs.loading[ws.root]:
-				emptyState("加载中…", "")
-			default:
-				emptyState("空目录", "")
-			}
+			ui.DynamicOn(ws.connRev.Get, func(int) {
+				switch {
+				case ws.conn.down():
+					remoteDisconnectState(ws)
+				case ws.connecting:
+					emptyState("连接远程中…", "")
+				case ws.dirs.fail[ws.root] != "" && !ws.scanning:
+					emptyState("无法读取目录", ws.dirs.fail[ws.root])
+				case ws.scanning || ws.dirs.loading[ws.root]:
+					emptyState("加载中…", "")
+				default:
+					emptyState("空目录", "")
+				}
+			})
 		})
 	})
 }
@@ -598,14 +643,18 @@ func (ws *workspace) renderDirPane() {
 func (ws *workspace) renderDiffPane() {
 	empty := func() {
 		ui.DynamicOn(ws.tree.rev.Get, func(int) {
-			switch {
-			case ws.scanning && len(ws.repos) == 0:
-				emptyState("扫描中…", "")
-			case len(ws.repos) == 0:
-				emptyState("没有找到 git 仓库", "")
-			case len(ws.changes) == 0:
-				emptyState("无改动", "")
-			}
+			ui.DynamicOn(ws.connRev.Get, func(int) {
+				switch {
+				case ws.conn.down():
+					remoteDisconnectState(ws)
+				case ws.scanning && len(ws.repos) == 0:
+					emptyState("扫描中…", "")
+				case len(ws.repos) == 0:
+					emptyState("没有找到 git 仓库", "")
+				case len(ws.changes) == 0:
+					emptyState("无改动", "")
+				}
+			})
 		})
 	}
 	ui.Show(func() bool { return ws.tree.layoutSig.Get() }, func() {
@@ -672,15 +721,19 @@ func (ws *workspace) landingView() {
 	// scanning/repos/changes 是普通字段：扫描开始/结束经 bumpPanes 推进
 	// projects.rev，这里订阅它，才能把「扫描中」换回结果空态。
 	ui.DynamicOn(ws.projects.rev.Get, func(int) {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-			switch {
-			case len(ws.repos) == 0 && !ws.scanning:
-				emptyState("没有找到 git 仓库", "换一个目录重新扫描")
-			case len(ws.changes) == 0 && !ws.scanning:
-				emptyState("工作区干净", "所有仓库都没有未提交的改动")
-			default:
-				emptyState("点击左侧文件查看", "")
-			}
+		ui.DynamicOn(ws.connRev.Get, func(int) {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
+				switch {
+				case ws.conn.down():
+					remoteDisconnectState(ws)
+				case len(ws.repos) == 0 && !ws.scanning:
+					emptyState("没有找到 git 仓库", "换一个目录重新扫描")
+				case len(ws.changes) == 0 && !ws.scanning:
+					emptyState("工作区干净", "所有仓库都没有未提交的改动")
+				default:
+					emptyState("点击左侧文件查看", "")
+				}
+			})
 		})
 	})
 }
