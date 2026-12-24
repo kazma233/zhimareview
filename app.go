@@ -44,6 +44,12 @@ type application struct {
 	tabScroll *ui.ScrollState
 	// lastActive 是上一次的激活下标：切 tab 时用来关掉旧 tab 的错误弹窗
 	lastActive int
+	// lastLocalRoot 是最近所在本地工作 tab 的根：新建 tab 的目录选择器以
+	// 它为起始位置（继承上一个工作目录）。只记本地——远程根要先建连，
+	// 起点仍由远程主目录承担。写点是 setActive（切 tab）与 enterLocalRoot
+	// （进入工作态）两处：选择器只在 pick tab 上打开，此刻没有「当前工作
+	// 目录」可读，必须在离开之前记下。
+	lastLocalRoot string
 }
 
 // app 是应用壳单例：单窗口模型下整个进程只有一个实例，由 openAppWindow
@@ -240,7 +246,9 @@ func (a *application) newTabWorkspace() *workspace {
 }
 
 // newTab 打开一个新的选择态 tab 并激活；已有选择态 tab 时直接激活它，
-// 避免 pick tab 堆叠。
+// 避免 pick tab 堆叠。新 tab 的目录选择器以最近所在的本地工作目录为起点
+// （lastLocalRoot，由切 tab/进入工作态维护）——直接读当前 tab 不行：
+// 点＋的那一刻切走后才算「当前」。
 func (a *application) newTab() {
 	for i, ws := range a.tabs {
 		if ws.mode == "pick" {
@@ -256,6 +264,25 @@ func (a *application) newTab() {
 	a.setActive(len(a.tabs) - 1)
 	a.tabChanged()
 	a.bump()
+}
+
+// noteLocalWorkRoot 记下最近所在的本地工作目录：新建 tab 的目录选择器以
+// 它为起始位置。只收本地根——远程根要先建连，起点仍由远程主目录承担。
+// 写点只有「切到某 tab」与「tab 进入工作态」两处：选择器只在 pick tab 上
+// 打开，此刻读不到「当前工作目录」，必须在离开之前记下来。
+func (a *application) noteLocalWorkRoot(root string) {
+	if a == nil || root == "" {
+		return
+	}
+	a.lastLocalRoot = root
+}
+
+// lastLocalWorkRoot 是新建 tab 的选择器起始目录：最近所在的本地工作根。
+func (a *application) lastLocalWorkRoot() string {
+	if a == nil {
+		return ""
+	}
+	return a.lastLocalRoot
 }
 
 // closeTab 关闭第 i 个 tab：停监听、移除。关掉的是最后一个 tab 时补一个
@@ -518,11 +545,15 @@ func (a *application) ensureSignals() {
 	}
 }
 
-// setActive 同时更新纯 Go 镜像与 TabsBase 的选中信号。
+// setActive 同时更新纯 Go 镜像与 TabsBase 的选中信号，并在切到工作 tab 时
+// 记下它的本地根（新建 tab 的选择器起点要在此之前读不到）。
 func (a *application) setActive(i int) {
 	a.ensureSignals()
 	a.active = i
 	a.activeSig.Set(i)
+	if ws := a.tabAt(i); ws != nil && ws.mode == "work" && ws.remote == nil {
+		a.noteLocalWorkRoot(ws.root)
+	}
 }
 
 // invalidate 请求重建：1.0 的 Invalidate 只重绘，不重跑 view，状态必须经

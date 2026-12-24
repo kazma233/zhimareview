@@ -139,6 +139,7 @@ func (ws *workspace) enterLocalRoot(path string) {
 	ws.clearErr()
 	ws.activeRepo = ""
 	ws.app.syncTitle()
+	ws.app.noteLocalWorkRoot(path)
 	ws.startWatch()
 	ws.rescan(path)
 	ws.app.saveSession()

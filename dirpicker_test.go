@@ -148,7 +148,7 @@ func TestDirPickerOpensAtHome(t *testing.T) {
 	if !tt.HasText("alpha") || !tt.HasText("beta") {
 		t.Errorf("texts = %q, want home dirs listed", tt.Texts())
 	}
-	if !tt.HasText("取消") || !tt.HasText("选择此目录") {
+	if !tt.HasText("取消") || !tt.HasText("选择") {
 		t.Errorf("texts = %q, want action buttons", tt.Texts())
 	}
 	if ws.dirPick.cur != "/home/u" {
@@ -309,77 +309,390 @@ func TestDirPickerRowsClearScrollbar(t *testing.T) {
 	}
 }
 
-// 路径输入：Enter（OnSubmit）与「跳转」按钮都能跳到存在的路径。
-func TestDirPickerJumpPath(t *testing.T) {
+// 路径框既是当前位置也是筛选器：框里是绝对路径，最后一段是筛选词、以 /
+// 结尾则列出全部子目录；只有目录段变化才读盘。
+func TestDirPickerTextIsPathAndFilter(t *testing.T) {
 	f := &fakeFS{
 		home: "/home/u",
 		dirs: map[string][]fsx.Entry{
-			"/home/u":    {fdir("keep")},
-			"C:/Users":   {fdir("me")},
-			"C:/Program": {fdir("Files")},
+			"/home/u":       {fdir("alpha"), fdir("beta"), fdir("cache")},
+			"/home/u/alpha": {fdir("comp"), fdir("docs")},
 		},
 	}
 	ws, tt := pickTester(t, f)
 	openPicker(t, ws, tt)
+	if ws.dirPick.text != "/home/u/" {
+		t.Fatalf("text = %q, want current dir with trailing slash", ws.dirPick.text)
+	}
+	reads := f.dirReads
 
-	if err := tt.Focus("路径"); err != nil {
+	// 在当前位置后继续输入末段：只筛选内存条目，不读盘
+	if err := tt.Focus("路径与筛选"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(ui.Cmd, ui.KeyA)
-	tt.Type("C:/Users")
-	tt.Key(0, ui.KeyEnter)
+	tt.Type("a")
 	tt.Frame()
-	if ws.dirPick.cur != "C:/Users" || !tt.HasText("me") {
-		t.Fatalf("cur = %q texts = %q, want jumped via Enter", ws.dirPick.cur, tt.Texts())
+	if reads != f.dirReads {
+		t.Errorf("dirReads = %d, want unchanged %d (filter must not read)", f.dirReads, reads)
+	}
+	if ws.dirPick.text != "/home/u/a" || ws.dirPick.cur != "/home/u" || ws.dirPick.filter != "a" {
+		t.Errorf("text = %q cur = %q filter = %q, want /home/u/a on /home/u", ws.dirPick.text, ws.dirPick.cur, ws.dirPick.filter)
 	}
 
-	if err := tt.Focus("路径"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(ui.Cmd, ui.KeyA)
-	tt.Type("C:/Program")
-	if err := tt.Click("跳转"); err != nil {
-		t.Fatal(err)
-	}
+	// 子串口径：ch 命中 cache（连续出现），不命中 alpha
+	ws.dirPickSetText("/home/u/ch")
 	tt.Frame()
-	if ws.dirPick.cur != "C:/Program" || !tt.HasText("Files") {
-		t.Errorf("cur = %q texts = %q, want jumped via button", ws.dirPick.cur, tt.Texts())
+	if !tt.HasText("cache") || tt.HasText("alpha") {
+		t.Errorf("texts = %q, want substring-only match for ch", tt.Texts())
+	}
+
+	// 以 / 结尾：整段是目录，列出它的全部子目录
+	ws.dirPickSetText("/home/u/alpha/")
+	tt.Frame()
+	if ws.dirPick.cur != "/home/u/alpha" || ws.dirPick.filter != "" {
+		t.Fatalf("cur = %q filter = %q, want alpha + empty", ws.dirPick.cur, ws.dirPick.filter)
+	}
+	if !tt.HasText("comp") || !tt.HasText("docs") {
+		t.Errorf("texts = %q, want alpha listing", tt.Texts())
+	}
+
+	// 末段继续筛选：alpha/co 只留 comp（docs 不含 co）
+	ws.dirPickSetText("/home/u/alpha/co")
+	tt.Frame()
+	if ws.dirPick.cur != "/home/u/alpha" || ws.dirPick.filter != "co" {
+		t.Errorf("cur = %q filter = %q, want alpha + co", ws.dirPick.cur, ws.dirPick.filter)
+	}
+	if !tt.HasText("comp") || tt.HasText("docs") {
+		t.Errorf("texts = %q, want comp only", tt.Texts())
 	}
 }
 
-// 跳到不存在的路径：错误显示在列表区，位置不变，草稿保留。
-func TestDirPickerJumpBadPath(t *testing.T) {
+// 清空路径框后只写相对段：按 anchor 拼成绝对路径，不要求从根写起。
+func TestDirPickerTextAcceptsRelativeSegment(t *testing.T) {
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{
+		"/home/u":       {fdir("alpha")},
+		"/home/u/alpha": {fdir("inner")},
+	}}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	ws.dirPickSetText("alpha/")
+	tt.Frame()
+	if ws.dirPick.cur != "/home/u/alpha" || !tt.HasText("inner") {
+		t.Errorf("cur = %q texts = %q, want relative descent from anchor", ws.dirPick.cur, tt.Texts())
+	}
+}
+
+// 目录段不存在/不可读：列表区报错，位置留在用户写的那一层，路径框内容保留
+// （实时输入下改写文本会让输入框随每个 / 跳一下）。
+func TestDirPickerBadDirKeepsText(t *testing.T) {
 	f := &fakeFS{
 		home: "/home/u",
-		dirs: map[string][]fsx.Entry{
-			"/home/u": {fdir("alpha")},
-		},
+		dirs: map[string][]fsx.Entry{"/home/u": {fdir("alpha")}},
 	}
 	ws, tt := pickTester(t, f)
 	openPicker(t, ws, tt)
 
-	if err := tt.Focus("路径"); err != nil {
+	if err := tt.Focus("路径与筛选"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(ui.Cmd, ui.KeyA)
-	tt.Type("/no/such/dir")
-	if err := tt.Click("跳转"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Type("nope/")
 	tt.Frame()
 
+	if ws.dirPick.cur != "/home/u/nope" {
+		t.Errorf("cur = %q, want typed dir kept", ws.dirPick.cur)
+	}
+	if ws.dirPick.text != "/home/u/nope/" {
+		t.Errorf("text = %q, want typed text kept", ws.dirPick.text)
+	}
 	if !tt.HasText("no such dir") {
 		t.Errorf("texts = %q, want error shown", tt.Texts())
 	}
-	if ws.dirPick.cur != "/home/u" {
-		t.Errorf("cur = %q, want position kept", ws.dirPick.cur)
+}
+
+// 逐键筛选不重建输入框：焦点留在路径框、继续输入生效。
+func TestDirPickerTextKeepsFocus(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{"/home/u": {fdir("alpha"), fdir("beta")}},
 	}
-	if ws.dirPick.draft != "/no/such/dir" {
-		t.Errorf("draft = %q, want typed draft kept", ws.dirPick.draft)
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+
+	if err := tt.Focus("路径与筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("a")
+	tt.Frame()
+	if !tt.Focused("路径与筛选") {
+		t.Fatal("path field lost focus on typing")
+	}
+	tt.Type("l")
+	tt.Frame()
+	if ws.dirPick.text != "/home/u/al" || !tt.HasText("alpha") || tt.HasText("beta") {
+		t.Errorf("text = %q texts = %q, want continued typing to filter", ws.dirPick.text, tt.Texts())
 	}
 }
 
-// 进入不可读目录：错误显示，位置退回上一层。
+// 点行进入：路径框改写成该目录（带尾 /）、筛选清空、列表显示它的子目录。
+func TestDirPickerEnterRewritesText(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":       {fdir("alpha")},
+			"/home/u/alpha": {fdir("inner")},
+		},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+
+	if err := tt.Click("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ws.dirPick.cur != "/home/u/alpha" {
+		t.Fatalf("cur = %q, want entered alpha", ws.dirPick.cur)
+	}
+	if ws.dirPick.text != "/home/u/alpha/" || ws.dirPick.textSig.Peek() != "/home/u/alpha/" {
+		t.Errorf("text = %q sig = %q, want rewritten to alpha/", ws.dirPick.text, ws.dirPick.textSig.Peek())
+	}
+	if ws.dirPick.filter != "" {
+		t.Errorf("filter = %q, want cleared", ws.dirPick.filter)
+	}
+	if !tt.HasText("inner") {
+		t.Errorf("texts = %q, want alpha listing", tt.Texts())
+	}
+}
+
+// 落点不可用（载入中、读取失败、顶层未选）时确认按钮禁用：不进工作态，
+// 也就不必在工作区里为同一个问题再报一次错。
+func TestDirPickerConfirmDisabledWhenNoTarget(t *testing.T) {
+	f := &fakeFS{roots: []string{"C:/"}, home: "/home/u", dirs: map[string][]fsx.Entry{
+		"C:/": {fdir("Users")},
+	}}
+	ws, tt := pickTester(t, f)
+	ws.dirPick.started = true
+	ws.dirPick.cur = "" // 顶层：没有落点，必须选一个根
+	openPicker(t, ws, tt)
+
+	info, ok := tt.AccessNamed("选择")
+	if !ok {
+		t.Fatalf("access = %v, want confirm button", tt.AccessAll())
+	}
+	if !info.Disabled {
+		t.Error("confirm should be disabled at top level with nothing chosen")
+	}
+
+	// 选中根路径行后可确认
+	ws.dirPick.sel.Set("C:/")
+	tt.Frame()
+	if info, _ := tt.AccessNamed("选择"); info.Disabled {
+		t.Error("confirm should enable once a root is chosen")
+	}
+}
+
+// 「选择」落点优先级：选中行 → 末段与子目录全等 → 当前目录。
+func TestDirPickerConfirmTargets(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":       {fdir("alpha"), fdir("beta")},
+			"/home/u/alpha": {fdir("comp"), fdir("docs")},
+		},
+	}
+	// 末段写全子目录名：直接选中它
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	ws.dirPickSetText("/home/u/alpha/comp")
+	tt.Frame()
+	if got := ws.dirPickTarget(); got != "/home/u/alpha/comp" {
+		t.Errorf("target = %q, want exact child comp", got)
+	}
+	// 末段没写全：落在当前目录
+	ws.dirPickSetText("/home/u/alpha/co")
+	tt.Frame()
+	if got := ws.dirPickTarget(); got != "/home/u/alpha" {
+		t.Errorf("target = %q, want current dir when no exact child", got)
+	}
+
+	// 选中行优先于末段：选中 docs 时确认 docs
+	ws.dirPickSetText("/home/u/alpha/")
+	tt.Frame()
+	ws.dirPick.sel.Set("docs")
+	if got := ws.dirPickTarget(); got != "/home/u/alpha/docs" {
+		t.Errorf("target = %q, want selected row docs", got)
+	}
+
+	// 无筛选无选中：当前目录本身
+	ws.dirPick.sel.Set("")
+	ws.dirPickSetText("/home/u/")
+	tt.Frame()
+	if got := ws.dirPickTarget(); got != "/home/u" {
+		t.Errorf("target = %q, want current dir", got)
+	}
+}
+
+// 确认按落点进入工作区：末段写全目录名时选的是那个目录，而不是上层目录。
+func TestDirPickerConfirmExactChild(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":       {fdir("alpha")},
+			"/home/u/alpha": {fdir("comp")},
+		},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	ws.dirPickSetText("/home/u/alpha/comp")
+	tt.Frame()
+	if err := tt.Click("选择"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ws.mode != "work" || ws.root != "/home/u/alpha/comp" {
+		t.Errorf("mode = %q root = %q, want work at comp", ws.mode, ws.root)
+	}
+}
+
+// 目录段读失败时确认是 no-op：不落一个不存在的根。
+func TestDirPickerConfirmIgnoredOnReadError(t *testing.T) {
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("alpha")}}}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	ws.dirPickSetText("/home/u/nope/")
+	tt.Frame()
+
+	if err := tt.Click("选择"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ws.mode != "pick" || !ws.dirPick.open {
+		t.Errorf("mode = %q open = %v, want stay in picker", ws.mode, ws.dirPick.open)
+	}
+}
+
+// Esc 关闭模态（不把路径框清空跳到顶层：框里是当前位置，清空不是用户想要的）。
+func TestDirPickerEscCloses(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":       {fdir("alpha"), fdir("beta")},
+			"/home/u/alpha": {fdir("comp")},
+		},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	if err := tt.Focus("路径与筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("alpha/")
+	tt.Frame()
+	if ws.dirPick.cur != "/home/u/alpha" {
+		t.Fatalf("cur = %q, want descended", ws.dirPick.cur)
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if ws.dirPick.open {
+		t.Fatal("Esc must close the dialog")
+	}
+}
+
+// 路径框里按 ↑↓ 移动列表选区，回车进入该目录；Cmd/Ctrl+回车直接确认。
+func TestDirPickerKeyboardFromPathField(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":       {fdir("alpha"), fdir("beta")},
+			"/home/u/beta":  {fdir("inner")},
+			"/home/u/alpha": {fdir("deep")},
+		},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	if err := tt.Focus("路径与筛选"); err != nil {
+		t.Fatal(err)
+	}
+
+	// ↓ 从无选中起步选第一行
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if sel := ws.dirPick.sel.Peek(); sel != "alpha" {
+		t.Fatalf("sel = %q, want first row alpha", sel)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if sel := ws.dirPick.sel.Peek(); sel != "beta" {
+		t.Errorf("sel = %q, want beta after second Down", sel)
+	}
+	// 到边停住
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if sel := ws.dirPick.sel.Peek(); sel != "beta" {
+		t.Errorf("sel = %q, want clamped at last row", sel)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if sel := ws.dirPick.sel.Peek(); sel != "alpha" {
+		t.Errorf("sel = %q, want alpha after Up", sel)
+	}
+
+	// 回车进入选中目录
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if ws.dirPick.cur != "/home/u/alpha" || !tt.HasText("deep") {
+		t.Fatalf("cur = %q texts = %q, want entered alpha", ws.dirPick.cur, tt.Texts())
+	}
+	if sel := ws.dirPick.sel.Peek(); sel != "" {
+		t.Errorf("sel = %q, want cleared after enter", sel)
+	}
+}
+
+// Cmd/Ctrl+回车在路径框里直接确认：以落点进入工作区并关闭。
+func TestDirPickerCmdEnterConfirms(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u":       {fdir("alpha")},
+			"/home/u/alpha": {fdir("inner")},
+		},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	if err := tt.Focus("路径与筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("alpha/")
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	tt.Frame()
+	if ws.mode != "work" || ws.root != "/home/u/alpha" {
+		t.Fatalf("mode = %q root = %q, want work at alpha", ws.mode, ws.root)
+	}
+	if ws.dirPick.open {
+		t.Error("picker should close after Cmd+Enter")
+	}
+}
+
+// 首开的继承目录已不可读：回退主目录重读，不把用户停在错误态（此时还没
+// 输入任何东西，没有「原位置」可保留）。
+func TestDirPickerInitialUnreadableFallsToHome(t *testing.T) {
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{
+		"/home/u": {fdir("alpha")},
+	}}
+	ws, tt := pickTester(t, f)
+	ws.dirPick.started = true
+	ws.dirPick.cur = "/gone/away"
+	openPicker(t, ws, tt)
+
+	if ws.dirPick.cur != "/home/u" || ws.dirPick.err != "" {
+		t.Fatalf("cur = %q err = %q, want fallback to home", ws.dirPick.cur, ws.dirPick.err)
+	}
+	if !tt.HasText("alpha") {
+		t.Errorf("texts = %q, want home listing", tt.Texts())
+	}
+}
+
+// 进入不可读目录（点行导航）：错误显示，位置退回导航前的那一层。
 func TestDirPickerReadFailKeepsPosition(t *testing.T) {
 	f := &fakeFS{
 		home: "/home/u",
@@ -403,7 +716,7 @@ func TestDirPickerReadFailKeepsPosition(t *testing.T) {
 	}
 }
 
-// 「选择此目录」：以当前位置进入工作区（chooseDir 语义）并关闭。
+// 「选择」：以当前位置进入工作区（chooseDir 语义）并关闭。
 func TestDirPickerConfirmChoosesDir(t *testing.T) {
 	f := &fakeFS{
 		home: "/home/u",
@@ -418,7 +731,7 @@ func TestDirPickerConfirmChoosesDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("选择此目录"); err != nil {
+	if err := tt.Click("选择"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -609,27 +922,39 @@ func TestDirPickerListHeightFollowsWindow(t *testing.T) {
 	}
 }
 
-// 手输路径归一化：反斜杠转 `/`、多余尾 `/` 去掉、裸盘符补根斜杠。
-func TestNormalizeDirPath(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{" D:\\a\\b ", "D:/a/b"},
-		{"D:/a/", "D:/a"},
-		{"D:", "D:/"},
-		{"D:/", "D:/"},
-		{"/srv/x/", "/srv/x"},
-		{"/", "/"},
-		{"", ""},
-		{"   ", ""},
+// 文本解析：绝对路径按最后一段切目录与筛选词，`/` 结尾表示整段目录；
+// 相对写法拼到 anchor 上（`.` 略过、`..` 退一层）；空文本是顶层。
+func TestParseDirPickText(t *testing.T) {
+	cases := []struct {
+		anchor, text, dir, filter string
+	}{
+		{"/home/u", "", "", ""},
+		{"/home/u", "/home/u/", "/home/u", ""},
+		{"/home/u", "/home/u/al", "/home/u", "al"},
+		{"/home/u", "/home/u/alpha/", "/home/u/alpha", ""},
+		{"/home/u", "/home/u/alpha/comp", "/home/u/alpha", "comp"},
+		{"/home/u", "/home/u/alpha/comp/", "/home/u/alpha/comp", ""},
+		{"/home/u", "alpha/comp", "/home/u/alpha", "comp"},
+		{"/home/u", "al", "/home/u", "al"},
+		{"/home/u/alpha", "../beta", "/home/u", "beta"},
+		{"/home/u/alpha", "../beta/", "/home/u/beta", ""},
+		{"/home/u", "./src", "/home/u", "src"},
+		{"/home/u", "/", "/", ""},
+		{"/home/u", "/hom", "/", "hom"},
+		{"/home/u", "C:", "C:/", ""},
+		{"/home/u", `C:\Users`, "C:/", "Users"},
 	}
 	for _, c := range cases {
-		if got := normalizeDirPath(c.in); got != c.want {
-			t.Errorf("normalizeDirPath(%q) = %q, want %q", c.in, got, c.want)
+		dir, filter := parseDirPickText(c.anchor, c.text)
+		if dir != c.dir || filter != c.filter {
+			t.Errorf("parseDirPickText(%q, %q) = (%q, %q), want (%q, %q)",
+				c.anchor, c.text, dir, filter, c.dir, c.filter)
 		}
 	}
 }
 
 // 加载期间的导航不丢：单飞只记住最后一次请求，落地后续跑（远程 RTT 下
-// 点行/跳转与本地同效，不静默丢弃）。
+// 点行/跨 / 输入与本地同效，不静默丢弃）。
 func TestDirPickPendingNavigationContinuesAfterLand(t *testing.T) {
 	f := &fakeFS{
 		home: "/home/u",
@@ -651,9 +976,9 @@ func TestDirPickPendingNavigationContinuesAfterLand(t *testing.T) {
 	}
 
 	// 在途读取落地：pending 被消费并续跑（headless 同步直达 /home/u/a）
-	ws.dirPickLand(live, "/home/u", dirPickLevel{dir: "/home/u", entries: []fsx.Entry{fdir("a")}})
-	if ws.dirPick.cur != "/home/u/a" || ws.dirPick.draft != "/home/u/a" {
-		t.Errorf("cur = %q draft = %q, want pending nav landed", ws.dirPick.cur, ws.dirPick.draft)
+	ws.dirPickLand(live, dirPickLevel{dir: "/home/u", entries: []fsx.Entry{fdir("a")}})
+	if ws.dirPick.cur != "/home/u/a" {
+		t.Errorf("cur = %q, want pending nav landed", ws.dirPick.cur)
 	}
 	if ws.dirPick.pending != "" || ws.dirPick.loading {
 		t.Errorf("pending = %q loading = %v, want consumed", ws.dirPick.pending, ws.dirPick.loading)
@@ -671,7 +996,7 @@ func TestDirPickStaleLandDiscarded(t *testing.T) {
 	ws.dirPick.entries = nil
 	stale := ws.dirPick.seq - 1
 
-	ws.dirPickLand(stale, "", dirPickLevel{dir: "/somewhere/else", entries: []fsx.Entry{fdir("x")}})
+	ws.dirPickLand(stale, dirPickLevel{dir: "/somewhere/else", entries: []fsx.Entry{fdir("x")}})
 	if ws.dirPick.cur != "/home/u" || ws.dirPick.entries != nil {
 		t.Errorf("cur = %q entries = %v, want stale land discarded", ws.dirPick.cur, ws.dirPick.entries)
 	}
@@ -763,14 +1088,14 @@ func TestDirPickerEscKeepsPick(t *testing.T) {
 	}
 }
 
-// 加载中「选择此目录」是 no-op：不进工作态、不关模态（落地后按钮生效）。
+// 加载中「选择」是 no-op：不进工作态、不关模态（落地后按钮生效）。
 func TestDirPickerConfirmIgnoredWhileLoading(t *testing.T) {
 	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {fdir("alpha")}}}
 	ws, tt := pickTester(t, f)
 	openPicker(t, ws, tt)
 
 	ws.dirPick.loading = true
-	if err := tt.Click("选择此目录"); err != nil {
+	if err := tt.Click("选择"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -820,12 +1145,12 @@ func TestDirPickerListVirtualizesLargeDir(t *testing.T) {
 	}
 
 	// 换目录再回来：重挂回顶部，不残留旧偏移
-	ws.dirPickJump("C:/other")
+	ws.dirPickNavigate("C:/other")
 	tt.Frame()
 	if !tt.HasText("other-a") {
 		t.Errorf("texts = %q, want other dir listed", tt.Texts())
 	}
-	ws.dirPickJump("C:/Users/u")
+	ws.dirPickNavigate("C:/Users/u")
 	tt.Frame()
 	if !tt.HasText("dir-0000") {
 		t.Error("want top of list after navigating back")
@@ -835,27 +1160,21 @@ func TestDirPickerListVirtualizesLargeDir(t *testing.T) {
 	}
 }
 
-// 键盘进入：选中行上回车进入并清选区。↑↓ 移动选区是框架行为不在此钉，
-// 选区按侧栏键盘测试（tree_toggle_test）同法直接置值。
+// 选中行后由列表自身拿焦点、按回车也进入该目录（列表与路径框两条动线同效）。
 func TestDirPickerListKeyboardEnter(t *testing.T) {
 	f := &fakeFS{home: "C:/Users/u", dirs: map[string][]fsx.Entry{
-		"C:/Users/u":      {fdir("alpha"), fdir("beta"), fdir("gamma")},
+		"C:/Users/u":      {fdir("alpha"), fdir("beta")},
 		"C:/Users/u/beta": {fdir("inner")},
 	}}
 	ws, tt := pickTester(t, f)
 	openPicker(t, ws, tt)
 
 	ws.dirPick.sel.Set("beta")
-	if err := tt.Focus("beta"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if ws.dirPick.cur != "C:/Users/u/beta" {
 		t.Errorf("cur = %q, want entered beta via keyboard", ws.dirPick.cur)
-	}
-	if sel := ws.dirPick.sel.Peek(); sel != "" {
-		t.Errorf("sel = %q, want cleared after enter", sel)
 	}
 	if !tt.HasText("inner") {
 		t.Errorf("texts = %q, want beta's listing", tt.Texts())

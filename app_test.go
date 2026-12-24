@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"zhimareview/internal/fsx"
 	"zhimareview/internal/store"
 )
 
@@ -160,6 +161,44 @@ func TestNewTabReusesPick(t *testing.T) {
 	a.newTab()
 	if len(a.tabs) != 2 || a.active != 1 {
 		t.Fatalf("second newTab stacked: %d tabs, active %d; want reuse", len(a.tabs), a.active)
+	}
+}
+
+// 新建 tab 的目录选择器继承最近所在的本地工作根；远程 tab 不参与继承
+// （要先建连），没有可继承的目录回主目录。
+func TestDirPickerInheritsLastLocalWorkRoot(t *testing.T) {
+	a := workApp("/proj/a", "/proj/b")
+	a.setActive(0) // 记录 /proj/a
+	a.newTab()
+	pick := a.activeTab()
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{
+		"/proj/a": {fdir("inner")},
+		"/home/u": {fdir("home-dir")},
+	}}
+	pick.dirPick.fs = f
+	pick.openDirPicker()
+	if pick.dirPick.cur != "/proj/a" {
+		t.Errorf("cur = %q, want inherited /proj/a", pick.dirPick.cur)
+	}
+
+	// 远程工作 tab 不参与继承：起点回主目录
+	ra := &application{rev: ui.NewSignal(0), activeSig: ui.NewSignal(0)}
+	remote := newWorkspace(ra)
+	remote.post = nil
+	remote.mode = "work"
+	remote.root = "ssh://u@h/srv/proj"
+	remote.remote = &fsx.Remote{User: "u", Host: "h"}
+	ra.tabs = []*workspace{remote}
+	ra.setActive(0)
+	if ra.lastLocalWorkRoot() != "" {
+		t.Errorf("lastLocalRoot = %q, want empty for remote tab", ra.lastLocalWorkRoot())
+	}
+	ra.newTab()
+	rp := ra.activeTab()
+	rp.dirPick.fs = &fakeFS{home: "/home/u"}
+	rp.openDirPicker()
+	if rp.dirPick.cur != "/home/u" {
+		t.Errorf("cur = %q, want remote tab's picker to start at home", rp.dirPick.cur)
 	}
 }
 
