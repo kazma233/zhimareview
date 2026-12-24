@@ -28,8 +28,14 @@ func TestE2ERemoteWorkspace(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.dialRemote = func(r *fsx.Remote, pass string, trust bool) (fsx.FS, error) {
 		// 真实拨号：第一次重连空密码（密码型远程按设计失败）→ 模态；
-		// 第二次带用户输入的密码 → 成功。known_hosts 走 keyscan 产物
-		return fsx.Dial(r, pass, trust, os.Getenv("ZHIMA_SSH_E2E_KNOWNHOSTS"))
+		// 第二次带用户输入的密码 → 成功。known_hosts 走 keyscan 产物。
+		// 失败必须回 nil 接口：直接 return fsx.Dial(...) 会把 (nil *SSH)
+		// 装箱成非 nil 接口，作废路径对 nil 接收者调 Close 会崩。
+		conn, err := fsx.Dial(r, pass, trust, os.Getenv("ZHIMA_SSH_E2E_KNOWNHOSTS"))
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
 	}
 	t.Cleanup(ws.stopWatch)
 	ws.chooseDir(spec)

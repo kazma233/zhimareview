@@ -680,6 +680,41 @@ func TestDialResultOnClosedWorkspaceDiscarded(t *testing.T) {
 	}
 }
 
+// 建连失败的产出必须是 nil 接口：直接 return fsx.Dial(...) 会把 (nil *SSH)
+// 装箱成非 nil 的 fsx.FS，作废路径（discardDialConn）对 nil 接收者调
+// Close 直接 SIGSEGV——不可达地址 + 用户取消模态必现（真实闪退）。
+func TestDefaultDialRemoteFailureYieldsNilConn(t *testing.T) {
+	// 未监听的本地端口：立即拒绝，不依赖网络与 15s 拨号超时
+	conn, err := defaultDialRemote(&fsx.Remote{User: "u", Host: "127.0.0.1", Port: 1}, "pw", true)
+	if err == nil {
+		t.Fatal("dial to unlistened port should fail")
+	}
+	if conn != nil {
+		t.Fatalf("conn = %#v, want nil interface (typed nil crashes discardDialConn)", conn)
+	}
+	discardDialConn(conn) // 失败结果不带连接：作废路径空转，不 panic
+}
+
+// 不可达地址 + 模态已关闭：失败结果落地走作废分支，不 panic、不碰模态状态。
+func TestStaleFailedDialDisposedWithoutCrash(t *testing.T) {
+	ws := newWorkspace(nil)
+	rp := &fsx.Remote{User: "u", Host: "127.0.0.1", Port: 1}
+	gen := ws.connect.gen
+	ws.closeConnect() // 用户等不及拨号超时，取消模态 → 世代推进
+	conn, err := defaultDialRemote(rp, "pw", true)
+	if err == nil {
+		t.Fatal("dial to unlistened port should fail")
+	}
+	ws.finishConnect(gen, rp, dialResult{conn: conn, err: err})
+
+	if ws.connect.open {
+		t.Error("stale dial failure must not reopen the modal")
+	}
+	if ws.connect.err != "" {
+		t.Errorf("connect.err = %q, want empty (result belongs to a dead generation)", ws.connect.err)
+	}
+}
+
 // known_hosts 更新失败：连接显式关闭（不是悬空等重试再拨一条），错误留在模态里。
 func TestFinishConnectUpdateKnownHostsFailureClosesConn(t *testing.T) {
 	ws := newWorkspace(nil)

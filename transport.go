@@ -63,8 +63,14 @@ func parseSshTarget(s string) (*fsx.Remote, error) {
 
 // dialRemote 可替换的建连函数（测试注入假连接）；nil 时走默认 Dial。
 // trust 只来自用户看过指纹后的显式确认；重连路径永远不静默信任。
+// 失败必须返回 nil 接口而不是 (nil, err) 的 (*SSH)：后者装箱后不等于
+// nil，作废路径（discardDialConn）会对 nil 接收者调 Close 直接 SIGSEGV。
 var defaultDialRemote = func(remote *fsx.Remote, password string, trust bool) (fsx.FS, error) {
-	return fsx.Dial(remote, password, trust, "")
+	conn, err := fsx.Dial(remote, password, trust, "")
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 // dialResult 打包一次建连。rememberHost 捕获未知主机确认时是否勾选了
