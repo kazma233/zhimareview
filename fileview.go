@@ -32,6 +32,9 @@ type fileView struct {
 	focusPending bool
 	// ed 是文本文件的官方编辑器状态（只读、按扩展名高亮），跨帧保持
 	ed *editor.State
+	// mdScroll 是 Markdown 预览的滚动位置，跨内容重载保留（v 本身按打开
+	// 会话新建，换文件自然从顶部开始）
+	mdScroll *ui.ScrollState
 }
 
 // fileMainView 是打开中的工作区文件：头部（路径居左，按钮全部靠右）+ 内容。
@@ -78,7 +81,7 @@ func (ws *workspace) fileMainView() {
 				ui.Text("二进制内容，无法作为文本或图片预览").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
 			})
 		case isMd && ws.mdPreview:
-			markdownPreview(v.content, &ws.mdOpts)
+			markdownPreview(v.content, &ws.mdOpts, v.mdScroll)
 		default:
 			// 官方编辑器自身可聚焦（build.go 的 Box.Focusable），但 State
 			// 没有 Focus()；用 Handle 绑住它，打开请求即可把键盘送进来
@@ -160,7 +163,7 @@ func (ws *workspace) openFileAt(abs string, line int) {
 	// 旧内容区元素即将被替换：清掉焦点句柄，避免 apply 抢在旧元素上消费
 	ws.dirs.fileZoomHandle = ui.Element{}
 	ws.dirs.fileEdHandle = ui.Element{}
-	ws.dirs.file = &fileView{abs: abs, loading: true, line: line, focusPending: true}
+	ws.dirs.file = &fileView{abs: abs, loading: true, line: line, focusPending: true, mdScroll: ui.NewScrollState()}
 	bumpSig(&ws.dirs.rev)
 	ws.bumpMain()
 	fs := ws.fs
@@ -255,6 +258,9 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 		ws.consumeFileFocus()
 		ws.bumpMain()
 		return
+	}
+	if ws.dirs.file.mdScroll == nil {
+		ws.dirs.file.mdScroll = ui.NewScrollState()
 	}
 	ws.dirs.file.kind = "text"
 	ws.dirs.file.bitmap = nil

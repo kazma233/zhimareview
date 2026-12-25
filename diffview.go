@@ -221,6 +221,9 @@ type diffPane struct {
 	// 查找条与还原按钮也由它承载；布局偏好是全局配置（diffPrefs().Layout），
 	// 渲染帧经 diffLayout 换算后写入 ed.Layout
 	ed *editor.DiffState
+	// mdScroll 是 Markdown 预览的滚动位置，跨内容重载保留；打开新会话时
+	// 换新状态从顶部开始（见 openDiffAs）
+	mdScroll *ui.ScrollState
 }
 
 // target 返回当前打开 diff 的文件绝对路径；未打开返回空串（调用方必须
@@ -282,6 +285,7 @@ func (ws *workspace) openDiffAs(v git.Change, line int) {
 	ws.diffv.open = &v
 	ws.diffv.seq++
 	seq := ws.diffv.seq
+	ws.diffv.mdScroll = ui.NewScrollState()
 	// 展开未修改是全局偏好：打开只读配置，不写盘
 	ws.diffv.loading = true
 	ws.diffv.sides = nil
@@ -867,7 +871,7 @@ func (ws *workspace) diffView() {
 			ws.binaryDiffView(tk)
 		case ws.mdPreview && ws.diffv.sides != nil:
 			// Markdown 预览：渲染工作区（新侧）内容
-			markdownPreview(ws.diffv.sides.newValue, &ws.mdOpts)
+			markdownPreview(ws.diffv.sides.newValue, &ws.mdOpts, ws.diffv.mdScroll)
 		case ws.diffv.sides != nil && ws.diffv.sides.oldValue == ws.diffv.sides.newValue:
 			emptyState("两侧内容一致", "")
 		case ws.diffv.sides != nil:

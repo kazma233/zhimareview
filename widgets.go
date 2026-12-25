@@ -442,8 +442,14 @@ func (ws *workspace) diffLayoutSwitch() {
 
 // markdownPreview 是 Markdown 预览的统一容器（diff 预览与文件查看共用）：
 // 内边距给正文留白，贴边滚动的长文没法读；水平 24 同时包住滚动条轨道宽。
-func markdownPreview(src string, opts *markdown.Options) {
-	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 24)).Children(func() {
+// scroll 归已打开会话所有：重载换新内容重建 ScrollView 时，TrackScroll 把
+// 滚动位置还原到上一帧（新内容更短则贴底），不把预览甩回顶部。
+func markdownPreview(src string, opts *markdown.Options, scroll *ui.ScrollState) {
+	sv := ui.ScrollView()
+	if scroll != nil {
+		sv = sv.TrackScroll(scroll)
+	}
+	sv.Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 24)).Children(func() {
 		markdown.View(src, opts)
 	})
 }

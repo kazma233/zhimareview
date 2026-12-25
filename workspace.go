@@ -206,7 +206,7 @@ func newWorkspace(app *application) *workspace {
 		restoreFailRev:    ui.NewSignal(0),
 		leftSizeSig:       ui.NewSignal(float32(300)),
 		rightSizeSig:      ui.NewSignal(float32(320)),
-		diffv:             diffPane{ed: &editor.DiffState{}},
+		diffv:             diffPane{ed: &editor.DiffState{}, mdScroll: ui.NewScrollState()},
 		tree:              changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
 		hist:              historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
 		dirs: dirPane{
