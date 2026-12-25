@@ -113,7 +113,7 @@ type workspace struct {
 	// 横切路由与开关
 	mainTab int // 0=工作区 1=提交历史（全页切换）
 
-	mdPreview bool             // Markdown 预览（文件查看与 diff 共用开关）
+	mdPreview bool             // Markdown 预览激活（无改动文件默认预览；diff 会话由三档控件切换）
 	mdOpts    markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
 	// localDiff 是 headless（无 application）时的全局 diff 偏好落点；
 	// 生产环境读写 application.cfg.Diff（见 diffPrefs）
@@ -346,7 +346,7 @@ func (ws *workspace) bumpPanes() {
 	bumpSig(&ws.projects.rev)
 }
 
-// diffPrefs 是 diff 查看的全局偏好（布局/展开/查看 diff）：生产环境归
+// diffPrefs 是 diff 查看的全局偏好（布局/展开）：生产环境归
 // application，所有 tab 读写同一份，显式切换时落盘 config.json；headless
 // 测试没有应用壳，用本 workspace 自带的一份，读行为与单 tab 一致。
 func (ws *workspace) diffPrefs() *store.DiffPrefs {
@@ -434,7 +434,7 @@ func (ws *workspace) searchEntryView() {
 // 是右栏项目区显示/隐藏按钮（工作区与历史页共用顶栏）。全部 fetch 归右栏
 // 项目区头行，这里只留页面切换、搜索与刷新。
 func (ws *workspace) topBarView(tk tokens) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 12), s.Gap(10), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Padding(0, 12), s.Gap(10), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
 		ui.Tabs(ws.mainTabSig, "工作区", "提交历史").Key("main-tab")
 		// 导航与动作的分组线：页面切换是导航，之后是动作区，混排时语义不清
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(tk.Border), s.NoShrink(true))
@@ -541,28 +541,62 @@ func (ws *workspace) leftSidebarView() {
 	})
 }
 
-// leftSidebarHeader 统一左栏头行：文件视图只显示标识与视图切换；diff 视图
-// 带改动统计与树/列表布局图标（既有可反复点击切换契约不变）。
+// leftSidebarHeader 统一左栏头行：标签/改动统计 + 三档分段控件（diff树 /
+// diff列表 / 目录）替代原两个 icon 按钮；模式变化同时驱动左栏内容分支。
 func (ws *workspace) leftSidebarHeader(tk tokens) {
-	ui.DynamicOn(ws.leftViewSig.Get, func(view leftViewKind) {
+	ui.DynamicOn(func() int {
+		view := ws.leftViewSig.Get()
+		layout := ws.tree.layoutSig.Get()
 		if view == leftViewFiles {
-			panelHeader(tk, "文件", nil, func() { leftViewToggle(ws) })
+			return leftModeFiles
+		}
+		if layout {
+			return leftModeList
+		}
+		return leftModeTree
+	}, func(mode int) {
+		if mode == leftModeFiles {
+			panelHeader(tk, "文件", nil, func() { ws.leftViewSegment(tk, mode) })
 			return
 		}
-		panelHeader(tk, "diff", func() string {
-			// 扫描开始/结束只 bump 面板 rev：统计文案必须在这里订阅，
-			// 否则首帧算出的「扫描中…」会一直留在头行。
-			ws.tree.rev.Get()
-			return ws.panelStats(fmt.Sprintf("%d", len(ws.changes)))
-		}, func() {
-			ui.DynamicOn(ws.tree.layoutSig.Get, func(bool) { layoutToggle(ws) })
-			leftViewToggle(ws)
+		// diff 视图：归属标识 + 文件数 + 行数增删（绿加/红减）+ 三档控件
+		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.ScrollbarGutter, 0, tk.ScrollbarGutter), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+			ui.Text("diff").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
+			ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string {
+					// 扫描开始/结束只 bump 面板 rev：统计文案必须在这里订阅，
+					// 否则首帧算出的「扫描中…」会一直留在头行。
+					ws.tree.rev.Get()
+					return ws.panelStats(fmt.Sprintf("%d", len(ws.changes)))
+				}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
+				ui.Text(func() string {
+					ws.tree.rev.Get()
+					added, _ := ws.diffLineTotals()
+					return fmt.Sprintf("+%d", added)
+				}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.StatusAdd))
+				ui.Text(func() string {
+					ws.tree.rev.Get()
+					_, deleted := ws.diffLineTotals()
+					return fmt.Sprintf("-%d", deleted)
+				}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.StatusDel))
+			})
+			ui.Spacer()
+			ws.leftViewSegment(tk, mode)
 		})
 	})
 }
 
+// diffLineTotals 汇总当前改动模型各分区条目的新增/删除行数。
+func (ws *workspace) diffLineTotals() (added, deleted int) {
+	for i := range ws.changes {
+		added += ws.changes[i].Added
+		deleted += ws.changes[i].Deleted
+	}
+	return added, deleted
+}
+
 // openDiffID 是 diff 列表里打开中的会话所在行的 id；openFileID 是目录树与
-// 搜索结果里的（只读文件查看，或「查看 diff」分流出的目录入口 diff）。行
+// 搜索结果里的（只读文件查看，或目录入口带改动文件分流出的 diff）。行
 // 高亮跟随打开中的会话而不跟随点击——点击选区是瞬时的（treeList），高亮
 // 若由选区承载，会话在别处被关（reconcile）后就成了无会话的幽灵选中。
 func (ws *workspace) openDiffID() string {

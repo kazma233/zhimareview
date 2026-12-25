@@ -225,10 +225,10 @@ func TestCollectChanges(t *testing.T) {
 
 	repos := FindRepos(root)
 	changes := CollectChanges(repos)
-	// 顺序：unstaged → staged → untracked
+	// 顺序：unstaged → staged → untracked；附带各分区行数统计
 	want := []Change{
-		{root + "/alpha", "alpha", "base.txt", "", "unstaged", "M"},
-		{root + "/beta/deep", "beta/deep", "b.txt", "", "untracked", "?"},
+		{RepoPath: root + "/alpha", RepoRel: "alpha", Path: "base.txt", Section: "unstaged", Code: "M", Added: 1, Deleted: 1},
+		{RepoPath: root + "/beta/deep", RepoRel: "beta/deep", Path: "b.txt", Section: "untracked", Code: "?", Added: 1},
 	}
 	if len(changes) != len(want) {
 		t.Fatalf("changes = %+v, want %d entries", changes, len(want))
@@ -237,6 +237,56 @@ func TestCollectChanges(t *testing.T) {
 		if changes[i] != want[i] {
 			t.Errorf("changes[%d] = %+v, want %+v", i, changes[i], want[i])
 		}
+	}
+}
+
+// 行数统计：unstaged 对 index、staged 对 HEAD、未跟踪按文本行数计新增
+// （末行无换行算一行；二进制计 0）；numstat -z 的改名项归到新路径。
+func TestCollectChangesLineStats(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	initRepo(t, root)
+	write(t, root+"/base.txt", "one\ntwo\nthree\n")
+	gitIn(t, root, "commit", "-am", "lines")
+
+	write(t, root+"/base.txt", "one\nTWO\nthree\nfour\n") // unstaged: +2 -1
+	write(t, root+"/staged.txt", "s1\ns2\n")              // staged new: +2 -0
+	gitIn(t, root, "add", "staged.txt")
+	write(t, root+"/new.txt", "u1\nu2\nu3") // untracked 末行无换行: +3
+	write(t, root+"/bin.dat", "\x00\x01\n") // untracked 二进制: 0
+
+	changes := CollectChanges(FindRepos(root))
+	byKey := map[string]Change{}
+	for _, c := range changes {
+		byKey[c.Section+":"+c.Path] = c
+	}
+	want := map[string]struct{ added, deleted int }{
+		"unstaged:base.txt": {2, 1},
+		"staged:staged.txt": {2, 0},
+		"untracked:new.txt": {3, 0},
+		"untracked:bin.dat": {0, 0},
+	}
+	for key, w := range want {
+		c, ok := byKey[key]
+		if !ok {
+			t.Errorf("missing change %s: %+v", key, changes)
+			continue
+		}
+		if c.Added != w.added || c.Deleted != w.deleted {
+			t.Errorf("%s stats = +%d -%d, want +%d -%d", key, c.Added, c.Deleted, w.added, w.deleted)
+		}
+	}
+
+	// parseNumstatZ：普通项、二进制、改名（old/new 两字段，统计归新路径）
+	out := "2\t0\tnew file.txt\x00-\t-\timg.png\x001\t1\t\x00old.txt\x00renamed file.txt\x00"
+	got := parseNumstatZ(out)
+	if got["new file.txt"] != (lineStat{added: 2}) || got["renamed file.txt"] != (lineStat{added: 1, deleted: 1}) {
+		t.Errorf("parseNumstatZ = %+v", got)
+	}
+	if _, ok := got["img.png"]; ok {
+		t.Errorf("binary numstat entry should be skipped: %+v", got)
+	}
+	if _, ok := got["old.txt"]; ok {
+		t.Errorf("rename stats must map to new path only: %+v", got)
 	}
 }
 

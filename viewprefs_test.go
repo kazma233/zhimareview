@@ -11,8 +11,8 @@ import (
 	"zhimareview/internal/store"
 )
 
-// diff 查看偏好是全局配置（config.json）：统一/分栏、展开未修改、查看 diff
-// 各只有一个值，跨 tab、跨重启生效；只有显式切换才写盘。
+// diff 查看偏好是全局配置（config.json）：统一/分栏、展开未修改各只有一个
+// 值，跨 tab、跨重启生效；只有显式切换才写盘。
 
 // diffFixture 建带两个已修改文件的仓库。
 func diffFixture(t *testing.T) string {
@@ -78,7 +78,7 @@ func TestDiffLayoutSwitchKeepsContent(t *testing.T) {
 	assertTesterClean(t, tt)
 }
 
-// 三个偏好都是全局的：显式切换即落盘；重启后打开任意文件都按同一份偏好。
+// 两个偏好都是全局的：显式切换即落盘；重启后打开任意文件都按同一份偏好。
 func TestDiffViewPrefsPersistAcrossRestart(t *testing.T) {
 	root := diffFixture(t)
 	userDir := t.TempDir()
@@ -96,22 +96,15 @@ func TestDiffViewPrefsPersistAcrossRestart(t *testing.T) {
 	if err := tt.Click("分栏"); err != nil {
 		t.Fatalf("click 分栏: %v", err)
 	}
+	tt.Frame()
 	if err := tt.Click("展开未修改"); err != nil {
 		t.Fatalf("click 展开未修改: %v", err)
 	}
-
-	// 显式勾选「查看 diff」：在只读文件视图上点开关
-	ws.openFile(root + "/a.txt")
-	waitFileLoaded(t, ws)
 	tt.Frame()
-	if err := tt.Click("查看 diff"); err != nil {
-		t.Fatalf("click 查看 diff: %v", err)
-	}
-	waitDiffLoaded(t, ws)
 
 	cfg := store.LoadConfig(userDir)
-	if cfg.Diff.Layout != 1 || !cfg.Diff.Expand || !cfg.Diff.ShowDiff {
-		t.Fatalf("persisted diff prefs = %+v, want split/expanded/showDiff", cfg.Diff)
+	if cfg.Diff.Layout != 1 || !cfg.Diff.Expand {
+		t.Fatalf("persisted diff prefs = %+v, want split/expanded", cfg.Diff)
 	}
 
 	// 重启：新 application 读回同一份配置；换文件打开同样生效
@@ -125,11 +118,11 @@ func TestDiffViewPrefsPersistAcrossRestart(t *testing.T) {
 	if !ws2.diffv.ed.Expanded() || ws2.diffv.ed.Layout != editor.DiffSplit {
 		t.Errorf("restored view = expanded:%v layout:%v, want expanded/split", ws2.diffv.ed.Expanded(), ws2.diffv.ed.Layout)
 	}
-	// 「查看 diff」也是全局的：目录入口的带改动文件直接进 diff
+	// 文件列表入口的带改动文件直接进 diff
 	ws2.openFile(root + "/b.txt")
 	waitDiffLoaded(t, ws2)
 	if ws2.diffv.open == nil || !ws2.diffv.fromDir {
-		t.Errorf("dir entry should follow global showDiff: %+v", ws2.diffv.open)
+		t.Errorf("dir entry should open diff for changed file: %+v", ws2.diffv.open)
 	}
 }
 
@@ -143,7 +136,7 @@ func TestOpeningContentDoesNotWriteConfig(t *testing.T) {
 
 	ws.openDiff(changeAt(t, ws, "a.txt"))
 	waitDiffLoaded(t, ws)
-	ws.openFile(root + "/b.txt")
+	ws.openFile(root + "/base.txt") // 无改动文件走只读查看
 	waitFileLoaded(t, ws)
 
 	if _, err := os.Stat(filepath.Join(userDir, "config.json")); !os.IsNotExist(err) {
@@ -190,6 +183,7 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 	if got := ws.hist.diffs[0].Layout; got != editor.DiffUnified {
 		t.Fatalf("initial history layout = %v, want unified", got)
 	}
+	assertContentModeChoice(t, tt, "预览", true, false)
 	assertDiffLinePainted(t, tt, "changed")
 	assertTesterClean(t, tt)
 
@@ -219,8 +213,7 @@ func TestDiffPrefsSharedAcrossTabs(t *testing.T) {
 	ws := a.tabs[0]
 	ws.diffPrefs().Layout = 1
 	ws.diffPrefs().Expand = true
-	ws.diffPrefs().ShowDiff = true
-	if other.diffPrefs().Layout != 1 || !other.diffPrefs().Expand || !other.diffPrefs().ShowDiff {
+	if other.diffPrefs().Layout != 1 || !other.diffPrefs().Expand {
 		t.Errorf("prefs not shared across tabs: %+v", *other.diffPrefs())
 	}
 }

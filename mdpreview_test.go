@@ -11,8 +11,8 @@ import (
 	"zhimareview/internal/git"
 )
 
-// Markdown 渲染模式切换用开关（Segmented）而非改文案的按钮：两个选项
-// 固定，按钮宽度与位置不随状态跳变。
+// Markdown 内容模式走统一的「统一 / 分栏 / 预览」分段控件：无改动 Markdown
+// 默认渲染预览，只开放预览一档；旧源码开关与「查看 diff」勾选已移除。
 
 func mdPreviewWorkspace(t *testing.T) (*workspace, *ui.Tester) {
 	t.Helper()
@@ -24,50 +24,50 @@ func mdPreviewWorkspace(t *testing.T) (*workspace, *ui.Tester) {
 	ws.setMode("work")
 	ws.root = root
 	ws.openFile(filepath.Join(root, "a.md"))
+	waitFileLoaded(t, ws)
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	return ws, tt
 }
 
-func TestMarkdownPreviewSwitch(t *testing.T) {
+func TestMarkdownFileDefaultsToPreview(t *testing.T) {
 	ws, tt := mdPreviewWorkspace(t)
 
-	// 开关的两个选项都在，且是常驻文案
-	if !tt.HasText("预览") || !tt.HasText("源码") {
-		t.Fatalf("preview switch options missing: %q", tt.Texts())
-	}
-	if ws.mdPreview {
-		t.Fatalf("mdPreview = true, want source view by default")
-	}
-
-	// 切到预览：ws.mdPreview 翻转
-	if err := tt.Click("预览"); err != nil {
-		t.Fatalf("click preview: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
+	// 无改动 Markdown 默认渲染预览，不走源码编辑器
 	if !ws.mdPreview {
-		t.Fatalf("mdPreview = false after clicking 预览")
+		t.Fatal("mdPreview = false, want rendered preview by default for unchanged markdown")
 	}
-
-	// 切回源码
-	if err := tt.Click("源码"); err != nil {
-		t.Fatalf("click source: %v", err)
+	if !tt.HasText("正文") {
+		t.Fatalf("markdown content not rendered: %q", tt.Texts())
 	}
-	tt.Frame()
-	tt.Frame()
-	if ws.mdPreview {
-		t.Fatalf("mdPreview = true after clicking 源码")
+	if tt.HasText("源码") || tt.HasText("查看 diff") {
+		t.Fatalf("retired controls still present: %q", tt.Texts())
+	}
+	// 三档始终显示，仅预览启用并选中；统一/分栏禁用
+	for _, label := range []string{"统一", "分栏", "预览"} {
+		info, ok := tt.AccessNamed(label)
+		if !ok {
+			t.Fatalf("content mode choice %q missing: %q", label, tt.Texts())
+		}
+		if label == "预览" {
+			if info.Disabled || !info.Checked {
+				t.Errorf("预览 = disabled:%v checked:%v, want enabled and chosen", info.Disabled, info.Checked)
+			}
+			continue
+		}
+		if !info.Disabled {
+			t.Errorf("%s should be disabled for an unchanged file", label)
+		}
 	}
 }
 
-// 预览模式不记忆：切到预览后打开另一个文件，回到源码视图（实抓：上一个
-// 文件的预览态被带到了下一个）。
-func TestMarkdownPreviewResetsOnOpen(t *testing.T) {
+// 打开另一个 Markdown 文件同样默认预览（无改动文件只有预览一档），不会
+// 落到源码视图。
+func TestMarkdownPreviewDefaultOnOpenAnother(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	for _, name := range []string{"a.md", "b.md"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte("# 标题\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("# 标题 "+name+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -75,26 +75,20 @@ func TestMarkdownPreviewResetsOnOpen(t *testing.T) {
 	ws.setMode("work")
 	ws.root = root
 	ws.openFile(filepath.Join(root, "a.md"))
+	waitFileLoaded(t, ws)
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
-
-	// 切到预览
-	if err := tt.Click("预览"); err != nil {
-		t.Fatalf("click preview: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if !ws.mdPreview {
-		t.Fatalf("mdPreview = false after clicking 预览")
+	if !ws.mdPreview || !tt.HasText("标题 a.md") {
+		t.Fatalf("first markdown file not previewed: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
 	}
 
-	// 打开另一个文件：预览态不继承
 	ws.openFile(filepath.Join(root, "b.md"))
+	waitFileLoaded(t, ws)
 	tt.Frame()
 	tt.Frame()
-	if ws.mdPreview {
-		t.Fatalf("mdPreview = true after opening another file, want source")
+	if !ws.mdPreview || !tt.HasText("标题 b.md") {
+		t.Fatalf("next markdown file not previewed: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
 	}
 }
 
@@ -110,11 +104,8 @@ func TestMarkdownPreviewScrollsToBottomInsideWindow(t *testing.T) {
 	ws.setMode("work")
 	ws.root = root
 	ws.openFile(filepath.Join(root, "long.md"))
+	waitFileLoaded(t, ws)
 	tt := newWorkspaceTester(ws, 1180, 800)
-	tt.Frame()
-	if err := tt.Click("预览"); err != nil {
-		t.Fatal(err)
-	}
 	tt.Frame()
 	tt.Frame()
 	scrollPreviewToEnd(tt)
@@ -160,10 +151,6 @@ func TestMarkdownPreviewKeepsScrollOnFileReload(t *testing.T) {
 	ws.openFile(path)
 	waitFileLoaded(t, ws)
 	tt := newWorkspaceTester(ws, 1180, 800)
-	tt.Frame()
-	if err := tt.Click("预览"); err != nil {
-		t.Fatal(err)
-	}
 	tt.Frame()
 	tt.Frame()
 	scrollPreviewToEnd(tt)

@@ -113,6 +113,9 @@ func TestTopBarOrder(t *testing.T) {
 	if !ok {
 		t.Fatalf("path missing, texts=%v", tt.Texts())
 	}
+	if center := path.Y + path.H/2; abs32(center-22) > 1 {
+		t.Errorf("top bar content center Y = %.1f, want 22 (44px bar height)", center)
+	}
 	sidebar, ok := tt.AccessNamed("隐藏项目栏")
 	if !ok {
 		t.Fatalf("sidebar toggle missing")

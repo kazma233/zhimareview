@@ -70,6 +70,45 @@ func waitFileLoaded(t *testing.T, ws *workspace) {
 		5*time.Second, "file not loaded")
 }
 
+// assertContentModeChoice 断言统一/分栏/预览三档里某一档的可用与选中态。
+func assertContentModeChoice(t *testing.T, tt *ui.Tester, label string, disabled, checked bool) {
+	t.Helper()
+	info, ok := tt.AccessNamed(label)
+	if !ok {
+		t.Fatalf("content mode choice %q missing: %q", label, tt.Texts())
+	}
+	if info.Disabled != disabled || info.Checked != checked {
+		t.Errorf("%s = disabled:%v checked:%v, want disabled:%v checked:%v",
+			label, info.Disabled, info.Checked, disabled, checked)
+	}
+}
+
+// assertLeftViewMode 断言左栏三档分段控件只有目标档选中（三档始终可用）。
+func assertLeftViewMode(t *testing.T, tt *ui.Tester, want string) {
+	t.Helper()
+	for _, label := range []string{"diff树", "diff列表", "目录"} {
+		info, ok := tt.AccessNamed(label)
+		if !ok {
+			t.Fatalf("left view segment %q missing: %q", label, tt.Texts())
+		}
+		if info.Disabled {
+			t.Errorf("left view segment %q should stay enabled", label)
+		}
+		if got := info.Checked; got != (label == want) {
+			t.Errorf("%s checked = %v, want selected %q", label, got, want)
+		}
+	}
+	// 期望顺序：diff树 → diff列表 → 目录（从左到右）
+	var prevRight float32
+	for _, label := range []string{"diff树", "diff列表", "目录"} {
+		info, _ := tt.AccessNamed(label)
+		if prevRight > 0 && info.Bounds.X < prevRight-1 {
+			t.Errorf("segment %q starts at X=%.1f before previous ends at %.1f", label, info.Bounds.X, prevRight)
+		}
+		prevRight = info.Bounds.X + info.Bounds.W
+	}
+}
+
 // assertTesterClean 断言视图没有在绑定外读窗口值（Theme/Preferences 等，
 // dev 运行时 mygo 会把这类读取打成警告），也没有静态效应（先读普通 Go 值
 // 就返回的 Watch/Effect 之后永不重跑）。

@@ -448,7 +448,7 @@ func TestLocatePendingCancelledOnSwitchBack(t *testing.T) {
 	if ws.leftView != leftViewFiles || ws.dirs.locate.target == "" {
 		t.Fatalf("before cancel: leftView=%q locate=%q", ws.leftView, ws.dirs.locate.target)
 	}
-	if err := tt.Click("切换左栏视图"); err != nil {
+	if err := tt.Click("diff树"); err != nil {
 		t.Fatalf("switch back to diff: %v", err)
 	}
 	tt.Frame()

@@ -1200,7 +1200,9 @@ func remoteWorkFixture(t *testing.T) (*workspace, *fakeFS, []git.Repo, []git.Cha
 	ws := newWorkspace(nil)
 	ws.chooseDirConnected("ssh://u@h:2222/srv/proj", f)
 	repos := []git.Repo{{Path: "ssh://u@h:2222/srv/proj", Name: "proj", Rel: ""}}
-	changes := []git.Change{{RepoPath: repos[0].Path, Path: "a.txt", Section: "unstaged", Code: "M"}}
+	// 改动指向另一个文件：这些用例打开 a.txt 验证只读会话，不能因带改动
+	// 被新分流送进 diff（带改动文件从文件列表打开直接进 diff）
+	changes := []git.Change{{RepoPath: repos[0].Path, Path: "changed.txt", Section: "unstaged", Code: "M"}}
 	ws.applyScanState(ws.root, repos, changes)
 	if len(ws.repos) == 0 {
 		t.Fatal("fixture scan should land the model")

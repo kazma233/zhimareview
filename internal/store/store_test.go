@@ -180,11 +180,11 @@ func TestLoadSessionFiltersEmptyRoots(t *testing.T) {
 
 func TestConfigRoundtrip(t *testing.T) {
 	dir := t.TempDir()
-	// 缺失文件 → 默认值（统一、折叠、不勾选）
+	// 缺失文件 → 默认值（统一、折叠）
 	if got := LoadConfig(dir); got.Diff != (DiffPrefs{}) {
 		t.Fatalf("LoadConfig(missing) = %+v, want defaults", got.Diff)
 	}
-	want := Config{Diff: DiffPrefs{Layout: 1, Expand: true, ShowDiff: true}}
+	want := Config{Diff: DiffPrefs{Layout: 1, Expand: true}}
 	if err := SaveConfig(dir, want); err != nil {
 		t.Fatal(err)
 	}

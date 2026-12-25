@@ -48,14 +48,9 @@ func (ws *workspace) fileMainView() {
 		// 路径中间截断让位，按钮组不收缩
 		ui.Row().Style(s.Width(s.Fill), s.Height(48), s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(ws.relPath(v.abs)).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
-			if isMd && v.kind == "text" {
-				// 渲染模式切换用开关（Segmented），不用会改文案的按钮
-				ws.mdPreviewSwitch("预览", "源码")
-			}
-			// 「查看 diff」只对带改动的文件有意义：无改动没有 diff 可看
-			if ws.changeForAbs(v.abs) != nil {
-				ws.dirShowDiffCheckbox()
-			}
+			// 统一/分栏/预览始终显示：只读文件没有 diff（统一/分栏禁用），
+			// Markdown 默认且只开放预览，其余文件三档全禁用
+			ws.fileContentModeSwitch(isMd)
 		})
 		ui.Divider()
 
@@ -80,7 +75,7 @@ func (ws *workspace) fileMainView() {
 				ui.Text("不支持打开该文件").Style(s.FontSize(tk.FontLG), s.FontWeight(600))
 				ui.Text("二进制内容，无法作为文本或图片预览").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
 			})
-		case isMd && ws.mdPreview:
+		case isMd && v.kind == "text":
 			markdownPreview(v.content, &ws.mdOpts, v.mdScroll)
 		default:
 			// 官方编辑器自身可聚焦（build.go 的 Box.Focusable），但 State
@@ -103,8 +98,9 @@ func dirOf(abs string) string {
 	return abs[:idx]
 }
 
-// openFile 打开一个工作区文件：「查看 diff」勾选且带改动时直接展示 diff，
-// 否则只读查看原内容；文件属于某仓库时同步当前仓库。展开态/布局是全局偏好。
+// openFile 打开一个工作区文件：带改动时直接展示 diff（目录入口），否则
+// 只读查看原内容（Markdown 默认预览）；文件属于某仓库时同步当前仓库。
+// 展开态/布局是全局偏好。
 func (ws *workspace) openFile(abs string) {
 	ws.openFileAt(abs, 0)
 }
@@ -119,9 +115,9 @@ func fsExists(fs fsx.FS, readPath string) bool {
 }
 
 // reloadOpenFile 是 watch 命中后的当前文件重读：不走 openFileAt 重新打开
-// ——重新打开会换全新的 fileView（loading 闪断、滚回顶部、Markdown 预览
-// 被踢回源码），而这些状态属于已打开的会话；内容是否真的变化由 applyFile
-// 判定，相同直接丢弃。路由（「查看 diff」）只属于打开请求，重读不重路由。
+// ——重新打开会换全新的 fileView（loading 闪断、滚回顶部、预览状态丢失），
+// 而这些状态属于已打开的会话；内容是否真的变化由 applyFile 判定，相同直接
+// 丢弃。分流（带改动进 diff）只属于打开请求，重读不重路由。
 // fs 在发起时捕获（连接可能已切换）。
 func (ws *workspace) reloadOpenFile() {
 	if ws.dirs.file == nil {
@@ -148,17 +144,15 @@ func (ws *workspace) openFileAt(abs string, line int) {
 	if repo := ws.repoForAbs(abs); repo != "" {
 		ws.switchActiveRepo(repo)
 	}
-	// 「查看 diff」是全局偏好：带改动且勾选时直接进 diff，否则只读查看
-	if ws.diffPrefs().ShowDiff {
-		if ch := ws.changeForAbs(abs); ch != nil {
-			ws.openDiffFromDirAt(*ch, line)
-			return
-		}
+	// 带改动的文件一律从 diff 进入（三档控件的统一/分栏/预览都在 diff
+	// 头部），只读文件查看留给无改动文件
+	if ch := ws.changeForAbs(abs); ch != nil {
+		ws.openDiffFromDirAt(*ch, line)
+		return
 	}
 	ws.closeDiff() // 主区以最后点击的为准：打开文件即让位出 diff（否则会一直显示旧 diff）
-	// 预览模式不记忆：每次打开文件都是源码，用户手动切预览（否则上一个
-	// 文件的预览态会带到下一个文件）
-	ws.mdPreview = false
+	// 无改动 Markdown 默认预览且只有预览一档；其他文件仍是只读源码
+	ws.mdPreview = isMarkdownPath(abs)
 	// 焦点随打开请求进内容区：落地后由 applyFile 经 consumeFileFocus 消费
 	// 旧内容区元素即将被替换：清掉焦点句柄，避免 apply 抢在旧元素上消费
 	ws.dirs.fileZoomHandle = ui.Element{}
@@ -184,20 +178,6 @@ func (ws *workspace) openFileAt(abs string, line int) {
 type fileResult struct {
 	content []byte
 	err     error
-}
-
-// retargetOpened 把主区已打开的内容按「查看 diff」新开关切换：勾选时目录
-// 列表打开的只读文件有改动就切到 diff；取消时目录入口打开的 diff 切回只读
-// 查看。不属于开关管辖的内容（diff 列表入口的 diff、无改动文件）不动。
-func (ws *workspace) retargetOpened() {
-	switch {
-	case ws.diffPrefs().ShowDiff:
-		if ws.dirs.file != nil && ws.changeForAbs(ws.dirs.file.abs) != nil {
-			ws.openFile(ws.dirs.file.abs)
-		}
-	case ws.diffv.open != nil && ws.diffv.fromDir:
-		ws.openFile(ws.diffv.target())
-	}
 }
 
 // applyFile 应用文件读取结果；期间已关闭/换文件时作废。
@@ -247,6 +227,7 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	if binary {
 		// 二进制：图片扩展名走预览，其余明确提示不支持。先归到不支持，
 		// 解码成功才升级为 image——否则上一份内容解出的 kind 会被沿用
+		ws.mdPreview = false
 		ws.dirs.file.kind = "unsupported"
 		ws.dirs.file.bitmap = nil
 		if isImagePath(abs) {
@@ -264,6 +245,7 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	}
 	ws.dirs.file.kind = "text"
 	ws.dirs.file.bitmap = nil
+	ws.mdPreview = isMarkdownPath(abs)
 	// 官方编辑器只读查看：按文件名选语言做语法高亮，未知扩展名为纯文本
 	st := &editor.State{
 		Buffer:          editor.NewBuffer(string(content)),

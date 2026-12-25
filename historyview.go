@@ -153,8 +153,8 @@ func (ws *workspace) historyView() {
 						ui.Text(row.Subject).Style(s.FontSize(tk.FontLG), s.FontWeight(600), s.SingleLine(true), s.Overflow(s.ClipX))
 						ui.Textf("%s · %s · %s", row.ShortHash, row.Author, row.Date).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX))
 					})
-					// 布局与主 diff 共用全局偏好：显式切换即落盘，所有视图生效
-					ws.diffLayoutSwitch()
+					// 三档内容控件：统一/分栏与主 diff 共用全局偏好，预览禁用
+					ws.historyContentModeSwitch()
 				})
 				ui.Divider()
 

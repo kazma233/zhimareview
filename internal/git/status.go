@@ -1,6 +1,9 @@
 package git
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // StatusFile 是 porcelain v1 的一行：X 是 staged 位，Y 是 unstaged 位。
 type StatusFile struct {
@@ -23,6 +26,9 @@ type RepoStatus struct {
 // Change 是压平到侧栏的一个改动文件。
 // Section 取值 unstaged / staged / untracked；Code 是对应的 porcelain 状态位。
 // OrigPath 是改名/复制条目的旧路径（diff 旧侧、展示用），非改名为空。
+// Added/Deleted 是该改动在所属分区的行数统计（unstaged 对 index、staged 对
+// HEAD 的 diff --numstat；untracked 文本文件按内容行数计新增），二进制与
+// 读取失败计 0。
 type Change struct {
 	RepoPath string
 	RepoRel  string
@@ -30,11 +36,13 @@ type Change struct {
 	OrigPath string
 	Section  string
 	Code     string
+	Added    int
+	Deleted  int
 }
 
 // ReadStatus 读取一个仓库的分支名与三区改动。
 // -uall 让未跟踪目录展开成逐个文件；唯一下探不了的例外是嵌套仓库
-//（.git 子目录），porcelain 固定输出 "dir/"——尾斜杠在解析处归一，
+// （.git 子目录），porcelain 固定输出 "dir/"——尾斜杠在解析处归一，
 // 否则侧栏按 "/" 切路径得到空名行，条目也无法当普通路径打开。
 func ReadStatus(repoPath string) (*RepoStatus, error) {
 	out, err := Run(repoPath, "status", "--porcelain=v1", "--branch", "-uall")
@@ -107,12 +115,29 @@ type CollectChangesResult struct {
 // CollectChangesChecked 同 CollectChanges，并返回读取失败的仓库。
 func CollectChangesChecked(repos []Repo) CollectChangesResult {
 	type entry struct {
-		status *RepoStatus
-		err    error
+		status   *RepoStatus
+		unstaged map[string]lineStat
+		staged   map[string]lineStat
+		err      error
 	}
 	perRepo := mapLimit(repos, 8, func(repo Repo) entry {
 		st, err := ReadStatus(repo.Path)
-		return entry{status: st, err: err}
+		if err != nil {
+			return entry{err: err}
+		}
+		e := entry{status: st}
+		// 只对真有改动的分区取 numstat：干净仓库不多跑两条 git 进程
+		if len(st.Unstaged) > 0 {
+			if e.unstaged, err = readNumstat(repo.Path, false); err != nil {
+				return entry{err: err}
+			}
+		}
+		if len(st.Staged) > 0 {
+			if e.staged, err = readNumstat(repo.Path, true); err != nil {
+				return entry{err: err}
+			}
+		}
+		return e
 	})
 
 	var result CollectChangesResult
@@ -126,14 +151,111 @@ func CollectChangesChecked(repos []Repo) CollectChangesResult {
 			continue
 		}
 		for _, f := range e.status.Unstaged {
-			result.Changes = append(result.Changes, Change{repo.Path, repo.Rel, f.Path, f.OrigPath, "unstaged", string(f.Y)})
+			stat := e.unstaged[f.Path]
+			result.Changes = append(result.Changes, Change{
+				RepoPath: repo.Path, RepoRel: repo.Rel, Path: f.Path, OrigPath: f.OrigPath,
+				Section: "unstaged", Code: string(f.Y), Added: stat.added, Deleted: stat.deleted,
+			})
 		}
 		for _, f := range e.status.Staged {
-			result.Changes = append(result.Changes, Change{repo.Path, repo.Rel, f.Path, f.OrigPath, "staged", string(f.X)})
+			stat := e.staged[f.Path]
+			result.Changes = append(result.Changes, Change{
+				RepoPath: repo.Path, RepoRel: repo.Rel, Path: f.Path, OrigPath: f.OrigPath,
+				Section: "staged", Code: string(f.X), Added: stat.added, Deleted: stat.deleted,
+			})
 		}
 		for _, f := range e.status.Untracked {
-			result.Changes = append(result.Changes, Change{repo.Path, repo.Rel, f.Path, f.OrigPath, "untracked", "?"})
+			// 未跟踪文件没有 git diff：文本按行数计新增，二进制/目录/读失败 0
+			added := 0
+			if content, ok, err := ReadWorktreeFile(repo.Path, f.Path); err == nil && ok {
+				added = countTextLines(content)
+			}
+			result.Changes = append(result.Changes, Change{
+				RepoPath: repo.Path, RepoRel: repo.Rel, Path: f.Path, OrigPath: f.OrigPath,
+				Section: "untracked", Code: "?", Added: added,
+			})
 		}
 	}
 	return result
+}
+
+// lineStat 是 numstat 的一项行数统计。
+type lineStat struct{ added, deleted int }
+
+// readNumstat 读一个分区各文件的行数增删；-M 与 porcelain 的改名状态对齐，
+// -z 免去路径转义与改名路径歧义。
+func readNumstat(repoPath string, staged bool) (map[string]lineStat, error) {
+	args := []string{"diff", "--numstat", "-z", "-M"}
+	if staged {
+		args = []string{"diff", "--cached", "--numstat", "-z", "-M"}
+	}
+	out, err := Run(repoPath, append(args, "--")...)
+	if err != nil {
+		return nil, err
+	}
+	return parseNumstatZ(out), nil
+}
+
+// parseNumstatZ 解析 git diff --numstat -z 输出。普通项是
+// "added\tdeleted\tpath\0"；改名项是 "added\tdeleted\t\0old\0new\0"，
+// 统计归到新路径（与 Change.Path 口径一致）。二进制项"- -"跳过。
+func parseNumstatZ(out string) map[string]lineStat {
+	stats := map[string]lineStat{}
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if f == "" {
+			continue
+		}
+		parts := strings.SplitN(f, "\t", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		path := parts[2]
+		if path == "" {
+			if i+2 >= len(fields) {
+				break
+			}
+			path = fields[i+2] // old 在 fields[i+1]
+			i += 2
+		}
+		added, okA := parseNumstatCount(parts[0])
+		deleted, okD := parseNumstatCount(parts[1])
+		if !okA || !okD {
+			continue
+		}
+		stats[path] = lineStat{added: added, deleted: deleted}
+	}
+	return stats
+}
+
+func parseNumstatCount(s string) (int, bool) {
+	if s == "-" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// countTextLines 统计未跟踪文本文件行数：末尾无换行算一行，前 8K 含 NUL
+// 视为二进制计 0（与 diff 的二进制判定口径一致）。
+func countTextLines(content string) int {
+	if content == "" {
+		return 0
+	}
+	head := content
+	if len(head) > 8192 {
+		head = head[:8192]
+	}
+	if strings.IndexByte(head, 0) >= 0 {
+		return 0
+	}
+	n := strings.Count(content, "\n")
+	if content[len(content)-1] != '\n' {
+		n++
+	}
+	return n
 }

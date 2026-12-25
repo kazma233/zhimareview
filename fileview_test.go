@@ -17,6 +17,11 @@ import (
 func TestCopyFilePath(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
+	if err := os.WriteFile(filepath.Join(root, "clean.txt"), []byte("clean\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-m", "clean")
 	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\nchanged\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -42,9 +47,8 @@ func TestCopyFilePath(t *testing.T) {
 	}
 
 	// 打开文件查看：头部没有复制按钮，复制入口在目录列表行右键
-	ws.openFile(root + "/base.txt")
-	waitFor(t, func() bool { return ws.dirs.file != nil && !ws.dirs.file.loading && ws.dirs.file.kind == "text" },
-		5*time.Second, "file not loaded")
+	ws.openFile(root + "/clean.txt")
+	waitFileLoaded(t, ws)
 	tt.Frame()
 	if tt.HasText("复制路径") {
 		t.Error("file header should not show a copy-path button")
@@ -66,9 +70,8 @@ func TestCopyFilePath(t *testing.T) {
 	}
 }
 
-// 文件视图打开文件的分流契约：「查看 diff」勾选且带改动的文件直接进 diff
-// （展开态取全局偏好，ws.file 让位）；不勾选（默认）时带改动的文件也只读
-// 查看原内容；无改动的文件任何状态下都走只读查看（editor 状态加载完成）。
+// 文件列表入口的打开分流：带改动的文件一律直接进 diff（展开态取全局偏好，
+// 文件查看让位）；无改动的文件走只读查看（editor 状态加载完成）。
 func TestOpenFileRoutesToDiff(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -91,109 +94,38 @@ func TestOpenFileRoutesToDiff(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	// 默认不勾选「查看 diff」：带改动的文件也只读查看原内容
-	if ws.diffPrefs().ShowDiff {
-		t.Fatal("showDiff should default to false")
-	}
-	ws.openFile(root + "/changed.txt")
-	if ws.diffv.open != nil || ws.dirs.file == nil {
-		t.Errorf("changed file should open read-only when 查看diff is off: diff=%v file=%v", ws.diffv.open != nil, ws.dirs.file != nil)
-	}
-	waitFor(t, func() bool { return !ws.dirs.file.loading && ws.dirs.file.kind == "text" }, 5*time.Second, "file not loaded")
-
-	// 无改动 → 只读查看（勾选与否都一样）
-	ws.openFile(root + "/clean.txt")
-	if ws.diffv.open != nil || ws.dirs.file == nil {
-		t.Errorf("clean file should open as read-only view: diff=%v file=%v", ws.diffv.open != nil, ws.dirs.file != nil)
-	}
-	waitFor(t, func() bool { return !ws.dirs.file.loading && ws.dirs.file.kind == "text" }, 5*time.Second, "file not loaded")
-
-	// 勾选「查看 diff」（全局偏好）：带改动 → diff，文件查看让位；
-	// 展开态同样按全局偏好（这里设为展开）
-	ws.diffPrefs().ShowDiff = true
+	// 带改动 → diff，文件查看让位；展开态与布局按全局偏好
 	ws.diffPrefs().Expand = true
 	ws.openFile(root + "/changed.txt")
 	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
-	if ws.diffv.open == nil || ws.dirs.file != nil {
-		t.Errorf("changed file should open as diff: diff=%v file=%v", ws.diffv.open != nil, ws.dirs.file != nil)
+	if ws.diffv.open == nil || ws.dirs.file != nil || !ws.diffv.fromDir {
+		t.Errorf("changed file should open as dir diff: diff=%v file=%v fromDir=%v",
+			ws.diffv.open != nil, ws.dirs.file != nil, ws.diffv.fromDir)
 	}
 	if !ws.diffv.ed.ExpandUnchanged {
 		t.Error("dir-opened diff should follow the global expand pref")
 	}
-}
 
-// 「查看 diff」checkbox 跟随主区内容出现：带改动的文件（只读查看）与目录
-// 入口的 diff 头部有，无改动文件与 diff 列表入口的 diff 没有。
-func TestDirShowDiffCheckbox(t *testing.T) {
-	root := filepath.ToSlash(t.TempDir())
-	gitInit(t, root)
-	if err := os.WriteFile(filepath.Join(root, "clean.txt"), []byte("same\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "changed.txt"), []byte("v2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitRun(t, root, "add", ".")
-	gitRun(t, root, "commit", "-m", "base")
-	if err := os.WriteFile(filepath.Join(root, "changed.txt"), []byte("v2\nv3\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	ws := newWorkspace(nil)
-	ws.setMode("work")
-	ws.root = root
-	repos := git.FindRepos(root)
-	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := newWorkspaceTester(ws, 1180, 800)
-
-	// 带改动文件只读查看：头部出现 checkbox
-	ws.openFile(root + "/changed.txt")
-	waitFor(t, func() bool { return !ws.dirs.file.loading && ws.dirs.file.kind == "text" }, 5*time.Second, "file not loaded")
-	tt.Frame()
-	if !tt.HasText("查看 diff") {
-		t.Fatal("changed file view should show 查看diff checkbox")
-	}
-
-	// 无改动文件：没有 checkbox
+	// 无改动 → 只读查看
 	ws.openFile(root + "/clean.txt")
 	waitFor(t, func() bool { return !ws.dirs.file.loading && ws.dirs.file.kind == "text" }, 5*time.Second, "file not loaded")
-	tt.Frame()
-	if tt.HasText("查看 diff") {
-		t.Error("clean file view should not show 查看diff checkbox")
-	}
-
-	// 目录入口的 diff：头部出现 checkbox（全局「查看 diff」勾选）
-	ws.diffPrefs().ShowDiff = true
-	ws.openFile(root + "/changed.txt")
-	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
-	tt.Frame()
-	if !tt.HasText("查看 diff") {
-		t.Error("dir-opened diff should show 查看diff checkbox")
-	}
-
-	// diff 列表入口的 diff：没有 checkbox（开关不管辖）
-	ws.openDiff(ws.changes[0])
-	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
-	tt.Frame()
-	if tt.HasText("查看 diff") {
-		t.Error("changes-tab diff should not show 查看diff checkbox")
+	if ws.diffv.open != nil || ws.dirs.file == nil {
+		t.Errorf("clean file should open as read-only view: diff=%v file=%v", ws.diffv.open != nil, ws.dirs.file != nil)
 	}
 }
 
-// 翻转「查看 diff」时已打开的主区内容跟着切换：勾选把目录树打开的只读
-// 文件切到 diff；取消把目录入口打开的 diff 切回只读查看；diff 列表入口的
-// diff 不受开关管辖，保持不动。
-func TestDirShowDiffRetarget(t *testing.T) {
+// diff 头部的统一/分栏/预览三档按文件能力启用：Markdown 文本三档全开
+// （统一/分栏走全局布局偏好，预览是会话模式）；非 Markdown 文本只开
+// 统一/分栏；旧的「预览/差异」与「查看 diff」控件不再出现。
+func TestContentModeSwitchOnDiff(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
-	if err := os.WriteFile(filepath.Join(root, "changed.txt"), []byte("v2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, root+"/doc.md", "# 标题\n\n正文\n")
+	write(t, root+"/note.txt", "v1\n")
 	gitRun(t, root, "add", ".")
 	gitRun(t, root, "commit", "-m", "base")
-	if err := os.WriteFile(filepath.Join(root, "changed.txt"), []byte("v2\nv3\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, root+"/doc.md", "# 标题\n\n正文 MARKER\n")
+	write(t, root+"/note.txt", "v1\nv2\n")
 
 	ws := newWorkspace(nil)
 	ws.setMode("work")
@@ -203,40 +135,111 @@ func TestDirShowDiffRetarget(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
-	// 默认只读打开带改动文件，勾选后主区切到 diff（展开态取全局偏好）
-	ws.openFile(root + "/changed.txt")
-	waitFor(t, func() bool { return !ws.dirs.file.loading && ws.dirs.file.kind == "text" }, 5*time.Second, "file not loaded")
-	tt.Frame() // checkbox 在内容头部：主区打开后重建帧才能点击
-	if err := tt.Click("查看 diff"); err != nil {
-		t.Fatalf("click 查看diff: %v", err)
+	// Markdown diff：三档全可用，默认按全局布局选中统一
+	ws.openFile(root + "/doc.md")
+	waitDiffLoaded(t, ws)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("查看 diff") || tt.HasText("差异") || tt.HasText("源码") {
+		t.Fatalf("retired controls still present: %q", tt.Texts())
 	}
-	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
-	if ws.diffv.open == nil || ws.dirs.file != nil || !ws.diffv.fromDir {
-		t.Errorf("checking 查看diff should retarget file to diff: diff=%v file=%v fromDir=%v",
-			ws.diffv.open != nil, ws.dirs.file != nil, ws.diffv.fromDir)
-	}
+	assertContentModeChoice(t, tt, "统一", false, true)
+	assertContentModeChoice(t, tt, "分栏", false, false)
+	assertContentModeChoice(t, tt, "预览", false, false)
 
-	// 取消勾选后目录入口的 diff 切回只读查看
-	if err := tt.Click("查看 diff"); err != nil {
-		t.Fatalf("click 查看diff again: %v", err)
-	}
-	if ws.diffv.open != nil || ws.dirs.file == nil {
-		t.Errorf("unchecking 查看diff should retarget diff to file: diff=%v file=%v", ws.diffv.open != nil, ws.dirs.file != nil)
-	}
-
-	// diff 列表入口打开的 diff 不受开关管辖：头部没有 checkbox，无从翻转
-	ws.diffPrefs().ShowDiff = true
-	ws.openDiff(ws.changes[0])
-	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
-	if ws.diffv.fromDir {
-		t.Fatal("changes-tab diff should not be marked dir-opened")
+	// 切预览：渲染新侧 Markdown，不改全局布局偏好
+	if err := tt.Click("预览"); err != nil {
+		t.Fatalf("click 预览: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("查看 diff") {
-		t.Error("changes-tab diff should not show 查看diff checkbox")
+	tt.Frame()
+	if !ws.mdPreview || ws.diffPrefs().Layout != 0 {
+		t.Fatalf("preview mode = %v layout=%d, want preview on, layout unchanged 0", ws.mdPreview, ws.diffPrefs().Layout)
 	}
-	if ws.diffv.open == nil || ws.dirs.file != nil {
-		t.Errorf("changes-tab diff should stay open: diff=%v file=%v", ws.diffv.open != nil, ws.dirs.file != nil)
+	if !tt.HasText("MARKER") {
+		t.Fatalf("rendered markdown marker missing: %q", tt.Texts())
+	}
+	assertContentModeChoice(t, tt, "预览", false, true)
+
+	// 切分栏：退出预览、写全局布局偏好，再切统一同理
+	if err := tt.Click("分栏"); err != nil {
+		t.Fatalf("click 分栏: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if ws.mdPreview || ws.diffPrefs().Layout != 1 {
+		t.Fatalf("after click 分栏: preview=%v layout=%d, want off/1", ws.mdPreview, ws.diffPrefs().Layout)
+	}
+	assertContentModeChoice(t, tt, "统一", false, false)
+	assertContentModeChoice(t, tt, "分栏", false, true)
+	if err := tt.Click("统一"); err != nil {
+		t.Fatalf("click 统一: %v", err)
+	}
+	tt.Frame()
+	if ws.diffPrefs().Layout != 0 {
+		t.Fatalf("layout = %d after 统一, want 0", ws.diffPrefs().Layout)
+	}
+
+	// 非 Markdown diff：统一/分栏可用，预览禁用
+	ws.openFile(root + "/note.txt")
+	waitDiffLoaded(t, ws)
+	tt.Frame()
+	tt.Frame()
+	assertContentModeChoice(t, tt, "统一", false, true)
+	assertContentModeChoice(t, tt, "分栏", false, false)
+	assertContentModeChoice(t, tt, "预览", true, false)
+}
+
+// 文件查看头部的三档按文件能力禁用：无改动 Markdown 只开预览；无改动
+// 非 Markdown 与不支持预览的内容三档全禁用（正文仍是只读源码/图片）。
+func TestContentModeSwitchOnFile(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	write(t, root+"/doc.md", "# 标题\n\n正文\n")
+	write(t, root+"/note.txt", "plain text\n")
+	writePNG(t, root, "pic.png", pngBytes(t, 0, 128, 255))
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	// 无改动 Markdown：默认渲染预览，仅预览可用且选中
+	ws.openFile(root + "/doc.md")
+	waitFileLoaded(t, ws)
+	tt.Frame()
+	tt.Frame()
+	if !ws.mdPreview || !tt.HasText("正文") {
+		t.Fatalf("markdown file not previewed by default: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
+	}
+	assertContentModeChoice(t, tt, "统一", true, false)
+	assertContentModeChoice(t, tt, "分栏", true, false)
+	assertContentModeChoice(t, tt, "预览", false, true)
+	if tt.HasText("查看 diff") || tt.HasText("源码") {
+		t.Fatalf("retired controls still present: %q", tt.Texts())
+	}
+
+	// 无改动普通文本：三档全禁用，仍显示只读源码
+	ws.openFile(root + "/note.txt")
+	waitFileLoaded(t, ws)
+	tt.Frame()
+	tt.Frame()
+	for _, label := range []string{"统一", "分栏", "预览"} {
+		assertContentModeChoice(t, tt, label, true, false)
+	}
+	if ws.dirs.file.ed == nil || ws.dirs.file.ed.Buffer.String() != "plain text\n" {
+		t.Fatal("plain text file should still render read-only source view")
+	}
+
+	// 不支持预览的图片：三档全禁用，图片预览仍正常显示
+	ws.openFile(root + "/pic.png")
+	waitFor(t, func() bool {
+		return ws.dirs.file != nil && !ws.dirs.file.loading && ws.dirs.file.kind == "image"
+	}, 5*time.Second, "image not loaded")
+	tt.Frame()
+	tt.Frame()
+	for _, label := range []string{"统一", "分栏", "预览"} {
+		assertContentModeChoice(t, tt, label, true, false)
 	}
 }
 

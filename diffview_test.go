@@ -145,9 +145,7 @@ func TestGoneDirDiffFallsBackToFile(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	ws.diffPrefs().ShowDiff = true
-
-	ws.openFile(root + "/base.txt") // 目录入口：查看 diff 勾选 → 直接进 diff
+	ws.openFile(root + "/base.txt") // 目录入口：带改动文件直接进 diff
 	waitDiffLoaded(t, ws)
 	if ws.diffv.open == nil || !ws.diffv.fromDir {
 		t.Fatalf("dir entry should open diff: %+v", ws.diffv.open)
@@ -302,17 +300,15 @@ func TestApplyDiffStateSession(t *testing.T) {
 	}
 }
 
-// diff 头部展开/收起图标开关：diff 列表打开默认收起（标签「展开未修改」），
-// 点击全展开（ExpandUnchanged 置位，标签变「收起未修改」），再点收起还原。
+// diff 头部的展开/收起图标开关：紧邻三档内容控件、无竖线分割；diff 列表
+// 打开默认收起（标签「展开未修改」），点击全展开（ExpandUnchanged 置位，
+// 标签变「收起未修改」），再点收起还原。切换左栏到文件列表不影响它。
 func TestDiffExpandToggle(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
-	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("one\ntwo\nthree\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("one\nchanged\nthree\nfour\nfive\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, root+"/base.txt", "one\ntwo\nthree\n")
+	gitRun(t, root, "commit", "-am", "base")
+	write(t, root+"/base.txt", "one\nchanged\nthree\nfour\nfive\n")
 
 	ws := newWorkspace(nil)
 	ws.setMode("work")
@@ -327,6 +323,21 @@ func TestDiffExpandToggle(t *testing.T) {
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
+	expand, ok := tt.AccessNamed("展开未修改")
+	if !ok {
+		t.Fatalf("expand toggle missing from diff header: %q", tt.Texts())
+	}
+	preview, ok := tt.AccessNamed("预览")
+	if !ok {
+		t.Fatal("content mode switch missing")
+	}
+	if expand.Bounds.X < 300 {
+		t.Errorf("expand toggle X = %.1f, want inside main diff header (not left sidebar)", expand.Bounds.X)
+	}
+	if abs32((expand.Bounds.Y+expand.Bounds.H/2)-(preview.Bounds.Y+preview.Bounds.H/2)) > 1 {
+		t.Errorf("expand toggle center Y = %.1f, content mode switch = %.1f, want same header row",
+			expand.Bounds.Y+expand.Bounds.H/2, preview.Bounds.Y+preview.Bounds.H/2)
+	}
 	if err := tt.Click("展开未修改"); err != nil {
 		t.Fatalf("click expand-unchanged: %v", err)
 	}
@@ -341,6 +352,23 @@ func TestDiffExpandToggle(t *testing.T) {
 	tt.Frame()
 	if ws.diffv.ed.ExpandUnchanged {
 		t.Error("clicking 收起未修改 did not reset ExpandUnchanged")
+	}
+
+	// 切换左栏到文件列表只换左栏子树，主区 diff 头部的展开开关不受影响
+	if err := tt.Click("目录"); err != nil {
+		t.Fatalf("switch left view to files: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if info, ok := tt.AccessNamed("展开未修改"); !ok || info.Disabled {
+		t.Fatalf("expand toggle after switching left view = %+v ok=%v, want still enabled in diff header", info, ok)
+	}
+	if err := tt.Click("展开未修改"); err != nil {
+		t.Fatalf("click expand-unchanged with files sidebar: %v", err)
+	}
+	tt.Frame()
+	if !ws.diffv.ed.ExpandUnchanged {
+		t.Error("expand toggle should still control open diff while left sidebar shows files")
 	}
 }
 
@@ -580,8 +608,13 @@ func TestDiffImageSidesRender(t *testing.T) {
 		if tt.HasText("二进制文件") {
 			t.Errorf("texts = %q, binary empty state must be gone", tt.Texts())
 		}
-		if tt.HasText("分栏") {
-			t.Errorf("texts = %q, layout switch must hide for image diff", tt.Texts())
+		// 统一的三档控件始终显示，图片 diff 三档全禁用
+		for _, label := range []string{"统一", "分栏", "预览"} {
+			assertContentModeChoice(t, tt, label, true, false)
+		}
+		// 展开未修改开关只在文本 diff 时出现在 diff 头部，图片 diff 不显示
+		if info, ok := tt.AccessNamed("展开未修改"); ok {
+			t.Errorf("expand toggle = %+v, want hidden for image diff", info)
 		}
 		// 尺寸·大小信息随列头展示（解码成功才有）
 		sizeShown := false

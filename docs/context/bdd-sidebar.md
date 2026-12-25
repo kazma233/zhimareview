@@ -6,9 +6,10 @@
 
 ## 范围与边界
 
-- 做：工作区页左栏 `diff` / 文件列表视图切换（左栏头行右上角图标按钮，默认
-  diff）；diff 内既有树/列表布局图标按钮保留可反复点击；右栏项目卡可收起，
-  按钮在工作区/提交历史共用顶栏行的最右端。
+- 做：工作区页左栏 `diff` / 文件列表视图切换与 diff 树/列表布局切换合并为
+  左栏头行三档分段控件 `diff树 / diff列表 / 目录`（默认 diff树，原两个 icon
+  按钮替换）；可反复切换；右栏项目卡可收起，按钮在工作区/提交历史共用顶栏行
+  的最右端。
 - 不做：历史页不改布局（提交列表/详情保持原样，不提供文件树）；不持久化
   左栏视图与右栏收起状态（按 tab 运行态，切 tab 保留、重启不恢复）；不改
   diff 树/列表布局的既有语义与偏好落盘口径。
@@ -20,11 +21,16 @@
 
 ## 交互契约
 
-- 左栏头行：diff 视图显示「diff」+ 改动统计 + 树/列表布局图标 + 视图切换图标；
-  文件视图显示「文件」+ 视图切换图标。视图切换图标表达期望结果（点击后切到的
-  目标视图，不是当前视图）：diff 视图显示文件图标，文件视图显示 diff 图标；
-  tooltip 指向目标（「切换到文件列表」/「切换到 diff 视图」），无障碍 Label 为
-  「切换左栏视图」。
+- 左栏头行：diff 视图显示「diff」+ 改动统计 + 头部三档分段控件；文件视图
+  显示「文件」+ 同一三档分段控件（不显示改动统计）。diff 的改动统计=文件数
+  （沿用 `panelStats` 扫描/刷新文案）+ 行数增删：绿 `+N`（StatusAdd）/红 `-N`
+  （StatusDel），只显示带符号数字；数据来自 `git.Change.Added/Deleted`（unstaged/
+  staged 按分区 numstat，未跟踪文本按内容行数计新增、二进制 0），模型变化经
+  `tree.rev` 重算。分段控件选项为
+  `diff树 / diff列表 / 目录`，无障碍 Label 为「左栏视图」：选「diff树」切回
+  diff 视图并落层级树；选「diff列表」切回 diff 视图并落平铺列表；选「目录」切到
+  文件列表视图（按需激活目录）。三档内边距收窄以与头行标签/
+  统计同排不溢出（窄栏与扫描中文案都需完整落在头行内）。
 - 默认左栏为 diff 视图；切换同步更新 `leftView` 镜像与 `leftViewSig`，重建
   左栏头行与内容分支，不 bump 整页；隐藏分支用 `ui.Show` 只构建激活分支，不
   创建 `treeList`、空态与信号订阅。
@@ -40,8 +46,9 @@
   文件（git 状态 D）不提供该菜单项；文件树自身右键不重复；父目录刷新后目标
   仍不存在、祖先读取失败（优先于旧缓存行判定）或切回 diff 视图时清理待定位
   状态，不无限等待。
-- diff 视图的树/列表图标按钮在每次点击后翻转 `ws.tree.layoutSig`，支持连续
-  多次往返点击，图标跟随当前结构。
+- 左栏三档分段控件的 diff树/diff列表 在每次选择后更新
+  `ws.tree.layoutSig`（目录档保留 layout，不重置），支持连续多次往返切换，
+  选中态跟随当前分支。
 - 右栏：只剩项目卡（含头行统计与「全部 fetch」入口），占满右栏高度；顶栏
   「工作区 / 提交历史」行最右图标按钮文案随状态为「隐藏项目栏」/「显示项目栏」，
   无障碍 Label 与 tooltip 同文案。
@@ -61,8 +68,7 @@
 ```gherkin
 Given 工作区有 git 仓库与改动文件
 When 进入工作区页
-Then 左栏默认是 diff 视图（头行「diff」+ 改动统计 + 树/列表按钮 + 视图切换按钮）
-And 视图切换按钮显示文件图标（期望结果：点击切到文件列表）
+Then 左栏默认是 diff 视图，头行三档控件选中「diff树」（头行「diff」+ 改动统计 + 三档控件）
 And 文件视图不渲染（「文件」头行与文件树行不出现）
 And 不发起目录读取（dirs.cache 为空）
 ```
@@ -70,19 +76,21 @@ And 不发起目录读取（dirs.cache 为空）
 #### Scenario: 切换到文件列表视图并按需加载目录
 ```gherkin
 Given 工作区默认 diff 视图且未读取目录
-When 点击左栏头行右上角「切换左栏视图」
-Then 左栏切到文件列表视图，头行显示「文件」，视图切换按钮显示 diff 图标（期望结果：点击切回 diff）
+When 点击左栏头行三档控件的「目录」
+Then 左栏切到文件列表视图，头行显示「文件」且分段选中「目录」
 And 激活入口统一加载根目录（已有缓存则刷新根与已展开目录）并显示真实文件树
-And 原 diff 视图卸载，其行与树/列表按钮不渲染
+And 原 diff 视图卸载，其行不渲染
 ```
 
-#### Scenario: 切回 diff 视图并反复切换布局
+#### Scenario: 切回 diff 视图并切换树/列表布局
 ```gherkin
 Given 左栏在文件列表视图
-When 点击「切换左栏视图」
-Then 左栏切回 diff 视图，文件视图完全卸载
-When 连续两次点击「切换列表布局」
-Then 第一次切到平铺列表，第二次切回层级树（图标跟随当前结构）
+When 点击「diff树」
+Then 左栏切回 diff 视图并显示层级树，文件视图完全卸载，分段选中「diff树」
+When 点击「diff列表」
+Then 切到平铺列表，分段选中「diff列表」
+When 再点击「diff树」
+Then 切回层级树，分段选中「diff树」
 ```
 
 #### Scenario: 文件视图隐藏时不触发目录重读、切回时统一刷新
@@ -177,8 +185,8 @@ Then 顶栏收起按钮、项目卡与历史搜索框都在窗口内，无溢出
 | 场景 | 测试 |
 |---|---|
 | 默认 diff、不挂载文件视图、不读目录 | `TestWorkView` / `TestLeftSidebarViewSwitch` |
-| 左栏切换文件/diff 与多击布局按钮、tooltip 文案 | `TestLeftSidebarViewSwitch` / `TestSidebarLayoutToggle` |
-| 视图切换图标表达目标视图 | `TestLeftViewToggleIconShowsTarget` |
+| 左栏三档分段切换 diff树/diff列表/目录（顺序）、无旧 icon、窄栏不溢出 | `TestLeftSidebarViewSwitch` / `TestSidebarLayoutToggle` |
+| diff 头行文件数 + 绿加/红减行数统计（含重扫更新）与 git 行数采集 | `TestDiffHeaderLineStats` / `TestCollectChangesLineStats` |
 | 隐藏不重读目录、切回统一刷新（根 + 已展开目录） | `TestHiddenFileViewSkipsDirReload` |
 | 历史页按隐藏跳过目录重读、返回工作区刷新 | `TestHistoryPageSkipsDirReloadAndRefreshesOnReturn` |
 | 根失败缓存/根加载在途仍刷新已展开缓存目录 | `TestEnsureDirViewRefreshesCachedChildrenOnRootFailure` / `TestEnsureDirViewRefreshesCachedChildrenWhileRootLoading` |

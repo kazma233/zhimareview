@@ -83,18 +83,23 @@ func TestE2ERemoteWorkspace(t *testing.T) {
 		t.Errorf("dir cache = %+v, want root listing", ws.dirs.cache[spec])
 	}
 
-	// 文件查看：README.md 经远程读回（diff 的「查看」入口同通道）
-	ws.openFile(spec + "/proj/README.md")
+	// 文件查看：无改动的 src/main.go 经远程读回（带改动的 README.md
+	// 按新分流从文件列表进入 diff，不走只读查看）
+	ws.openFile(spec + "/proj/src/main.go")
 	if ws.dirs.file == nil || ws.dirs.file.kind != "text" {
 		t.Fatalf("file view = %+v, want text", ws.dirs.file)
 	}
-	if !strings.Contains(ws.dirs.file.content, "modified") {
-		t.Errorf("content = %q, want modified README", ws.dirs.file.content)
+	if !strings.Contains(ws.dirs.file.content, "one") {
+		t.Errorf("content = %q, want main.go content", ws.dirs.file.content)
 	}
 
-	// diff：未暂存改动的两侧（旧侧远程对象、新侧远程工作区读取）
+	// diff：README.md 未暂存改动的两侧（旧侧远程对象、新侧远程工作区读取）
 	if ws.changeForAbs(spec+"/proj/README.md") == nil {
 		t.Fatal("changeForAbs should find the README change")
+	}
+	ws.openFile(spec + "/proj/README.md")
+	if ws.diffv.open == nil || ws.diffv.sides == nil || !strings.Contains(ws.diffv.sides.newValue, "modified") {
+		t.Fatalf("changed README should open diff with new side: open=%+v sides=%+v", ws.diffv.open, ws.diffv.sides)
 	}
 
 	// 轮询一轮（真实 SFTP/exec 都在链路上）：不改状态、不报错

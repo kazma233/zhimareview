@@ -64,17 +64,15 @@ type TabGroup struct {
 	Color string `json:"color"`
 }
 
-// DiffPrefs 是 diff 查看的全局偏好（三个开关各只有一个值，不按文件/tab
-// 区分）：显式切换即落盘，打开内容只读不写。
+// DiffPrefs 是 diff 查看的全局偏好（各值不按文件/tab 区分）：显式切换即
+// 落盘，打开内容只读不写。
 type DiffPrefs struct {
-	Layout   int  `json:"layout"`   // 0=统一 1=分栏
-	Expand   bool `json:"expand"`   // 展开未修改
-	ShowDiff bool `json:"showDiff"` // 目录列表「查看 diff」
+	Layout int  `json:"layout"` // 0=统一 1=分栏
+	Expand bool `json:"expand"` // 展开未修改
 }
 
 // LoadConfig 读取应用配置；文件缺失或损坏返回默认值（统一布局、折叠
-// 未修改、不勾选「查看 diff」）。非法 layout 收敛到统一，避免坏值让
-// 官方 diff 视图拿到未知布局。
+// 未修改）。非法 layout 收敛到统一，避免坏值让官方 diff 视图拿到未知布局。
 func LoadConfig(dir string) Config {
 	cfg := Config{Version: configVersion, Logging: LoggingPrefs{Level: LogLevelInfo}}
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))

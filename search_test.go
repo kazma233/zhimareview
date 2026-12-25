@@ -401,7 +401,8 @@ func TestSearchContentOnSubmit(t *testing.T) {
 	}
 }
 
-// 结果点击文件叶子打开文件（复用 openFile 管线，加载完成后生效）。
+// 结果点击文件叶子打开文件（复用 openFile 管线，加载完成后生效）；无改动
+// 文件走只读查看。
 func TestSearchOpenFileHit(t *testing.T) {
 	ws, tt, _ := searchWorkspace(t)
 	ws.search.query = "needle"
@@ -409,11 +410,11 @@ func TestSearchOpenFileHit(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	ws.openFile(ws.root + "/utils/needle_dir/a.txt")
+	ws.openFile(ws.root + "/utils/hit.txt")
+	waitFileLoaded(t, ws)
 	tt.Frame()
-	tt.Frame()
-	if ws.dirs.file == nil {
-		t.Fatalf("file view did not open after clicking a file hit")
+	if ws.dirs.file == nil || ws.diffv.open != nil {
+		t.Fatalf("clean file leaf should open read-only view: file=%v diff=%v", ws.dirs.file != nil, ws.diffv.open != nil)
 	}
 }
 
@@ -582,7 +583,7 @@ func TestSearchContentHitJumpsToLine(t *testing.T) {
 	}
 }
 
-// 「查看 diff」下点击内容命中：打开 diff 并定位到新侧命中的行。
+// 点击内容命中：带改动的文件直接打开 diff 并定位到新侧命中的行。
 func TestSearchContentHitJumpsInDiff(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	repo := root + "/repo"
@@ -612,7 +613,6 @@ func TestSearchContentHitJumpsInDiff(t *testing.T) {
 	ws.root = root
 	ws.applyScanState(root, git.FindRepos(root), git.CollectChanges(git.FindRepos(root)))
 
-	ws.diffPrefs().ShowDiff = true
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	ws.search.query = "needle"
@@ -695,14 +695,15 @@ func TestSearchOverlayDismissKeepsResults(t *testing.T) {
 		t.Fatalf("overlay not showing results: open=%v searching=%v", ws.search.open, ws.searching())
 	}
 
-	// 点内容命中行（行文本唯一，不与两栏列表撞行）：打开文件 + 浮层收起
+	// 点内容命中行（行文本唯一，不与两栏列表撞行）：打开带改动的文件进
+	// diff + 浮层收起
 	if err := tt.Click("2 needle in plain"); err != nil {
 		t.Fatalf("click content hit: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if ws.dirs.file == nil {
-		t.Fatal("file did not open after clicking the hit")
+	if ws.diffv.open == nil || !ws.diffv.fromDir {
+		t.Fatal("changed file diff did not open after clicking the hit")
 	}
 	if ws.search.open {
 		t.Fatal("overlay did not yield after opening the hit")
@@ -1035,7 +1036,7 @@ func TestSearchHitFromHistoryPageSwitchesBack(t *testing.T) {
 	if ws.mainTab != 0 {
 		t.Fatalf("mainTab = %d, want back on workspace page", ws.mainTab)
 	}
-	if ws.dirs.file == nil {
-		t.Fatal("file did not open")
+	if ws.diffv.open == nil {
+		t.Fatal("changed file hit did not open diff")
 	}
 }

@@ -199,7 +199,7 @@ func (ws *workspace) rebuildDerived() {
 
 // buildChangeByAbs 建文件改动索引（abs = RepoPath/Path → 改动）。同文件
 // 多分区（如暂存后又修改）只留一份：工作区侧优先（unstaged > staged >
-// 其他）——「查看 diff」入口先看工作区状态。指针指向 changes 切片元素，
+// 其他）——带改动文件分流（diff）先看工作区状态。指针指向 changes 切片元素，
 // 索引随每次 changes 更新整体重建，指针不跨更新存活。
 func buildChangeByAbs(changes []git.Change) map[string]*git.Change {
 	sectionRank := func(section string) int {

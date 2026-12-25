@@ -2,13 +2,11 @@ package main
 
 import (
 	"fmt"
-	"image"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
@@ -47,22 +45,49 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	if !tt.HasText("base.txt") || !tt.HasText("未暂存") {
 		t.Fatalf("diff rows missing in default view: %q", tt.Texts())
 	}
-	toggle, ok := tt.AccessNamed("切换左栏视图")
-	if !ok || toggle.Description != "切换到文件列表" {
-		t.Fatalf("diff view toggle = %+v ok=%v, want tooltip 切换到文件列表", toggle, ok)
+	// 三档分段控件替代原来的两个 icon 按钮；默认选中 diff树，三档
+	// 完整落在左栏头行内（不被窄栏裁掉、不撑高头行）
+	checkSegmentsFit := func() {
+		t.Helper()
+		for _, label := range []string{"diff树", "diff列表", "目录"} {
+			info, ok := tt.AccessNamed(label)
+			if !ok {
+				t.Fatalf("left view segment %q missing", label)
+			}
+			r := info.Bounds
+			if r.X < 0 || r.X+r.W > ws.leftSizeSig.Peek() {
+				t.Errorf("segment %q bounds = %+v, want inside left sidebar width %.0f", label, r, ws.leftSizeSig.Peek())
+			}
+			if r.Y < 44-1 || r.Y+r.H > 44+30+1 {
+				t.Errorf("segment %q bounds = %+v, want inside 30px header row below 44px top bar", label, r)
+			}
+		}
 	}
-	if _, ok := tt.AccessNamed("切换列表布局"); !ok {
-		t.Fatalf("diff layout toggle missing in diff view: %v", tt.AccessAll())
+	assertLeftViewMode(t, tt, "diff树")
+	checkSegmentsFit()
+	// 扫描中的长统计文案也不把三档挤出侧栏
+	ws.scanning = true
+	bumpSig(&ws.tree.rev)
+	tt.Frame()
+	checkSegmentsFit()
+	ws.scanning = false
+	bumpSig(&ws.tree.rev)
+	tt.Frame()
+	for _, old := range []string{"切换左栏视图", "切换列表布局"} {
+		if _, ok := tt.AccessNamed(old); ok {
+			t.Errorf("old icon button %q still mounted", old)
+		}
 	}
 
-	if err := tt.Click("切换左栏视图"); err != nil {
-		t.Fatalf("click left view toggle: %v", err)
+	if err := tt.Click("目录"); err != nil {
+		t.Fatalf("click 目录: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
 	if ws.leftView != leftViewFiles {
 		t.Fatalf("leftView = %q, want files", ws.leftView)
 	}
+	assertLeftViewMode(t, tt, "目录")
 	if !slices.Contains(tt.Texts(), "文件") {
 		t.Fatalf("file header missing after switch: %q", tt.Texts())
 	}
@@ -71,13 +96,6 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	}
 	if tt.HasText("未暂存") {
 		t.Fatalf("diff view still rendered while files active: %q", tt.Texts())
-	}
-	if _, ok := tt.AccessNamed("切换列表布局"); ok {
-		t.Fatalf("diff layout toggle still mounted while files active: %v", tt.AccessAll())
-	}
-	toggle, ok = tt.AccessNamed("切换左栏视图")
-	if !ok || toggle.Description != "切换到 diff 视图" {
-		t.Fatalf("files view toggle = %+v ok=%v, want tooltip 切换到 diff 视图", toggle, ok)
 	}
 	if _, cached := ws.dirs.cache[root]; !cached {
 		t.Fatalf("file view activation did not load root dirs: %v", ws.dirs.cache)
@@ -104,42 +122,41 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	if ws.leftView != leftViewFiles || !tt.HasText("tree-only.txt") {
 		t.Fatalf("returning to workspace lost file view: leftView=%q texts=%q", ws.leftView, tt.Texts())
 	}
+	assertLeftViewMode(t, tt, "目录")
 
-	// 切回 diff：文件视图完全卸载，diff 树/列表按钮仍支持反复点击。
-	if err := tt.Click("切换左栏视图"); err != nil {
-		t.Fatalf("click left view toggle back: %v", err)
+	// 切回 diff树：文件视图完全卸载，层级树恢复
+	if err := tt.Click("diff树"); err != nil {
+		t.Fatalf("click diff树: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if ws.leftView != leftViewDiff {
-		t.Fatalf("leftView = %q, want diff", ws.leftView)
+	if ws.leftView != leftViewDiff || ws.tree.layout {
+		t.Fatalf("leftView=%q layout=%v, want diff tree", ws.leftView, ws.tree.layout)
 	}
 	if slices.Contains(tt.Texts(), "文件") || tt.HasText("tree-only.txt") {
 		t.Fatalf("file view still rendered after switching back: %q", tt.Texts())
 	}
-	toggle, ok = tt.AccessNamed("切换左栏视图")
-	if !ok || toggle.Description != "切换到文件列表" {
-		t.Fatalf("diff view toggle after switch back = %+v ok=%v, want tooltip 切换到文件列表", toggle, ok)
-	}
-	if _, ok := tt.AccessNamed("切换列表布局"); !ok {
-		t.Fatalf("diff layout toggle missing after switching back: %v", tt.AccessAll())
-	}
-	if err := tt.Click("切换列表布局"); err != nil {
-		t.Fatalf("click layout toggle: %v", err)
+	assertLeftViewMode(t, tt, "diff树")
+
+	// 切 diff列表：平铺列表，再切回 diff树
+	if err := tt.Click("diff列表"); err != nil {
+		t.Fatalf("click diff列表: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if !ws.tree.layout {
-		t.Fatal("layout toggle did not switch to flat list")
+	if ws.leftView != leftViewDiff || !ws.tree.layout {
+		t.Fatalf("leftView=%q layout=%v, want diff flat list", ws.leftView, ws.tree.layout)
 	}
-	if err := tt.Click("切换列表布局"); err != nil {
-		t.Fatalf("click layout toggle again: %v", err)
+	assertLeftViewMode(t, tt, "diff列表")
+	if err := tt.Click("diff树"); err != nil {
+		t.Fatalf("click diff树 again: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
 	if ws.tree.layout {
-		t.Fatal("layout toggle did not switch back to tree")
+		t.Fatal("clicking diff树 did not switch back to tree")
 	}
+	assertLeftViewMode(t, tt, "diff树")
 }
 
 // 文件视图隐藏时 watch 的目录重读不触发；切回文件视图时统一刷新旧缓存，
@@ -441,92 +458,6 @@ func TestHiddenFileViewSharesDirRows(t *testing.T) {
 	if ws.leftView != leftViewDiff || slices.Contains(tt.Texts(), "文件") {
 		t.Fatalf("hidden file view rendered: leftView=%q texts=%q", ws.leftView, tt.Texts())
 	}
-}
-
-// 左栏视图切换按钮的图标表达目标视图（不是当前视图）：diff 视图显示文件
-// 图标、文件视图显示 diff 图标。用参考渲染器画两个图标逐像素比对按钮区域。
-func TestLeftViewToggleIconShowsTarget(t *testing.T) {
-	ws := newWorkspace(nil)
-	ws.setMode("work")
-	ws.root = "D:/repos"
-	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
-	ws.applyScanState("D:/repos", ws.repos, []git.Change{{
-		RepoPath: "D:/repos/a", RepoRel: "a", Path: "x.txt", Section: "unstaged", Code: "M",
-	}})
-	tt := newWorkspaceTester(ws, 1180, 800)
-	tt.Frame()
-	tt.Frame()
-
-	ref := ui.NewTester(func() {
-		tk := appTokens()
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tk.Background)).Children(func() {
-			iconButton(tk, "ref-files", "ref-files", "", false, toolbarIconInset, drawFilesViewIcon)
-			iconButton(tk, "ref-diff", "ref-diff", "", false, toolbarIconInset, drawDiffViewIcon)
-		})
-	}, 100, 60)
-	ref.Frame()
-	refFiles, ok := ref.AccessNamed("ref-files")
-	if !ok {
-		t.Fatalf("reference files icon missing: %v", ref.AccessAll())
-	}
-	refDiff, ok := ref.AccessNamed("ref-diff")
-	if !ok {
-		t.Fatalf("reference diff icon missing: %v", ref.AccessAll())
-	}
-	refImg := ref.Image()
-	iconDiff := func(tt *ui.Tester, img *image.RGBA, toggle ui.AccessInfo) (toFiles, toDiff int) {
-		return regionColorDiff(img, refImg, toggle.Bounds, refFiles.Bounds),
-			regionColorDiff(img, refImg, toggle.Bounds, refDiff.Bounds)
-	}
-
-	toggle, ok := tt.AccessNamed("切换左栏视图")
-	if !ok {
-		t.Fatalf("left view toggle missing: %v", tt.AccessAll())
-	}
-	toFiles, toDiff := iconDiff(tt, tt.Image(), toggle)
-	if toFiles >= toDiff {
-		t.Errorf("diff view icon diff: files-ref=%d diff-ref=%d, want files icon (target view)", toFiles, toDiff)
-	}
-
-	if err := tt.Click("切换左栏视图"); err != nil {
-		t.Fatalf("click left view toggle: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	toggle, ok = tt.AccessNamed("切换左栏视图")
-	if !ok {
-		t.Fatalf("left view toggle missing in files view: %v", tt.AccessAll())
-	}
-	toFiles, toDiff = iconDiff(tt, tt.Image(), toggle)
-	if toDiff >= toFiles {
-		t.Errorf("files view icon diff: files-ref=%d diff-ref=%d, want diff icon (target view)", toFiles, toDiff)
-	}
-}
-
-// regionColorDiff 比较两块等大区域的 RGB 总差异，用于图标像素级比对。
-func regionColorDiff(a, b *image.RGBA, ra, rb ui.Rect) int {
-	diff := 0
-	w, h := int(ra.W), int(ra.H)
-	if int(rb.W) < w {
-		w = int(rb.W)
-	}
-	if int(rb.H) < h {
-		h = int(rb.H)
-	}
-	abs := func(v int) int {
-		if v < 0 {
-			return -v
-		}
-		return v
-	}
-	for dy := range h {
-		for dx := range w {
-			ca := a.RGBAAt(int(ra.X)+dx, int(ra.Y)+dy)
-			cb := b.RGBAAt(int(rb.X)+dx, int(rb.Y)+dy)
-			diff += abs(int(ca.R)-int(cb.R)) + abs(int(ca.G)-int(cb.G)) + abs(int(ca.B)-int(cb.B))
-		}
-	}
-	return diff
 }
 
 // 右栏只剩项目列表，顶栏最右 icon 切换显示/隐藏；隐藏时不挂载卡片内容，

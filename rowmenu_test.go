@@ -212,8 +212,8 @@ func TestRevertFileFromRowMenu(t *testing.T) {
 	}
 }
 
-// 回滚删除正在查看的对象：diff 会话随重扫关闭；只读文件查看直接收掉，
-// 不走 watch 重读失败的弹窗。
+// 回滚删除正在查看的对象：diff 会话随重扫关闭（列表入口与目录入口两条
+// 路径），不走 watch 重读失败的弹窗。
 func TestRevertFileClosesOpenViews(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -234,13 +234,18 @@ func TestRevertFileClosesOpenViews(t *testing.T) {
 		t.Fatalf("err = %+v, want none", ws.err)
 	}
 
+	// 目录入口：带改动的未跟踪文件同样从 diff 进入；文件被回滚删除后
+	// 改动与文件都不在，会话关闭
 	write(t, root+"/loose2.txt", "loose2\n")
 	ws.rescan(root)
 	loose2 := *ws.changeForAbs(root + "/loose2.txt")
 	ws.openFile(root + "/loose2.txt")
-	waitFileLoaded(t, ws)
+	waitDiffLoaded(t, ws)
+	if ws.diffv.open == nil || !ws.diffv.fromDir {
+		t.Fatalf("dir-opened changed file should enter diff: %+v", ws.diffv.open)
+	}
 	ws.revertFile(loose2)
-	waitFor(t, func() bool { return ws.dirs.file == nil }, 5*time.Second, "open file view not closed after revert")
+	waitFor(t, func() bool { return ws.diffv.open == nil }, 5*time.Second, "dir-opened diff not closed after revert")
 	if ws.err != nil {
 		t.Fatalf("err = %+v, want no read failure dialog", ws.err)
 	}

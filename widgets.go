@@ -273,8 +273,6 @@ var (
 	icKey        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 3 3L22 7l-3-3"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg>`))
 	icLock       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`))
 	icSettings   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>`))
-	icFolderView = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>`))
-	icDiffView   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/></svg>`))
 	icPanelRight = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`))
 )
 
@@ -301,16 +299,6 @@ func drawCloseIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 // drawSettingsIcon 画设置入口图标（lucide sliders-horizontal，三条滑杆）。
 func drawSettingsIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	p.Icon(icSettings, r, color)
-}
-
-// drawFilesViewIcon / drawDiffViewIcon 是左栏视图切换按钮的目标视图图标：
-// diff 视图显示文件图标（点击切到文件列表），文件视图显示 diff 图标。
-func drawFilesViewIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	p.Icon(icFolderView, r, color)
-}
-
-func drawDiffViewIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	p.Icon(icDiffView, r, color)
 }
 
 // drawPanelRightIcon 画顶栏右栏开关图标（lucide panel-right）。
@@ -367,76 +355,106 @@ func badge(text string) ui.Element {
 	return ui.Text(text).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Background(tk.Surface), s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.SingleLine(true), s.Overflow(s.ClipX))
 }
 
-// dirShowDiffCheckbox 是主区内容头部的「查看 diff」开关：openFile 按它
-// 分流，翻转时已打开的内容跟随切换（retargetOpened）。默认不勾选——
-// 进目录先看原内容；只在开关管辖的内容上显示（带改动的文件、目录入口
-// 的 diff），调用方负责守卫。偏好是全局的：显式翻转即落盘，所有 tab 共用。
-func (ws *workspace) dirShowDiffCheckbox() {
-	prefs := ws.diffPrefs()
-	show := ui.NewSignal(prefs.ShowDiff)
-	ui.Checkbox(show, "查看 diff")
-	ui.Watch(show.Get, func(v, _ bool) {
-		if v == prefs.ShowDiff {
+// 内容模式三档：主区头部统一的「统一 / 分栏 / 预览」分段控件。下标与
+// 标签顺序绑定；统一/分栏沿用全局布局偏好（写入 config.json），预览是
+// Markdown 专属的会话模式。
+const (
+	contentModeUnified = iota
+	contentModeSplit
+	contentModePreview
+)
+
+// contentModeSwitch 是主区头部统一的内容模式切换控件：三档始终显示，
+// 按文件能力禁用不可用档位（mode=-1 表示全禁用、无选中）；显式选择走
+// onSelect。用分段控件而非改文案的按钮，选项宽度与位置不随状态跳变。
+func (ws *workspace) contentModeSwitch(mode int, allowUnified, allowSplit, allowPreview bool, onSelect func(int)) {
+	seg := ui.NewSignal(mode)
+	ch := ui.Segmented(seg, "统一", "分栏", "预览")
+	ch.Choice(contentModeUnified).Disabled(!allowUnified)
+	ch.Choice(contentModeSplit).Disabled(!allowSplit)
+	ch.Choice(contentModePreview).Disabled(!allowPreview)
+	ch.Key("content-mode").Label("内容视图")
+	ui.Watch(seg.Get, func(v, _ int) {
+		if v == mode {
 			return
 		}
-		prefs.ShowDiff = v
-		ws.app.saveConfig()
-		ws.retargetOpened()
+		onSelect(v)
 	})
 }
 
-// mdPreviewSwitch 是 Markdown 渲染模式的开关（预览 / 源码或差异）：
-// 用开关（Segmented）而不是改文案的按钮——按钮文案随状态跳变会让工具栏
-// 宽度与按钮位置都在动。开关只表达两个稳定选项，不含进行中状态。
-// 下标与标签顺序绑定：index 0 是 preview，1 是 other，所以 mdPreview 为真
-// 对应下标 0。
-func (ws *workspace) mdPreviewSwitch(preview, other string) {
-	modeVal := 1
-	if ws.mdPreview {
-		modeVal = 0
+// fileContentModeSwitch 是只读文件查看头部的三档控件：无改动文件没有
+// diff，统一/分栏始终禁用；Markdown 文本只开放预览（并默认就是预览），
+// 不支持预览的文本/图片/二进制全禁用。打开/重载时由 openFileAt/applyFile
+// 把 ws.mdPreview 置为 Markdown 扩展名（默认预览）。
+func (ws *workspace) fileContentModeSwitch(isMD bool) {
+	v := ws.dirs.file
+	canPreview := isMD && v != nil && v.kind == "text"
+	mode := -1
+	if canPreview {
+		mode = contentModePreview
 	}
-	mode := ui.NewSignal(modeVal)
-	ui.Segmented(mode, preview, other).Key("md-preview")
-	ui.Watch(mode.Get, func(v, _ int) {
-		if (v == 0) == ws.mdPreview {
-			return
+	ws.contentModeSwitch(mode, false, false, canPreview, func(v int) {
+		if v == contentModePreview {
+			if ws.mdPreview {
+				return
+			}
+			ws.mdPreview = true
+			ws.bumpMain()
 		}
-		ws.mdPreview = v == 0
-		ws.bumpMain()
 	})
 }
 
-// layoutSwitch 是统一/分栏的分段切换控件：主 diff 与历史详情共用同一个
-// 全局布局偏好，调用方负责在显式切换后落盘。
-func layoutSwitch(seg *ui.Signal[int]) {
-	ui.Segmented(seg, "统一", "分栏").Key("diff-layout").Label("diff 布局")
+// diffContentModeSwitch 是 diff 头部的三档控件：文本 diff 开放统一/分栏；
+// Markdown 文本额外开放预览（当前预览态由 ws.mdPreview 表示，否则选中
+// 全局布局偏好）。二进制 diff 与加载中三档全禁用。选统一/分栏同时写全局
+// 布局偏好并落盘；选预览只切本会话，不改布局偏好。
+func (ws *workspace) diffContentModeSwitch(isMD bool) {
+	loadedText := ws.diffv.sides != nil && !ws.diffv.loading && !ws.diffv.sides.binary
+	canPreview := loadedText && isMD
+	mode := -1
+	if loadedText {
+		if isMD && ws.mdPreview {
+			mode = contentModePreview
+		} else {
+			mode = ws.diffPrefs().Layout
+		}
+	}
+	ws.contentModeSwitch(mode, loadedText, loadedText, canPreview, func(v int) {
+		switch v {
+		case contentModePreview:
+			if !canPreview || ws.mdPreview {
+				return
+			}
+			ws.mdPreview = true
+			ws.bumpMain()
+		case contentModeUnified, contentModeSplit:
+			if ws.diffPrefs().Layout != v {
+				ws.diffPrefs().Layout = v
+				ws.app.saveConfig()
+			}
+			ws.mdPreview = false
+			ws.bumpMain()
+		}
+	})
 }
 
-// diffLayoutSwitch 是统一/分栏的全局偏好切换：主 diff 与历史详情都用它，
-// 显式切换即写内存并落盘，所有视图/所有 tab 随即生效。
-func (ws *workspace) diffLayoutSwitch() {
+// historyContentModeSwitch 是历史详情头部的三档控件：与主 diff 共用全局
+// 布局偏好，统一/分栏开放、预览禁用；显式切换即写内存并落盘，所有视图/
+// 所有 tab 随即生效。
+func (ws *workspace) historyContentModeSwitch() {
 	prefs := ws.diffPrefs()
-	layout := ui.NewSignal(prefs.Layout)
-	layoutSwitch(layout)
-	ui.Watch(layout.Get, func(v, _ int) {
-		if v == prefs.Layout {
+	ws.contentModeSwitch(prefs.Layout, true, true, false, func(v int) {
+		if v == contentModePreview || prefs.Layout == v {
 			return
 		}
 		prefs.Layout = v
 		ws.app.saveConfig()
-		if ws.mainTab == 1 {
-			// 详情里每个 DiffView 都会随 detailRev 重挂；框架负责同一
-			// DiffState 的重挂绘制，这里只落布局。
-			for i := range ws.hist.diffs {
-				ws.hist.diffs[i].Layout = diffLayout(v)
-			}
-			ws.bumpHistDetail()
-			return
+		// 详情里每个 DiffView 都会随 detailRev 重挂；框架负责同一
+		// DiffState 的重挂绘制，这里只落布局。
+		for i := range ws.hist.diffs {
+			ws.hist.diffs[i].Layout = diffLayout(v)
 		}
-		if ws.diffv.ed != nil {
-			ws.diffv.ed.Layout = diffLayout(v)
-		}
-		ws.bumpMain()
+		ws.bumpHistDetail()
 	})
 }
 
@@ -515,93 +533,39 @@ func loadingState() ui.Element {
 	})
 }
 
-// leftViewToggle 是左栏头行右上角的视图切换图标按钮：图标表达期望结果
-// （点击后切到的目标视图），不是当前视图——diff 视图显示文件图标，文件视图
-// 显示 diff 图标；tooltip 与图标同指目标。与 diff 的树/列表布局按钮并排，
-// 各自吃掉点击、互不触发。隐藏视图不构建，读到切换才激活目录数据。
-func leftViewToggle(ws *workspace) {
-	tk := appTokens()
-	view := ws.leftViewSig.Peek()
-	hint := "切换到文件列表"
-	if view == leftViewFiles {
-		hint = "切换到 diff 视图"
+// 左栏三档视图：diff树 / diff列表 / 目录。下标与标签顺序绑定；同一个
+// 分段控件替代原来的「切换左栏视图」与「切换列表布局」两个 icon 按钮。
+const (
+	leftModeTree = iota
+	leftModeList
+	leftModeFiles
+)
+
+// leftViewSegment 是左栏头行的三档分段控件：diff树/diff列表切回 diff 视图
+// 并分别落层级树/平铺列表；目录切到文件列表视图（按需加载目录）。
+func (ws *workspace) leftViewSegment(tk tokens, mode int) {
+	sel := ui.NewSignal(mode)
+	seg := ui.Segmented(sel, "diff树", "diff列表", "目录")
+	for i := range 3 {
+		// 左栏窄：收窄分段内边距，三档与头行标签/统计才能同排不溢出
+		seg.Choice(i).Style(s.Padding(1, 8))
 	}
-	iconButton(tk, "left-view-toggle", "切换左栏视图", hint, false, toolbarIconInset,
-		func(p *ui.Painter, r ui.Rect, col s.Color) {
-			if view == leftViewFiles {
-				drawDiffViewIcon(p, r, col)
-			} else {
-				drawFilesViewIcon(p, r, col)
-			}
-		}).OnClick(func() {
-		if view == leftViewFiles {
-			ws.setLeftView(leftViewDiff)
+	seg.Key("left-view-mode").Style(s.FontSize(tk.FontSM)).Label("左栏视图")
+	ui.Watch(sel.Get, func(v, _ int) {
+		if v == mode {
 			return
 		}
-		ws.setLeftView(leftViewFiles)
+		switch v {
+		case leftModeFiles:
+			ws.setLeftView(leftViewFiles)
+		case leftModeTree:
+			ws.setLeftView(leftViewDiff)
+			ws.setTreeLayout(false)
+		case leftModeList:
+			ws.setLeftView(leftViewDiff)
+			ws.setTreeLayout(true)
+		}
 	})
-}
-
-// layoutToggle 是 diff 列表布局的图标按钮，嵌在 diff 面板头行：点击在
-// 层级树（默认）与平铺列表间切换，图标跟随当前展示的结构。按钮是行内
-// 独立可点元素，吃掉自己的点击，不触发所在行的其他交互（同侧栏行披露
-// 三角的拦截语义）。
-func layoutToggle(ws *workspace) {
-	tk := appTokens()
-	layout := ws.tree.layoutSig.Peek()
-	// tooltip 说动作不说状态：图标表达当前结构，tooltip 告诉点击后会得到什么
-	hint := "切换为平铺列表"
-	if layout {
-		hint = "切换为层级树"
-	}
-	iconButton(tk, "layout-toggle", "切换列表布局", hint, false, 0,
-		func(p *ui.Painter, r ui.Rect, col s.Color) {
-			if layout {
-				drawListIcon(p, r, col)
-			} else {
-				drawTreeIcon(p, r, col)
-			}
-		}).OnClick(func() {
-		layout = !layout
-		ws.setTreeLayout(layout)
-	})
-}
-
-// drawTreeIcon 画层级树图标：根节点圆点沿干线向下，两道枝线接到缩进的
-// 子节点（与 sideRowView 的树形缩进结构对应）。节点用圆点——方点与描边
-// 线同框显得又硬又挤；干线与枝线同色同宽，接缝处叠描即成干净拐角。
-func drawTreeIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	x0, y0 := r.X+4, r.Y+4
-	// 根节点略大于子节点：层级差一眼可读；干线沿它的竖直中心往下走
-	root := ui.Path{}
-	root.Circle(x0+2, y0+2.5, 2)
-	p.FillPath(&root, color)
-	spineX := x0 + 2
-	var path ui.Path
-	path.MoveTo(spineX, y0+5).LineTo(spineX, y0+14).
-		MoveTo(spineX, y0+9.5).LineTo(x0+7, y0+9.5).
-		MoveTo(spineX, y0+14).LineTo(x0+7, y0+14)
-	p.StrokePath(&path, 1.5, color)
-	// 子节点圆心在枝线的延长线上：枝线画到圆的左缘，不穿进圆里
-	for _, dy := range []float32{9.5, 14} {
-		c := ui.Path{}
-		c.Circle(x0+8.75, y0+dy, 1.75)
-		p.FillPath(&c, color)
-	}
-}
-
-// drawListIcon 画平铺列表图标：三行「圆点 + 横线」（列表布局的整宽行）。
-// 圆点与树形图标的节点同形，一对图标是同一族。
-func drawListIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	x0, y0 := r.X+4, r.Y+4
-	var path ui.Path
-	for _, dy := range []float32{2.5, 8, 13.5} {
-		d := ui.Path{}
-		d.Circle(x0+1.5, y0+dy, 1.5)
-		p.FillPath(&d, color)
-		path.MoveTo(x0+5.5, y0+dy).LineTo(x0+16, y0+dy)
-	}
-	p.StrokePath(&path, 1.5, color)
 }
 
 // imageZoom 是 zoomImageView 的缩放/平移状态：scale=1 即「适配元素框」（与

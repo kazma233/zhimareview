@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
 
@@ -210,8 +211,9 @@ func TestBuildChangesTreeCompressesDirChains(t *testing.T) {
 	}
 }
 
-// diff 面板头行的布局图标按钮（layoutToggle）：点击翻转层级树/平铺列表，
-// 再点回层级树；图标跟随当前结构；头行同时标识归属（diff）与改动计数。
+// 左栏头行三档分段控件（原布局/视图两个 icon 按钮）：diff树/diff列表
+// 切换平铺与层级结构，选中态跟随当前模式；头行同时保留归属「diff」与
+// 改动计数。
 func TestSidebarLayoutToggle(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -234,24 +236,95 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	}
 	// 面板头行：归属标识 + 改动数（1 处改动）
 	assertPanelStat(t, tt, "diff", "1")
+	assertLeftViewMode(t, tt, "diff树")
 
-	// 点图标按钮 → 平铺列表
-	if err := tt.Click("切换列表布局"); err != nil {
-		t.Fatalf("click layout toggle: %v", err)
+	// 切 diff列表 → 平铺列表
+	if err := tt.Click("diff列表"); err != nil {
+		t.Fatalf("click diff列表: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
 	if !ws.tree.layout {
-		t.Fatal("toggle did not switch to flat list")
+		t.Fatal("clicking diff列表 did not switch to flat list")
 	}
+	assertLeftViewMode(t, tt, "diff列表")
 
-	// 再点图标按钮 → 回层级树
-	if err := tt.Click("切换列表布局"); err != nil {
+	// 切回 diff树 → 层级树
+	if err := tt.Click("diff树"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	tt.Frame()
 	if ws.tree.layout {
-		t.Fatal("toggle did not switch back to tree")
+		t.Fatal("clicking diff树 did not switch back to tree")
 	}
+	assertLeftViewMode(t, tt, "diff树")
+}
+
+// diff 头行同时展示文件数与行数增删：绿加、红减，仅数字（带符号）；
+// 模型变化（重扫/watch）后统计随面板 rev 更新。
+func TestDiffHeaderLineStats(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	write(t, root+"/base.txt", "changed\nadd1\nadd2\n") // 对 index: +3 -1
+	write(t, root+"/new.txt", "u1\nu2\n")               // 未跟踪: +2
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+	if len(ws.changes) != 2 {
+		t.Fatalf("changes = %+v, want 2", ws.changes)
+	}
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+
+	// 文件数沿用「diff N」；行数只显示带符号数字
+	assertPanelStat(t, tt, "diff", "2")
+	plus, ok := tt.Find("+5")
+	if !ok {
+		t.Fatalf("added lines text +5 missing: %q", tt.Texts())
+	}
+	minus, ok := tt.Find("-1")
+	if !ok {
+		t.Fatalf("deleted lines text -1 missing: %q", tt.Texts())
+	}
+	header, _ := tt.Find("diff")
+	if plus.Y+plus.H <= header.Y || minus.Y+minus.H <= header.Y || plus.Y > header.Y+header.H || minus.Y > header.Y+header.H {
+		t.Errorf("line stats not on diff header row: diff=%+v +5=%+v -1=%+v", header, plus, minus)
+	}
+	hasColor := func(r ui.Rect, want s.Color) bool {
+		img := tt.Image()
+		// 小号字经抗锯齿与背景混合，取最接近目标色的像素（阈值防串色）
+		minDist := 1 << 30
+		for y := int(r.Y); y < int(r.Y+r.H); y++ {
+			for x := int(r.X); x < int(r.X+r.W); x++ {
+				c := img.RGBAAt(x, y)
+				dr, dg, db := int(c.R)-int(want.R), int(c.G)-int(want.G), int(c.B)-int(want.B)
+				if d := dr*dr + dg*dg + db*db; d < minDist {
+					minDist = d
+				}
+			}
+		}
+		return minDist < 2000
+	}
+	if !hasColor(plus, s.Hex("#10b981")) {
+		t.Error("added lines number is not green (StatusAdd)")
+	}
+	if !hasColor(minus, s.Hex("#ef4444")) {
+		t.Error("deleted lines number is not red (StatusDel)")
+	}
+
+	// 内容变化后重扫：文件数不变、加行数增长到 +6；头行绑定跟随更新
+	write(t, root+"/new.txt", "u1\nu2\nu3\n")
+	ws.rescan(root)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("+6"); !ok {
+		t.Errorf("updated added lines +6 missing after rescan: %q", tt.Texts())
+	}
+	assertPanelStat(t, tt, "diff", "2")
 }

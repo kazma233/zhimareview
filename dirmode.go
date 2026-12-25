@@ -215,7 +215,7 @@ func (ws *workspace) dirReloadTargets(root string) []string {
 
 // rebuildRows 把目录缓存按展开态拍平成渲染行，并聚合各目录的改动状态。
 func (d *dirPane) rebuildRows(root string, changes []git.Change) {
-	// 文件行的暂存入口按「工作区侧优先」取改动，与 openFile 的「查看 diff」
+	// 文件行的暂存入口按「工作区侧优先」取改动，与 openFile 的改动分流
 	// 同一索引规则（多分区同文件只留一份）
 	byAbs := buildChangeByAbs(changes)
 	// abs → 最重改动状态与数量（前缀匹配）

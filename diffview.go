@@ -211,8 +211,8 @@ type diffPane struct {
 	zoomHandle   ui.Element
 	edEl         ui.Element
 	focusPending bool
-	// fromDir 标记是否目录列表入口打开：「查看 diff」开关翻转时只切换
-	// 目录入口的内容，diff 列表打开的 diff 不受该开关管辖
+	// fromDir 标记是否目录列表入口打开：目录入口的 diff 在改动消失后
+	// 可回落只读查看；diff 列表入口打开的 diff 直接关闭
 	fromDir bool
 	// jumpLine 是新侧要定位到的行（1 起，0 = 无）：搜索结果的内容命中
 	// 打开 diff 时带上，布局量好后（下一帧）滚动一次并清零
@@ -265,8 +265,8 @@ func (ws *workspace) openDiff(v git.Change) {
 	ws.openDiffAs(v, 0)
 }
 
-// openDiffFromDir 是目录列表入口：文件带改动时直接展示 diff；「查看 diff」
-// 开关翻转时只切换这类内容（fromDir）。展开态与布局同样取全局偏好。
+// openDiffFromDir 是目录列表入口：带改动的文件从文件列表打开时直接展示
+// diff（fromDir），展开态与布局取全局偏好。
 func (ws *workspace) openDiffFromDir(v git.Change) {
 	ws.openDiffFromDirAt(v, 0)
 }
@@ -383,6 +383,8 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	takeFocus := ws.diffv.focusPending
 	ws.diffv.focusPending = false
 	if sides.binary {
+		// 二进制内容不支持 Markdown 预览，切回后才能从干净状态进入
+		ws.mdPreview = false
 		// 图片在状态应用时解码一次（帧内不做 IO/解码）；单侧解码失败不
 		// 影响另一侧展示
 		if len(sides.binOld) > 0 {
@@ -437,7 +439,7 @@ func diffLayout(seg int) editor.DiffLayout {
 // renderSeparator 官方分隔条的分步展开版：官方 DefaultSeparator 的「N
 // unmodified lines」按钮点击是 ExpandAll（整段折叠行一次全展开），这里改
 // 为每次点击至多展开 ExpansionLines（默认 100）行，连续点击逐段推进；
-// Shift+点击与两侧尖角按钮的行为不变，仍可全展开，头部「展开未修改」
+// Shift+点击与两侧尖角按钮的行为不变，仍可全展开，diff 头部「展开未修改」
 // 开关也不受影响。外观与结构沿用官方样式。hunk 头分支只在 SetPatch 构建
 // diff 时出现，主 diff 视图用两侧缓冲构建不会触发；SetPatch 的历史视图
 // 未挂本渲染器，仍走官方默认。
@@ -829,29 +831,14 @@ func (ws *workspace) diffView() {
 				ui.Text(v.Path).Style(style.Font(monoFont()), style.FontSize(tk.FontMD), style.SingleLine(true), style.Overflow(style.ClipX)).TruncateMiddle()
 				ui.Text(sectionLabel(v.Section)).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
 			})
-			// 内容模式组：「查看 diff」开关只在目录入口的 diff 头部显示
-			// （diff 列表打开的 diff 与该开关无关）；预览是 md 的渲染模式切换
-			if ws.diffv.fromDir {
-				ws.dirShowDiffCheckbox()
-			}
-			if isMD && ws.diffv.sides != nil && !ws.diffv.sides.binary {
-				// 渲染模式切换用开关（Segmented），不用会改文案的按钮
-				ws.mdPreviewSwitch("预览", "差异")
-			}
-			if ws.diffv.fromDir || isMD {
-				ui.Divider()
-			}
-			// 浏览工具组：布局形态（统一/分栏，全局偏好）→ 内容范围
-			//（展开未修改，全局偏好）。图片 diff 不参与布局与展开，两侧
-			// 控件都不渲染；查找没有按钮：编辑器 keymap 自带 Cmd/Ctrl+F
-			//（keymap.go），焦点在 diff 内容区即生效
-			if ws.diffv.sides == nil || !ws.diffv.sides.binary {
-				ws.diffLayoutSwitch()
-			}
-			// 展开未修改的图标开关（仅文本 diff 有意义）：收起态上下尖角
-			// 外扩=点击全展开，展开态尖角相向=点击收起；打开时的初始态
-			// 取全局偏好，切换即写回并落盘
+			// 统一的三档内容控件：文本 diff 可用统一/分栏，Markdown 另外
+			// 开放预览；二进制与加载中不可用。展开未修改是文本 diff 的
+			// 内容范围开关，紧邻内容模式组，不另加竖线分隔
+			ws.diffContentModeSwitch(isMD)
 			if ws.diffv.sides != nil && !ws.diffv.sides.binary {
+				// 展开未修改的图标开关：收起态上下尖角外扩=点击全展开，
+				// 展开态尖角相向=点击收起；打开时的初始态取全局偏好，
+				// 切换即写回并落盘
 				ui.DynamicOn(func() bool { return ws.diffv.ed.Expanded() }, func(expanded bool) { ws.expandToggle(expanded) })
 			}
 		})
