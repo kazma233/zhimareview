@@ -305,14 +305,54 @@ func SetSlowExec(pattern string, delay time.Duration) func() {
 	}
 }
 
-// execGateMu 保护 exec 故障注入与并发观测。测试状态全局共享：服务器
-// 连接 goroutine 可能活过测试函数返回，读写两端都过锁。
+// execGateMu 保护 exec 故障注入、阻塞闸门与并发观测。测试状态全局共享：
+// 服务器连接 goroutine 可能活过测试函数返回，读写两端都过锁。
 var (
 	execGateMu      sync.Mutex
 	execFailPattern string
+	execBlock       *execBlockState
 	execActive      int
 	execMaxActive   int
 )
+
+// execBlockState 让命中的 exec 在进入服务端后阻塞，直到测试放行；ready
+// 在 count 路命中命令都进入后关闭，用于无 sleep 地观测并发峰值。
+type execBlockState struct {
+	pattern   string
+	remaining int
+	ready     chan struct{}
+	release   chan struct{}
+}
+
+// SetExecGate 阻塞命令串包含 pattern 的 exec，直到 count 路命中并到达后
+// 关闭 ready，或在 release 放行后继续执行。返回的释放函数幂等，defer 与
+// 用例内各调用一次也安全。
+func SetExecGate(pattern string, count int) (ready <-chan struct{}, release func()) {
+	gate := &execBlockState{
+		pattern:   pattern,
+		remaining: count,
+		ready:     make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	if count <= 0 {
+		close(gate.ready)
+	}
+	execGateMu.Lock()
+	execBlock = gate
+	execGateMu.Unlock()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			execGateMu.Lock()
+			if execBlock == gate {
+				execBlock = nil
+			}
+			close(gate.release)
+			execGateMu.Unlock()
+		})
+	}
+	return gate.ready, release
+}
 
 // SetExecFailure 让命令串包含 pattern 的 exec 请求被拒绝（模拟 sshd 拒绝
 // 会话/执行失败）：客户端拿到的是执行错误而非进程退出码；同连接的 SFTP
@@ -388,6 +428,23 @@ func serveExec(acc ssh.Channel, command string, pathMap func(string) string) {
 	slowExecMu.Unlock()
 	if pat != "" && strings.Contains(command, pat) {
 		time.Sleep(delay)
+	}
+	// 并发观测闸门：命中命令在服务端阻塞，等测试放行后再继续，不靠延时
+	// 猜并发窗口；放行后后续命令不再阻塞。
+	var waitGate <-chan struct{}
+	execGateMu.Lock()
+	if gate := execBlock; gate != nil && strings.Contains(command, gate.pattern) {
+		if gate.remaining > 0 {
+			gate.remaining--
+			if gate.remaining == 0 {
+				close(gate.ready)
+			}
+		}
+		waitGate = gate.release
+	}
+	execGateMu.Unlock()
+	if waitGate != nil {
+		<-waitGate
 	}
 	dir := ""
 	i := 0

@@ -349,6 +349,10 @@ func TestSSHOutputLimitsConcurrentSessions(t *testing.T) {
 	}
 	defer c.Close()
 
+	// sshd 端阻塞前 maxSSHExecSessions 路 exec，等它们都到达后再放行；
+	// 用闸门而非延时来观测并发峰值，不依赖平台 sleep。
+	ready, release := sshtest.SetExecGate("--version", maxSSHExecSessions)
+	defer release()
 	sshtest.ResetExecConcurrency()
 	t.Cleanup(sshtest.ResetExecConcurrency)
 	const n = 12
@@ -358,22 +362,31 @@ func TestSSHOutputLimitsConcurrentSessions(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := c.Output(context.Background(), "", nil, "sleep", "0.15"); err != nil {
+			if _, _, err := c.Output(context.Background(), "", nil, "git", "--version"); err != nil {
 				errs <- err
 			}
 		}()
 	}
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		release()
+		wg.Wait()
+		t.Fatal("concurrent execs did not reach session limit")
+	}
+	if got := sshtest.ExecMaxConcurrency(); got != maxSSHExecSessions {
+		release()
+		wg.Wait()
+		t.Fatalf("peak concurrent exec sessions before release = %d, want %d", got, maxSSHExecSessions)
+	}
+	release()
 	wg.Wait()
 	close(errs)
 	for err := range errs {
 		t.Errorf("Output: %v", err)
 	}
-	got := sshtest.ExecMaxConcurrency()
-	if got > maxSSHExecSessions {
-		t.Errorf("peak concurrent exec sessions = %d, want <= %d", got, maxSSHExecSessions)
-	}
-	if got < 2 {
-		t.Errorf("peak concurrent exec sessions = %d, want >= 2 (concurrency observable)", got)
+	if got := sshtest.ExecMaxConcurrency(); got != maxSSHExecSessions {
+		t.Errorf("peak concurrent exec sessions = %d, want %d", got, maxSSHExecSessions)
 	}
 }
 

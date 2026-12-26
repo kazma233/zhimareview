@@ -141,7 +141,7 @@ func scrollPreviewToEnd(tt *ui.Tester) {
 func TestMarkdownPreviewKeepsScrollOnFileReload(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	body := longMarkdownBody("END-ANCHOR")
-	path := filepath.Join(root, "long.md")
+	path := root + "/long.md"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
