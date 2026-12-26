@@ -202,14 +202,21 @@ func compressBackup(path string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
 	gzPath := path + ".gz"
 	out, err := os.OpenFile(gzPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
+		_ = in.Close()
 		return err
 	}
 	zw := gzip.NewWriter(out)
 	if _, err := io.Copy(zw, in); err != nil {
+		_ = in.Close()
+		_ = zw.Close()
+		_ = out.Close()
+		_ = os.Remove(gzPath)
+		return err
+	}
+	if err := in.Close(); err != nil {
 		_ = zw.Close()
 		_ = out.Close()
 		_ = os.Remove(gzPath)
