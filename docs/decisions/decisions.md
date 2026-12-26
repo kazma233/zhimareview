@@ -67,6 +67,16 @@
 > `go build`、`go vet`、`go tool mygo vet .`、`go test ./...`（含
 > `CGO_ENABLED=0`）通过；applog 轮转与 fsx ssh 两失败经 beta.14 A/B
 > 对照确认为既有 Windows 环境问题（文件锁、PATH 无 sleep），与升级无关。
+>
+> 2026-12-26：依赖升级到 MyGo 1.0.0-beta.16。破坏性变更（`NumberInput`/
+> `DecimalInput` 返回类型、`SplitElement.Label` 返回 `*SplitElement`）均未
+> 涉及本项目所用 API；`go tool mygo migrate-ui .` 预览 0 TODO（列出的 47
+> 个文件仅行尾差异，无源码变更）。beta.16 新能力（`DiffState.GutterMarks`、
+> overview ruler、编辑器背景透明、`NotificationOptions.Actions`、
+> `For`/集合的 `Equal` 比较等）暂未采用。新增主线程信号读写检测由
+> Tester/运行时覆盖，`go build`、`go vet`、`go tool mygo vet .`、
+> `go build -tags e2e`、`CGO_ENABLED=0 go test ./...` 通过。窗口内渲染与
+> 交互需人工冒烟。
 
 2026-12-23（连接生命周期）：诊断 5cf4b576 暴露「SSH 静默断链后应用永不重连，
 8 小时每 15s 重试失败、模型被清空、错误反复弹窗」。归属源定案：死链检测归
