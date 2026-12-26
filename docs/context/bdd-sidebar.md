@@ -23,14 +23,15 @@
 
 - 左栏头行：diff 视图显示「diff」+ 改动统计 + 头部三档分段控件；文件视图
   显示「文件」+ 同一三档分段控件（不显示改动统计）。diff 的改动统计=文件数
-  （沿用 `panelStats` 扫描/刷新文案）+ 行数增删：绿 `+N`（StatusAdd）/红 `-N`
-  （StatusDel），只显示带符号数字；数据来自 `git.Change.Added/Deleted`（unstaged/
+  + 行数增删：绿 `+N`（StatusAdd）/红 `-N`（StatusDel），只显示带符号数字；
+  扫描中统计保持计数不变（不再显示「扫描中…/刷新中…」文字，扫描态统一由
+  顶栏刷新按钮的转圈与禁用呈现）；数据来自 `git.Change.Added/Deleted`（unstaged/
   staged 按分区 numstat，未跟踪文本按内容行数计新增、二进制 0），模型变化经
   `tree.rev` 重算。分段控件选项为
   `diff树 / diff列表 / 目录`，无障碍 Label 为「左栏视图」：选「diff树」切回
   diff 视图并落层级树；选「diff列表」切回 diff 视图并落平铺列表；选「目录」切到
   文件列表视图（按需激活目录）。三档内边距收窄以与头行标签/
-  统计同排不溢出（窄栏与扫描中文案都需完整落在头行内）。
+  统计同排不溢出（窄栏下仍需完整落在头行内）。
 - 默认左栏为 diff 视图；切换同步更新 `leftView` 镜像与 `leftViewSig`，重建
   左栏头行与内容分支，不 bump 整页；隐藏分支用 `ui.Show` 只构建激活分支，不
   创建 `treeList`、空态与信号订阅。

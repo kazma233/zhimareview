@@ -22,11 +22,11 @@ func (ws *workspace) rescanWith(dir string, done func()) {
 	if dir == "" {
 		return
 	}
-	ws.scanning = true
+	ws.setScanning(true)
 	ws.scanSeq++
 	seq := ws.scanSeq
 	if len(ws.repos) == 0 {
-		// 空态文案要立刻从「没有仓库」切到「扫描中…」。
+		// 空态文案要立刻从「没有仓库」切到扫描占位。
 		bumpSig(&ws.projects.structureRev)
 	}
 	// 扫描可由对话框回调触发（不在渲染帧内），置旗标后主动请求重绘
@@ -77,7 +77,7 @@ func (ws *workspace) applyScanFindFailure(seq uint64, dir string, findErr error)
 	if seq != ws.scanSeq || ws.root != dir || ws.mode != "work" {
 		return
 	}
-	ws.scanning = false
+	ws.setScanning(false)
 	noteFailure("scan", scanRootKey(ws.root), "scan.root_fail", errKind(findErr), "root_id", applog.HashID(ws.root))
 	bumpSig(&ws.tree.rev)
 	bumpSig(&ws.projects.rev)
@@ -130,7 +130,7 @@ func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo,
 		// 仓库集合/改动变了：分支状态可能过期，交给右栏渲染帧补读
 		ws.projects.statusStale = true
 	}
-	ws.scanning = false
+	ws.setScanning(false)
 	ws.clearErr()
 	// 根目录变化时目录模式状态重置（行一并清空）；默认 diff 视图不读目录，
 	// 文件视图激活时根层随扫描就位，loadDir 对缓存命中是 no-op。
@@ -158,8 +158,8 @@ func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo,
 	if changed {
 		ws.applyChangedModel()
 	} else {
-		// 扫描结束但模型没变：「刷新中…」仍要退回计数，项目与 diff 头行
-		// 都靠各自面板 rev 重算。
+		// 扫描结束但模型没变：计数不变，项目与 diff 头行仍要各自 bump
+		// 以退出扫描占位。
 		bumpSig(&ws.tree.rev)
 		bumpSig(&ws.projects.rev)
 	}
@@ -272,6 +272,9 @@ func firstRepoWithChanges(found []git.Repo, changes []git.Change) string {
 // 远程操作结果（失败徽标/批量 fetch 结果）。在途远程操作不取消。
 // 断线态下刷新的语义是重新拉取 = 先重连（用户决策）：读取的前提是连接。
 func (ws *workspace) refresh() {
+	if ws.scanning {
+		return
+	}
 	if ws.conn.down() {
 		ws.reconnectManually()
 		return
@@ -281,7 +284,12 @@ func (ws *workspace) refresh() {
 }
 
 // refreshModel 是扫描/历史/分支状态的统一重读（手动刷新与焦点刷新共用）。
+// 同一轮扫描在途时不叠加新轮次：旧轮次可能刚扫完模型，叠一轮只会让刷新
+// 按钮的转圈拖到更晚才消失。
 func (ws *workspace) refreshModel() {
+	if ws.scanning {
+		return
+	}
 	ws.rescan(ws.root)
 	ws.reloadCommits()
 	ws.loadRepoStatuses()
@@ -298,6 +306,9 @@ const refreshThrottle = 2 * time.Second
 // 刷新一次即可对上。焦点刷新不清空远程操作结果（只有手动刷新清）。
 func (ws *workspace) refreshOnDemand() {
 	if ws.mode != "work" || ws.root == "" {
+		return
+	}
+	if ws.scanning {
 		return
 	}
 	// 断线态（重连中/已断开）：自动刷新静默跳过，读取失败由断线态呈现，

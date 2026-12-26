@@ -24,15 +24,20 @@ const (
 func (ws *workspace) historyView() {
 	tk := appTokens()
 	if ws.activeRepo == "" {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-			switch {
-			case ws.scanning:
-				emptyState("扫描中…", "")
-			case len(ws.repos) == 0:
-				emptyState("没有仓库可查看", "")
-			default:
-				emptyState("没有仓库可查看", "在右侧选择一个项目")
-			}
+		ui.DynamicOn(func() bool {
+			ws.projects.rev.Get()
+			return ws.scanningSig.Get()
+		}, func(scanning bool) {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
+				switch {
+				case scanning:
+					// 扫描中只由顶栏刷新按钮呈现，内容区留空。
+				case len(ws.repos) == 0:
+					emptyState("没有仓库可查看", "")
+				default:
+					emptyState("没有仓库可查看", "在右侧选择一个项目")
+				}
+			})
 		})
 		return
 	}

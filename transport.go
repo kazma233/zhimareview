@@ -529,7 +529,7 @@ func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.F
 	ws.app.syncTitle()
 	ws.repos = nil
 	ws.changes = nil
-	ws.scanning = false
+	ws.setScanning(false)
 	logDebug("transport", "remote.root.enter", "进入远程根",
 		"host_id", hostID(remote), "port", remote.Port, "root_id", applog.HashID(ws.root))
 	ws.applyChangedModel()

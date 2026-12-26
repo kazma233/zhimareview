@@ -93,6 +93,9 @@ type workspace struct {
 	// lastRefresh 是上次重扫时间：切 tab / 窗口获得焦点的重扫按它节流
 	lastRefresh time.Time
 	scanning    bool
+	// scanningSig 是 scanning 的信号镜像，驱动顶栏刷新按钮的转圈与禁用。
+	// 扫描态不再以文字文案出现在面板/空态里，所有展示统一读这个信号。
+	scanningSig *ui.Signal[bool]
 	// scanSeq 是扫描世代：同一根目录的手动刷新、焦点刷新与 watch 兜底可能
 	// 重叠，只有最新一轮的结果能落地。
 	scanSeq uint64
@@ -204,6 +207,7 @@ func newWorkspace(app *application) *workspace {
 		errRev:            ui.NewSignal(0),
 		connRev:           ui.NewSignal(0),
 		restoreFailRev:    ui.NewSignal(0),
+		scanningSig:       ui.NewSignal(false),
 		leftSizeSig:       ui.NewSignal(float32(300)),
 		rightSizeSig:      ui.NewSignal(float32(320)),
 		diffv:             diffPane{ed: &editor.DiffState{}, mdScroll: ui.NewScrollState()},
@@ -289,6 +293,18 @@ func (ws *workspace) setRightCollapsed(collapsed bool) {
 	}
 }
 
+// setScanning 是扫描态的唯一写点：同步纯 Go 镜像与刷新按钮信号。
+// 同一状态重复设置不触发信号，避免重叠扫描开始/结束时无谓重建按钮。
+func (ws *workspace) setScanning(on bool) {
+	if ws.scanning == on {
+		return
+	}
+	ws.scanning = on
+	if ws.scanningSig != nil {
+		ws.scanningSig.Set(on)
+	}
+}
+
 // setMode 切换选择态/工作态。内容层只认 ws.rev，app.bump 只重建 tab 条，
 // 两态路由必须自己 bump 内容；tab 标题也要跟着模式变。
 func (ws *workspace) setMode(mode string) {
@@ -368,18 +384,13 @@ func (ws *workspace) tabTitle() string {
 	return "新标签页"
 }
 
-// tabTooltip 是 tab 悬停概况：全路径 + 仓库/改动数量，扫描中替代计数，
-// 错误标题追加一行。生成的字符串每次构建随状态派生，不做缓存。
+// tabTooltip 是 tab 悬停概况：全路径 + 仓库/改动数量，错误标题追加一行。
+// 生成的字符串每次构建随状态派生，不做缓存。
 func (ws *workspace) tabTooltip() string {
 	if ws.mode != "work" {
 		return "新标签页 · 未选择目录"
 	}
-	body := ws.root
-	if ws.scanning {
-		body += "\n扫描中…"
-	} else {
-		body += fmt.Sprintf("\n%d 个仓库 · %d 处改动", len(ws.repos), len(ws.changes))
-	}
+	body := fmt.Sprintf("%s\n%d 个仓库 · %d 处改动", ws.root, len(ws.repos), len(ws.changes))
 	if ws.err != nil {
 		body += "\n错误：" + ws.err.title
 	}
@@ -429,6 +440,30 @@ func (ws *workspace) searchEntryView() {
 	})
 }
 
+// refreshButtonView 是顶栏刷新按钮：扫描/刷新在途时换成转圈并禁用，
+// 防止重复点击；空闲时恢复静态刷新图标。信号只驱动禁用态与图标绘制，
+// 不重建按钮节点，动画帧由 Draw 自己请求。
+func (ws *workspace) refreshButtonView(tk tokens) {
+	iconButton(tk, "refresh", "刷新", "刷新", ws.scanningSig.Get, toolbarIconInset, func(p *ui.Painter, r ui.Rect, color s.Color) {
+		if !p.Disabled() {
+			drawRefreshIcon(p, r, color)
+			return
+		}
+		p.AnimationFrame()
+		phase := float32(p.Now().UnixMilli()%refreshSpinPeriodMs) / refreshSpinPeriodMs * 360
+		center := r.Center()
+		// 转圈是状态指示，保留常规图标色；禁用仍由 Disabled 拦截点击。
+		p.Transform(ui.Rotation(phase).Around(center.X, center.Y), func() {
+			p.Icon(icRefresh, r, tk.Muted)
+		})
+	}).DimDisabled(false).Busy(ws.scanningSig.Get).OnClick(func() {
+		ws.refresh()
+	})
+}
+
+// refreshSpinPeriodMs 是刷新图标转一圈的周期（毫秒）。
+const refreshSpinPeriodMs = 900
+
 // topBarView 是顶栏：导航与动作靠左（远离窗口右侧控制按钮，tooltip 不被
 // 遮挡），项目名加重 + 完整路径弱化随其后（两级定位，长路径中截）。最右
 // 是右栏项目区显示/隐藏按钮（工作区与历史页共用顶栏）。全部 fetch 归右栏
@@ -439,9 +474,7 @@ func (ws *workspace) topBarView(tk tokens) {
 		// 导航与动作的分组线：页面切换是导航，之后是动作区，混排时语义不清
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(tk.Border), s.NoShrink(true))
 		ws.searchEntryView()
-		iconButton(tk, "refresh", "刷新", "刷新", false, toolbarIconInset, drawRefreshIcon).OnClick(func() {
-			ws.refresh()
-		})
+		ws.refreshButtonView(tk)
 		iconButton(tk, "settings", "设置", "设置", false, toolbarIconInset, drawSettingsIcon).OnClick(func() {
 			ws.openSettings()
 		})
@@ -511,19 +544,6 @@ func panelHeader(tk tokens, label string, stats func() string, tail func()) {
 	})
 }
 
-// panelStats 是面板头行的计数文案：首次扫描（尚无仓库）显示占位；已有模型
-// 的重扫保留上一版计数并标「刷新中…」；非扫描直接返回计数。
-func (ws *workspace) panelStats(count string) string {
-	switch {
-	case ws.scanning && len(ws.repos) == 0:
-		return "扫描中…"
-	case ws.scanning:
-		return count + " · 刷新中…"
-	default:
-		return count
-	}
-}
-
 // leftSidebarView 是左栏：diff 视图（默认）与文件列表视图共用；头行右上角
 // 放文件/diff 切换，diff 内保留原树/列表布局图标按钮。ui.Show 只执行激活
 // 分支的闭包，隐藏视图不构建列表、空态与其信号订阅，也不触发目录读取。
@@ -564,10 +584,8 @@ func (ws *workspace) leftSidebarHeader(tk tokens) {
 			ui.Text("diff").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 			ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
-					// 扫描开始/结束只 bump 面板 rev：统计文案必须在这里订阅，
-					// 否则首帧算出的「扫描中…」会一直留在头行。
 					ws.tree.rev.Get()
-					return ws.panelStats(fmt.Sprintf("%d", len(ws.changes)))
+					return fmt.Sprintf("%d", len(ws.changes))
 				}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 				ui.Text(func() string {
 					ws.tree.rev.Get()
@@ -653,17 +671,22 @@ func (ws *workspace) renderDirPane() {
 		// 目标行出现即由 consume 滚动并选中，无 pending 时 consume 直接返回。
 		ui.AfterFrame(func() { ws.consumeDirLocate(list) })
 	}, func() {
-		ui.DynamicOn(ws.dirs.rev.Get, func(int) {
+		ui.DynamicOn(func() bool {
+			ws.dirs.rev.Get()
+			return ws.scanningSig.Get()
+		}, func(scanning bool) {
 			ui.DynamicOn(ws.connRev.Get, func(int) {
 				switch {
 				case ws.conn.down():
 					remoteDisconnectState(ws)
 				case ws.connecting:
 					emptyState("连接远程中…", "")
-				case ws.dirs.fail[ws.root] != "" && !ws.scanning:
+				case ws.dirs.fail[ws.root] != "" && !scanning:
 					emptyState("无法读取目录", ws.dirs.fail[ws.root])
-				case ws.scanning || ws.dirs.loading[ws.root]:
+				case ws.dirs.loading[ws.root]:
 					emptyState("加载中…", "")
+				case scanning:
+					// 扫描中只由顶栏刷新按钮呈现，内容区留空。
 				default:
 					emptyState("空目录", "")
 				}
@@ -676,13 +699,16 @@ func (ws *workspace) renderDirPane() {
 // 原生 List，差别在数据适配与选中动作）。
 func (ws *workspace) renderDiffPane() {
 	empty := func() {
-		ui.DynamicOn(ws.tree.rev.Get, func(int) {
+		ui.DynamicOn(func() bool {
+			ws.tree.rev.Get()
+			return ws.scanningSig.Get()
+		}, func(scanning bool) {
 			ui.DynamicOn(ws.connRev.Get, func(int) {
 				switch {
 				case ws.conn.down():
 					remoteDisconnectState(ws)
-				case ws.scanning && len(ws.repos) == 0:
-					emptyState("扫描中…", "")
+				case scanning && len(ws.repos) == 0:
+					// 扫描中只由顶栏刷新按钮呈现，内容区留空。
 				case len(ws.repos) == 0:
 					emptyState("没有找到 git 仓库", "")
 				case len(ws.changes) == 0:
@@ -752,17 +778,22 @@ func (ws *workspace) mainView() {
 // landingView 是未打开 diff/文件时的主区：空态提示。
 // 不做提交功能，这里没有提交框。
 func (ws *workspace) landingView() {
-	// scanning/repos/changes 是普通字段：扫描开始/结束经 bumpPanes 推进
-	// projects.rev，这里订阅它，才能把「扫描中」换回结果空态。
-	ui.DynamicOn(ws.projects.rev.Get, func(int) {
+	// scanning/repos/changes 是普通字段：扫描开始/结束经 bumpPanes 推进面板
+	// rev，这里订阅它和扫描信号，才能把扫描占位换回结果空态。
+	ui.DynamicOn(func() bool {
+		ws.tree.rev.Get()
+		return ws.scanningSig.Get()
+	}, func(scanning bool) {
 		ui.DynamicOn(ws.connRev.Get, func(int) {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
 				switch {
 				case ws.conn.down():
 					remoteDisconnectState(ws)
-				case len(ws.repos) == 0 && !ws.scanning:
+				case scanning:
+					// 扫描中只由顶栏刷新按钮呈现，内容区留空。
+				case len(ws.repos) == 0:
 					emptyState("没有找到 git 仓库", "换一个目录重新扫描")
-				case len(ws.changes) == 0 && !ws.scanning:
+				case len(ws.changes) == 0:
 					emptyState("工作区干净", "所有仓库都没有未提交的改动")
 				default:
 					emptyState("点击左侧文件查看", "")

@@ -35,6 +35,51 @@ func TestRefreshOnDemandThrottle(t *testing.T) {
 	}
 }
 
+// 后台触发的刷新（焦点/切 tab 共用 refreshOnDemand）在扫描在途时同样
+// 让顶栏刷新按钮进入转圈禁用态，落地后恢复空闲；不只是手动点按钮才转圈。
+func TestRefreshOnDemandSpinsWhileScanInFlight(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	if info, ok := tt.AccessNamed("刷新"); !ok || info.Disabled || info.Busy {
+		t.Fatalf("idle refresh button = %+v ok=%v, want enabled and not busy", info, ok)
+	}
+
+	q := &testQueue{}
+	ws.post = q.post
+	ws.lastRefresh = time.Now().Add(-2 * refreshThrottle)
+	ws.refreshOnDemand()
+	if !ws.scanning {
+		t.Fatal("background refresh did not enter scanning state")
+	}
+	tt.Frame()
+	info, ok := tt.AccessNamed("刷新")
+	if !ok || !info.Disabled || !info.Busy {
+		t.Fatalf("background refresh button = %+v ok=%v, want disabled and busy", info, ok)
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("background refresh did not animate the refresh button")
+	}
+
+	waitFor(t, func() bool { return q.pending() > 0 }, 5*time.Second, "scan not marshalled")
+	q.drain()
+	tt.Frame()
+	if ws.scanning {
+		t.Fatal("scanning still true after background scan applied")
+	}
+	if tt.FrameRequested() {
+		t.Fatal("settled background refresh still asked for a frame")
+	}
+	if info, ok := tt.AccessNamed("刷新"); !ok || info.Disabled || info.Busy {
+		t.Fatalf("settled refresh button = %+v ok=%v, want enabled and not busy", info, ok)
+	}
+}
+
 // pick 态 tab 不重扫（没有根目录可扫）。
 func TestRefreshOnDemandSkipsPick(t *testing.T) {
 	a := restoreApplication(nil)

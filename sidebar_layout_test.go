@@ -65,12 +65,12 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	}
 	assertLeftViewMode(t, tt, "diff树")
 	checkSegmentsFit()
-	// 扫描中的长统计文案也不把三档挤出侧栏
-	ws.scanning = true
+	// 扫描中的统计文案不把三档挤出侧栏
+	ws.setScanning(true)
 	bumpSig(&ws.tree.rev)
 	tt.Frame()
 	checkSegmentsFit()
-	ws.scanning = false
+	ws.setScanning(false)
 	bumpSig(&ws.tree.rev)
 	tt.Frame()
 	for _, old := range []string{"切换左栏视图", "切换列表布局"} {

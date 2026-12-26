@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
@@ -130,7 +132,8 @@ func TestTopBarOrder(t *testing.T) {
 	}
 }
 
-// 面板头行的扫描态：首次扫描显示占位；已有模型的重扫保留计数并标「刷新中…」。
+// 首次扫描（尚无仓库）与已有模型的重扫都不改统计文案，扫描态只由顶栏
+// 刷新按钮的转圈与禁用呈现。
 func TestPanelStatsScanning(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
@@ -141,35 +144,38 @@ func TestPanelStatsScanning(t *testing.T) {
 		{RepoPath: "D:/repos/demo", RepoRel: "demo", Path: "b.go", Section: "unstaged", Code: "M"},
 	}
 	ws.applyScanState("D:/repos", repos, changes)
-	ws.scanning = true
+	ws.setScanning(true)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
-	assertPanelStat(t, tt, "diff", "2 · 刷新中…")
-	assertPanelStat(t, tt, "项目", "1 个 · 2 处改动 · 刷新中…")
+	assertPanelStat(t, tt, "diff", "2")
+	assertPanelStat(t, tt, "项目", "1 个 · 2 处改动")
 
-	// 首次扫描（尚无仓库）：项目区显示扫描占位
+	// 首次扫描（尚无仓库）：项目区不显示「扫描中…」，扫描态归顶栏刷新按钮
 	first := newWorkspace(nil)
-	first.mode = "work"
+	first.setMode("work")
 	first.root = "D:/missing"
-	first.scanning = true
-	if got := first.panelStats("0 个 · 0 处改动"); got != "扫描中…" {
-		t.Fatalf("first scan stats = %q, want 扫描中…", got)
+	first.setScanning(true)
+	ttFirst := newWorkspaceTester(first, 1180, 800)
+	ttFirst.Frame()
+	if ttFirst.HasText("扫描中…") || ttFirst.HasText("刷新中…") {
+		t.Fatalf("texts = %q, want no scanning text in content", ttFirst.Texts())
 	}
 }
 
-// 扫描结束后头行必须离开「扫描中…」：视图只建一次，统计文案靠面板 rev
-// 绑定更新；模型没变（changed=false）也要 bump，否则占位一直留着。
+// 扫描结束后内容区空态出现：视图只建一次，统计文案靠面板 rev 绑定更新；
+// 模型没变（changed=false）也要 bump，否则空态一直留着。
 func TestPanelStatsLeaveScanning(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = root
-	ws.scanning = true
+	ws.setScanning(true)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	assertPanelStat(t, tt, "diff", "扫描中…")
-	assertPanelStat(t, tt, "项目", "扫描中…")
+	if tt.HasText("扫描中…") || tt.HasText("没有找到 git 仓库") {
+		t.Fatalf("texts = %q, want no scanning or empty state while scanning", tt.Texts())
+	}
 
 	// 扫描完成且仓库/改动与旧模型相同：走 changed=false 分支
 	ws.applyScanState(root, nil, nil)
@@ -179,4 +185,67 @@ func TestPanelStatsLeaveScanning(t *testing.T) {
 	}
 	assertPanelStat(t, tt, "diff", "0")
 	assertPanelStat(t, tt, "项目", "0 个 · 0 处改动")
+	if !tt.HasText("没有找到 git 仓库") {
+		t.Fatalf("texts = %q, want empty state after scan", tt.Texts())
+	}
+}
+
+// 刷新按钮的扫描态：转圈、禁用、无障碍忙碌，且只在扫描态请求动画帧；
+// 扫描中点击不再触发第二轮刷新。
+func TestRefreshButtonSpinsAndDisablesWhileScanning(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	ws.applyScanState(root, nil, nil)
+
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("idle refresh button asked for frames")
+	}
+	if info, ok := tt.AccessNamed("刷新"); !ok || info.Disabled || info.Busy {
+		t.Fatalf("idle refresh button = %+v ok=%v, want enabled and not busy", info, ok)
+	}
+
+	ws.setScanning(true)
+	tt.Frame()
+	info, ok := tt.AccessNamed("刷新")
+	if !ok || !info.Disabled || !info.Busy {
+		t.Fatalf("scanning refresh button = %+v ok=%v, want disabled and busy", info, ok)
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("spinning refresh button did not ask for a frame")
+	}
+	before := tt.Image()
+	tt.Advance(200 * time.Millisecond)
+	after := tt.Image()
+	if bytes.Equal(before.Pix, after.Pix) {
+		t.Fatal("refresh icon did not rotate while scanning")
+	}
+
+	// 扫描中点击禁用按钮不触发新扫描，也不清错误。
+	ws.setErr("sentinel", "keep")
+	if err := tt.Click("刷新"); err == nil {
+		tt.Frame()
+	}
+	if ws.errText() == "" {
+		t.Fatal("disabled refresh button ran refresh and cleared error")
+	}
+
+	// 扫描中走统一刷新入口不会叠第二轮，也不会提前清掉扫描态。
+	seq := ws.scanSeq
+	ws.refresh()
+	if ws.scanSeq != seq || !ws.scanning {
+		t.Fatalf("refresh while scanning: seq %d -> %d, scanning=%v", seq, ws.scanSeq, ws.scanning)
+	}
+
+	ws.setScanning(false)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("settled refresh button still asked for a frame")
+	}
+	if info, ok := tt.AccessNamed("刷新"); !ok || info.Disabled || info.Busy {
+		t.Fatalf("settled refresh button = %+v ok=%v, want enabled and not busy", info, ok)
+	}
 }

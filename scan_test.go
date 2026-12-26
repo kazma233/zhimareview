@@ -104,7 +104,7 @@ func TestWatchCollectWaitsForScan(t *testing.T) {
 	ws.root = "D:/repos"
 	repo := git.Repo{Path: "D:/repos/a", Name: "a", Rel: "a"}
 	ws.repos = []git.Repo{repo}
-	ws.scanning = true
+	ws.setScanning(true)
 
 	ws.collectChanges(ws.repos, ws.root)
 	if ws.collectInFlight || !ws.collectPending[repo.Path] {
@@ -131,7 +131,7 @@ func TestScanFlushesPendingWatchCollect(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = root
-	ws.scanning = true
+	ws.setScanning(true)
 	ws.collectPending = map[string]bool{repos[0].Path: true}
 	ws.applyScanState(root, repos, nil)
 	if ws.collectPending != nil {

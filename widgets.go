@@ -312,21 +312,20 @@ const toolbarIconInset float32 = 4.5
 
 // iconButton 是顶栏/面板头的 24px 图标按钮：悬停底色并提亮图标、tooltip、
 // 自绘图标；禁用时图标降透明度（自绘不吃框架的禁用观感）。inkInset 收窄
-// 实际绘制的墨迹范围，按钮点击区仍保持 24px。
-func iconButton(tk tokens, key, label, tooltip string, disabled bool, inkInset float32, draw func(*ui.Painter, ui.Rect, s.Color)) ui.Element {
+// 实际绘制的墨迹范围，按钮点击区仍保持 24px。disabled 接受信号/绑定函数，
+// 禁用观感在绘制时读取 p.Disabled()，避免构建期把状态固化成常量。
+func iconButton[V ui.BoolValue](tk tokens, key, label, tooltip string, disabled V, inkInset float32, draw func(*ui.Painter, ui.Rect, s.Color)) ui.Element {
 	btn := ui.ButtonBase().Label(label).Disabled(disabled).
 		Style(s.Width(24), s.Height(24), s.Radius(tk.RowRadius), s.NoShrink(true),
 			s.Hover(s.Background(tk.SurfaceHover))).Key(key)
 	btn.Tooltip(tooltip)
-	col := tk.Muted
-	if disabled {
-		col = tk.Muted.Alpha(0.4)
-	}
 	return btn.Draw(func(p *ui.Painter, r ui.Rect) {
-		color := col
-		// 自绘图标不经过 style.TextColor，hover 提亮要在绘制时读状态
-		// （hover 变化本身会触发重绘）。
-		if !disabled && p.Hovered() {
+		color := tk.Muted
+		if p.Disabled() {
+			color = tk.Muted.Alpha(0.4)
+		} else if p.Hovered() {
+			// 自绘图标不经过 style.TextColor，hover 提亮要在绘制时读状态
+			// （hover 变化本身会触发重绘）。
 			color = tk.Text
 		}
 		if inkInset > 0 {

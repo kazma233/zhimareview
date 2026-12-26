@@ -79,9 +79,10 @@ func TestDirPaneLoadingStateCentered(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = root
-	// 初始扫描在途：目录行尚未就绪
-	ws.scanning = true
+	// 目录读取在途：目录行尚未就绪
 	ws.setLeftView(leftViewFiles)
+	ws.dirs.loading[ws.root] = true
+	bumpSig(&ws.dirs.rev)
 
 	const w, h float32 = 1180, 800
 	tt := newWorkspaceTester(ws, w, h)

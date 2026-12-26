@@ -23,15 +23,18 @@ func (ws *workspace) projectSidebarView() {
 	})
 }
 
-// projectHeaderView 是项目区头行：统计 + 全部 fetch。统计与 diff 面板同口径
-// （panelStats：重扫保留上一版计数并标「刷新中…」）。全部 fetch 在单仓库
+// projectHeaderView 是项目区头行：统计 + 全部 fetch。全部 fetch 在单仓库
 // 操作在途时禁用；运行中保持可点，点击只重开进度模态。
 func (ws *workspace) projectHeaderView(tk tokens) {
 	disabled := len(ws.repos) == 0 || ws.projects.anyBusy()
-	stats := ws.panelStats(fmt.Sprintf("%d 个 · %d 处改动", len(ws.repos), len(ws.changes)))
+	stats := fmt.Sprintf("%d 个 · %d 处改动", len(ws.repos), len(ws.changes))
 	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.ScrollbarGutter, 0, tk.ScrollbarGutter), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		ui.Text("项目").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
-		ui.Text(stats).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
+		ui.Text(func() string {
+			// 扫描开始/结束只 bump 面板 rev；项目区统计随项目卡 rev 重算。
+			ws.projects.rev.Get()
+			return stats
+		}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 		ui.Spacer()
 		btn := ui.Button("全部 fetch").Style(s.Height(24)).Disabled(disabled)
 		switch {
@@ -66,11 +69,12 @@ func (ws *workspace) projectCardsBody(tk tokens) {
 	ui.ScrollView().Key("project-cards").TrackScroll(ws.projects.scroll).Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(tk.Space(1.5), 0, tk.Space(1.5), 0), s.Gap(tk.Space(1.5))).Children(func() {
 			if len(ws.repos) == 0 {
-				label := "没有找到 git 仓库"
-				if ws.scanning {
-					label = "扫描中…"
-				}
-				ui.Text(label).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.Padding(2, 2))
+				// 扫描中只由顶栏刷新按钮呈现，卡片区留空。
+				ui.Show(func() bool {
+					return !ws.scanningSig.Get()
+				}, func() {
+					ui.Text("没有找到 git 仓库").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.Padding(2, 2))
+				})
 				return
 			}
 			for i := range ws.repos {

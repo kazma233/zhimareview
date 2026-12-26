@@ -119,8 +119,8 @@ func TestSessionJSONShape(t *testing.T) {
 	}
 }
 
-// 悬停概况：全路径 + 仓库/改动数量；扫描中替代计数，错误追加标题；
-// pick 态给入口提示。标题优先用户重命名。
+// 悬停概况：全路径 + 仓库/改动数量，错误追加标题；pick 态给入口提示。
+// 标题优先用户重命名；扫描态不改变悬停计数。
 func TestTabTitleAndTooltip(t *testing.T) {
 	ws := newWorkspace(nil)
 	if ws.tabTitle() != "新标签页" || !strings.Contains(ws.tabTooltip(), "未选择目录") {
@@ -138,11 +138,11 @@ func TestTabTitleAndTooltip(t *testing.T) {
 			t.Fatalf("tooltip %q missing %q", tip, want)
 		}
 	}
-	ws.scanning = true
-	if tip := ws.tabTooltip(); !strings.Contains(tip, "扫描中") || strings.Contains(tip, "个仓库") {
-		t.Fatalf("scanning tooltip = %q", tip)
+	ws.setScanning(true)
+	if tip := ws.tabTooltip(); strings.Contains(tip, "扫描中") || !strings.Contains(tip, "2 个仓库") {
+		t.Fatalf("scanning tooltip = %q, want counts unchanged", tip)
 	}
-	ws.scanning = false
+	ws.setScanning(false)
 	ws.setErr("pull 失败", "detail")
 	if tip := ws.tabTooltip(); !strings.Contains(tip, "错误：pull 失败") {
 		t.Fatalf("error tooltip = %q", tip)
