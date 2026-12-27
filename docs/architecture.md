@@ -17,7 +17,7 @@ transport.go         根规格（本地路径 / ssh://user@host/path）与建连
 connectdialog.go     连接远程模态：目标/认证方式（密钥/密码）/密码表单、未知主机指纹确认、错误行
 servers.go           SSH 服务器档案接入与已保存服务器列表模态（密钥档案自动建连、密码档案转密码模态、移除档案）
 remote.go            单仓库 fetch/pull 与全部 fetch 的编排、进度模态、卡片结果与错误聚合
-tabbar.go            自绘标题栏 tab 条（TabsBase 拖拽/关闭 + ＋ + 颜色/重命名 + DragWindow）
+tabbar.go            自绘标题栏 tab 条（三平台统一 32 高，TabsBase 拖拽/关闭 + ＋ + 颜色/重命名 + DragWindow；右侧控制组与关闭钮随标题栏高度等比缩放）
 tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级、config 清洗与有效颜色解析
 tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，即时落盘）
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭

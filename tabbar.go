@@ -10,9 +10,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// tabBarH 是 tab 条的兜底高度：仅在全屏等 TitleBar 零值（红绿灯隐藏）
-// 场景生效；正常态行高跟 bar.Height 走以对齐红绿灯（见 tabBar）。
-const tabBarH float32 = 28
+// tabBarH 是标题栏统一高度：app.go 用 WindowOptions.TitleBarHeight 向
+// 三平台请求该值（系统控件按框架约定填满或居中其中），全屏等 TitleBar
+// 为零值的场景也用它兜底，避免行高跳动。
+const tabBarH float32 = 32
+
+// tabBarScale 返回标题栏高度相对标准高度 tabBarH 的缩放比例：右侧控制组、
+// tab 内关闭钮与图标留白按它等比缩放，标题栏高度变化时按钮不显得偏小。
+func tabBarScale(barH float32) float32 { return barH / tabBarH }
 
 // tabGap 是 tab 与系统组件（红绿灯/Windows 窗口按钮）之间、以及窗口
 // 右缘的固定间隙：bar.Left/Right 只给出系统组件的占位边界，紧贴边界
@@ -31,10 +36,9 @@ func tabBar(a *application) {
 
 func (a *application) tabBarBody(bar ui.TitleBar) {
 	tk := appTokens()
-	// 行高跟 bar.Height：它就是「红绿灯垂直居中于其中的带高」（darwin
-	// 按灯高 + 上下 inset 合成），tab 在行内 AlignItems 居中即与灯水平
-	// 对齐；垫高反而把 tab 压到灯的下方（实抓：38 行里 tab 低 ~5px）。
-	// 零值（全屏，灯隐藏）才落兜底，左右只留常规内边距。
+	// 行高跟 bar.Height：TitleBarHeight 已统一请求 tabBarH，系统控件
+	// （Windows 填满、Linux/macOS 居中）与 tab 行对齐；全屏/无系统按钮
+	// 时 TitleBar 为零值，落 tabBarH 兜底防止行塌陷。
 	h := bar.Height
 	if h < tabBarH {
 		h = tabBarH
@@ -84,12 +88,13 @@ func (a *application) tabBarBody(bar ui.TitleBar) {
 					}
 				})
 			// 控制组靠右聚拢：左右滚动箭头成对相邻，＋ 同尺寸收尾
-			tabArrow(a, -1)
-			tabArrow(a, +1)
-			// ＋ 与箭头同尺寸（14×18）。十字用矢量自绘不用字体「＋」字符：
-			// 字形在字体 em-box 里有天生偏移，怎么摆都有半像素差（实抓），
-			// 画出来的几何十字绝对居中
-			plus := ui.ButtonBase().Label("新建标签页").Style(s.Width(14), s.Height(18)).Style(s.Radius(tk.RowRadius), s.NoShrink(true))
+			tabArrow(a, -1, h)
+			tabArrow(a, +1, h)
+			// ＋ 与箭头同尺寸（32 基准 16×20，随标题栏等比缩放）。十字用
+			// 矢量自绘不用字体「＋」字符：字形在字体 em-box 里有天生偏移，
+			// 怎么摆都有半像素差（实抓），画出来的几何十字绝对居中
+			k := tabBarScale(h)
+			plus := ui.ButtonBase().Label("新建标签页").Style(s.Width(16*k), s.Height(20*k)).Style(s.Radius(tk.RowRadius), s.NoShrink(true))
 			plus.Children(func() {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 					cx, cy := r.X+r.W/2, r.Y+r.H/2
@@ -97,7 +102,7 @@ func (a *application) tabBarBody(bar ui.TitleBar) {
 					var path ui.Path
 					path.MoveTo(cx-arm, cy).LineTo(cx+arm, cy)
 					path.MoveTo(cx, cy-arm).LineTo(cx, cy+arm)
-					p.StrokePath(&path, 1.5, tk.Muted)
+					p.StrokePath(&path, r.W*1.5/16, tk.Muted)
 				})
 			})
 			plus.OnClick(func() { a.newTab() })
@@ -116,8 +121,9 @@ const tabRenameBlurDelay = 80 * time.Millisecond
 // tabArrow 渲染单个实心三角滚动箭头（dir -1 左 / +1 右）。恒在：没溢出
 // （MaxX 是上一帧布局写入的滚动余量）或已滚到对应尽头时置灰禁用。
 // 点击平滑滚一个步长（Spring）。
-func tabArrow(a *application, dir int) {
+func tabArrow(a *application, dir int, barH float32) {
 	tk := appTokens()
+	k := tabBarScale(barH)
 	atEnd := func() bool {
 		maxX := a.tabScroll.MaxX()
 		return maxX <= 0 ||
@@ -128,9 +134,9 @@ func tabArrow(a *application, dir int) {
 	if dir > 0 {
 		label = "向右滚动标签页"
 	}
-	// 宽比高窄（14×18）：三角天然窄高比，缩宽省横向空间
+	// 宽比高窄（基准 16×20，随标题栏等比缩放）：三角天然窄高比，缩宽省横向空间
 	btn := ui.ButtonBase().Label(label).Disabled(atEnd).
-		Style(s.Width(14), s.Height(18), s.Radius(tk.RowRadius), s.NoShrink(true),
+		Style(s.Width(16*k), s.Height(20*k), s.Radius(tk.RowRadius), s.NoShrink(true),
 			s.Background(tk.Text.Alpha(0.12)), s.Hover(s.Background(tk.Text.Alpha(0.2))))
 	// 内容必须在 Children 闭包内创建（挂载契约，见 docs 坑记录）
 	btn.Children(func() {
@@ -145,7 +151,8 @@ func tabArrow(a *application, dir int) {
 
 // drawSolidArrow 画实心三角箭头（右指/左指），矢量路径随窗口缩放清晰。
 func drawSolidArrow(p *ui.Painter, r ui.Rect, right bool, color s.Color) {
-	pad := float32(4)
+	// 留白随按钮宽度等比缩放（原 14 宽配 4 留白）。
+	pad := r.W * 4 / 14
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	back := cx - (r.W/2 - pad)
 	tip := cx + (r.W/2 - pad)
@@ -189,6 +196,7 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 	c := ui.Current()
 	tk := appTokens()
 	ws := a.tabs[i]
+	closeSize := 16 * tabBarScale(barH)
 	tab := tabs.Tab().Label("标签页 "+ws.tabTitle()).Tooltip(ws.tabTooltip).
 		Style(s.Height(barH-6), s.Radius(tk.RowRadius), s.Padding(0, 8), s.Gap(4),
 			s.Align(s.Center), s.Overflow(s.ClipX),
@@ -269,7 +277,7 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 		// Delete/Backspace 快捷键由 OnClose 统一处理。
 		tabs.CloseButton().Label("关闭标签页 "+ws.tabTitle()).
 			AccessHidden(false).
-			Style(s.Width(14), s.Height(14), s.Radius(3)).
+			Style(s.Width(closeSize), s.Height(closeSize), s.Radius(3)).
 			Children(func() {
 				ui.Text("×").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 			})

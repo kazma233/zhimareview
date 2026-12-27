@@ -132,13 +132,9 @@ func restoreApplication(sess *store.Session) *application {
 	return a
 }
 
-// openAppWindow 创建单例窗口。win 必须在首帧渲染前就绪：NewWindow 同步
-// 返回，view 首帧在事件循环里才构建。
-func openAppWindow() {
-	app = newApplication(userDataDir())
-	setupAppLogging(app)
-	setupAppMenu()
-	win := mygo.NewWindow(mygo.WindowOptions{
+// appWindowOptions 返回主窗口的固定选项（不含首帧才构建的 Content）。
+func appWindowOptions() mygo.WindowOptions {
+	return mygo.WindowOptions{
 		Title:     "zhimareview",
 		Width:     1180,
 		Height:    800,
@@ -149,14 +145,27 @@ func openAppWindow() {
 		//（darwin/window.go），系统给 toolbar 画的材质盖在自绘内容上，
 		// 出现宽度异常的色块截断；Hidden 无 toolbar，标题栏区完全归应用画。
 		TitleBarStyle: mygo.TitleBarHidden,
+		// 三平台统一标题栏高度：Linux 默认取桌面 header bar 自然高度偏高，
+		// 固定后由框架让系统控件在带高内填满/居中，tab 条共用同一高度。
+		TitleBarHeight: int(tabBarH),
 		// Win/Linux 的应用菜单栏默认藏起来（Alt 呼出），快捷键全程生效，
 		// 不占自绘标题栏的布局；macOS 菜单属于应用，无窗口菜单栏，此选项
 		// 不参与
 		AutoHideMenuBar: true,
 		// 同一类窗口记住各自的位置与大小。
 		StateKey: "workspace",
-		Content:  ui.View(app.view),
-	})
+	}
+}
+
+// openAppWindow 创建单例窗口。win 必须在首帧渲染前就绪：NewWindow 同步
+// 返回，view 首帧在事件循环里才构建。
+func openAppWindow() {
+	app = newApplication(userDataDir())
+	setupAppLogging(app)
+	setupAppMenu()
+	opts := appWindowOptions()
+	opts.Content = ui.View(app.view)
+	win := mygo.NewWindow(opts)
 	app.bindWindow(win)
 	win.OnClosed(func() {
 		for _, ws := range app.tabs {

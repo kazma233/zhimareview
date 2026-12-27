@@ -4,21 +4,31 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
-// 标题栏区布局回归：模拟 TitleBarHidden 下系统报告的红绿灯占位
-// （macOS 标准标题栏高 ~28、红绿灯右缘 ~80、灯垂直居中于该带），断言
-// tab 条与灯对齐、内容区层次与留白——防「tab 低于红绿灯」「tab 压灯」
+// 标题栏高度由窗口选项统一请求（三平台同为 32），Linux 不再跟随 GTK 主题。
+func TestWindowRequestsUnifiedTitleBarHeight(t *testing.T) {
+	opts := appWindowOptions()
+	if opts.TitleBarStyle != mygo.TitleBarHidden || opts.TitleBarHeight != 32 {
+		t.Fatalf("title bar opts = style %v height %d, want TitleBarHidden height 32",
+			opts.TitleBarStyle, opts.TitleBarHeight)
+	}
+}
+
+// 标题栏区布局回归：模拟 TitleBarHidden 下系统上报的控件占位
+// （统一请求 32 高、红绿灯右缘 ~80、控件垂直居中于该带），断言
+// tab 条与控件对齐、内容区层次与留白——防「tab 低于红绿灯」「tab 压灯」
 // 类真机问题复发。
 func TestTabBarLayoutWithNativeTitleBar(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
 	tt := ui.NewTester(a.view, 930, 600)
-	tt.SetTitleBar(ui.TitleBar{Height: 28, Left: 80, Bottom: 28})
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
 
-	const barH = float32(28) // 行高跟 bar.Height（对齐红绿灯），兜底不触发
+	const barH = float32(32) // 行高跟 bar.Height（对齐系统控件），兜底不触发
 
 	// 内容区从 tab 条之下开始：顶栏路径的 Y 不得侵入标题栏区
 	r, ok := tt.Find("/tmp/projA")
@@ -54,6 +64,42 @@ func TestTabBarLayoutWithNativeTitleBar(t *testing.T) {
 	}
 }
 
+// 标题栏高度变化时右侧控制组（箭头/＋）与 tab 内关闭钮按比例缩放，
+// 避免标题栏垫高而按钮保持固定尺寸显得偏小。
+func TestTabBarControlsScaleWithTitleBar(t *testing.T) {
+	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
+	tt := ui.NewTester(a.view, 930, 600)
+	for _, barH := range []float32{32, 46} {
+		tt.SetTitleBar(ui.TitleBar{Height: barH, Left: 80, Bottom: barH})
+		tt.Frame()
+		tt.Frame()
+		k := barH / float32(tabBarH)
+		wantW, wantH := 16*k, 20*k
+		for _, label := range []string{"向左滚动标签页", "向右滚动标签页", "新建标签页"} {
+			r, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("barH=%.0f: %s not found; texts=%q", barH, label, tt.Texts())
+			}
+			if abs32(r.W-wantW) > 0.5 || abs32(r.H-wantH) > 0.5 {
+				t.Fatalf("barH=%.0f: %s size = %.1fx%.1f, want %.1fx%.1f",
+					barH, label, r.W, r.H, wantW, wantH)
+			}
+			if center := r.Y + r.H/2; abs32(center-barH/2) > 1 {
+				t.Fatalf("barH=%.0f: %s center Y = %.1f, want ~%.1f", barH, label, center, barH/2)
+			}
+		}
+		closeRect, ok := tt.Find("关闭标签页 projA")
+		if !ok {
+			t.Fatalf("barH=%.0f: close button not found; texts=%q", barH, tt.Texts())
+		}
+		wantClose := 16 * k
+		if abs32(closeRect.W-wantClose) > 0.5 || abs32(closeRect.H-wantClose) > 0.5 {
+			t.Fatalf("barH=%.0f: close button size = %.1fx%.1f, want %.1fx%.1f",
+				barH, closeRect.W, closeRect.H, wantClose, wantClose)
+		}
+	}
+}
+
 // tab 多到超出窗口宽度：滚动区收纳内容，＋ 固定在右端不被挤出窗口。
 // 根目录唯一（/tmp/projects 的 N 个子目录），避免误配「标签页 X」精确名。
 func TestTabBarOverflowScrolls(t *testing.T) {
@@ -63,7 +109,7 @@ func TestTabBarOverflowScrolls(t *testing.T) {
 	}
 	a := restoreApplication(testSession(0, roots...))
 	tt := ui.NewTester(a.view, 930, 600)
-	tt.SetTitleBar(ui.TitleBar{Height: 28, Left: 80, Bottom: 28})
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
 
@@ -99,7 +145,7 @@ func TestTabBarCloseMidFrameNoPanic(t *testing.T) {
 	}
 	a := restoreApplication(testSession(5, roots...))
 	tt := ui.NewTester(a.view, 930, 600)
-	tt.SetTitleBar(ui.TitleBar{Height: 28, Left: 80, Bottom: 28})
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
 

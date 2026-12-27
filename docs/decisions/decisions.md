@@ -144,6 +144,10 @@
   `OnSecondInstance`，见 main.go）。最后一个 tab 关闭回选择态，不退出应用。
   替代初版「无主窗口：每窗自带选择态、二次启动开新窗、最后窗口关闭即退出」
   的多窗口模型。
+- **标题栏统一高度（2026-12-27）**：`WindowOptions.TitleBarHeight` 固定
+  `tabBarH=32`，三平台一致（Linux 不跟随 GTK header bar 主题自然高度偏高）；
+  全屏/无系统按钮时 `TitleBar` 为零值，仍以同一高度兜底。右侧滚动箭头、＋、
+  tab 关闭钮与图标留白按实际标题栏高度相对 32 等比缩放。
 - **diff/代码查看/Markdown 接官方组件**（2026-11-15 二次决策，替代最初的「diff 自研」）：
   `ui/editor` 子包（v0.9.0 已含）的 `DiffView`/`View`/`ParsePatch` 与 `ui/markdown` 的
   `View` 覆盖了自研 LCS diff、三态语法高亮与 Markdown 解析的全部能力且更强
