@@ -11,6 +11,7 @@ const (
 	modalServers      modalID = "servers"
 	modalConnect      modalID = "connect"
 	modalServerRemove modalID = "server-remove"
+	modalConfirm      modalID = "confirm"
 )
 
 // modalManager 统一管理 workspace 级模态（目录选择器/服务器列表/连接或

@@ -20,10 +20,12 @@ type CommitRow struct {
 // logSEP 是 pretty format 的字段分隔符（ASCII 单元分隔符，不会出现在单行消息里）。
 const logSEP = "\x1f"
 
-// LogCommits 返回引用可达的提交（按时间倒序）：skip 跳过最前的 N 条，
-// limit 限制条数（<=0 不限制）。用于提交历史分页加载。
+// LogCommits 返回当前分支（HEAD 可达）的提交（按时间倒序）：skip 跳过最前
+// 的 N 条，limit 限制条数（<=0 不限制）。用于提交历史分页加载与搜索全量
+// 快照；只看当前检出的分支（detached HEAD 则看 HEAD 的祖先链），不含其它
+// 未合并分支的独有提交。
 func LogCommits(repoPath string, skip, limit int) ([]CommitRow, error) {
-	args := []string{"log", "--all", "--date=short"}
+	args := []string{"log", "HEAD", "--date=short"}
 	if skip > 0 {
 		args = append(args, "--skip="+strconv.Itoa(skip))
 	}
@@ -34,6 +36,13 @@ func LogCommits(repoPath string, skip, limit int) ([]CommitRow, error) {
 		"--pretty=format:%H"+logSEP+"%h"+logSEP+"%an"+logSEP+"%ad"+logSEP+"%d"+logSEP+"%s"+logSEP+"%P")
 	out, err := Run(repoPath, args...)
 	if err != nil {
+		// 空仓库/尚未产生首个提交的 unborn 分支：HEAD 无提交，git log 非零
+		// 退出；这是空历史而不是读取失败，返回 0 条让历史页展示「没有提交」。
+		if commandExited(err) {
+			if _, revErr := Run(repoPath, "rev-parse", "--verify", "--quiet", "HEAD"); revErr != nil && commandExited(revErr) {
+				return nil, nil
+			}
+		}
 		return nil, err
 	}
 	var rows []CommitRow

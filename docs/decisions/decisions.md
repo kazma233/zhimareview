@@ -78,6 +78,14 @@
 > `go build -tags e2e`、`CGO_ENABLED=0 go test ./...` 通过。窗口内渲染与
 > 交互需人工冒烟。
 
+2026-12-28（提交历史范围）：`internal/git/history.go` 的 `LogCommits` 由
+`git log --all` 改为 `git log HEAD`——提交历史页与提交搜索只覆盖当前检出
+分支（HEAD 可达）的提交，其它分支未合并的独有提交不进入列表；detached HEAD
+沿用 HEAD 祖先链。unborn 仓库（HEAD 尚无提交）`git log` 非零退出，经
+`rev-parse --verify HEAD` 判定后返回空历史（界面显示「没有提交」），不按读取
+失败弹窗。提交行仍显示 `%d` 引用徽标（指针指向该提交的分支/标签），
+merge 筛选项与分页/搜索管线不变。README 与 docs/architecture.md 同步。
+
 2026-12-23（连接生命周期）：诊断 5cf4b576 暴露「SSH 静默断链后应用永不重连，
 8 小时每 15s 重试失败、模型被清空、错误反复弹窗」。归属源定案：死链检测归
 传输层（`fsx.SSH` 的 `Done()`：`client.Wait()` + keepalive 判死主动 Close），

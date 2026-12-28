@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -35,7 +36,13 @@ func (ws *workspace) historyView() {
 				case len(ws.repos) == 0:
 					emptyState("没有仓库可查看", "")
 				default:
-					emptyState("没有仓库可查看", "在右侧选择一个项目")
+					ui.DynamicOn(ws.rightCollapsedSig.Get, func(collapsed bool) {
+						hint := "在右侧选择一个项目"
+						if collapsed {
+							hint = "右上角展开项目栏后选择一个项目"
+						}
+						emptyState("没有仓库可查看", hint)
+					})
 				}
 			})
 		})
@@ -70,18 +77,22 @@ func (ws *workspace) historyView() {
 						ws.ensureHistoryLoaded()
 					})
 				search.Style(s.Grow(1)).Key("commit-search").Label("搜索提交")
-				ui.DynamicOn(ws.hist.rev.Get, func(int) {
+				// 结果计数/搜索中文案占固定槽位（空时留白）：出现/消失只改
+				// 文本，不让后面的合并提交开关横向跳动。
+				ui.Text(func() string {
+					ws.hist.rev.Get()
 					switch {
 					case ws.hist.allLoading:
-						ui.Text("搜索中…").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
+						return "搜索中…"
 					case ws.hist.query != "":
-						ui.Textf("%d 条", len(ws.hist.commits)).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
+						return fmt.Sprintf("%d 条", len(ws.hist.commits))
 					}
-				})
-				// merge 默认勾选=展示；取消勾选即隐藏合并提交。Checkbox 在
+					return ""
+				}).Style(s.Width(64), s.NoShrink(true), s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX), s.TextAlign(s.End))
+				// 合并提交默认勾选=展示；取消勾选即隐藏合并提交。Checkbox 在
 				// 构建时翻转布尔，前后比对触发过滤
 				merge := ui.NewSignal(ws.hist.showMerges)
-				ui.Checkbox(merge, "merge")
+				ui.Checkbox(merge, "合并提交").Tooltip("显示合并提交")
 				ui.Watch(merge.Get, func(v, _ bool) {
 					if v == ws.hist.showMerges {
 						return
@@ -96,12 +107,17 @@ func (ws *workspace) historyView() {
 			ui.Show(func() bool { return len(ws.hist.commitsSig.Get()) > 0 }, func() {
 				lst := ui.List(ws.hist.commitsSig, func(c git.CommitRow) string { return c.Hash },
 					func(c git.CommitRow, r ui.ListRow) {
-						ws.commitRowView(c)
+						ws.commitRowView(r, c)
 						r.Element().OnClick(func() {
 							ws.hist.restore = ""
 							ws.hist.selSig.Set(c.Hash)
 						})
 					}).Select(ws.hist.selSig).
+					// 选中态用浅强调 tint（不是实心 Accent 铺满）：行内各列文字
+					// 的自定义颜色在实心 Accent 上会失去对比（哈希同色不可见、
+					// 作者/日期灰字糊成一片）；固定 tint 同时消除列表有无焦点
+					// 的两种选中底色偏差。
+					SelectionColor(tk.Accent.Alpha(0.12)).SelectionTextColor(tk.Text).
 					RowLabel(func(c git.CommitRow) string { return c.ShortHash + " " + c.Subject }).
 					EndReached(func(int) { ws.loadMoreCommits() })
 				// List 两侧对称内边距让出滚动条轨道宽（右侧即条槽，左侧镜像），
@@ -146,17 +162,17 @@ func (ws *workspace) historyView() {
 		ui.DynamicOn(ws.hist.detailRev.Get, func(int) {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				if ws.hist.sel < 0 || ws.hist.sel >= len(ws.hist.commits) {
-					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-						ui.Text("提交详情").Style(s.FontSize(tk.FontLG), s.FontWeight(600))
-						ui.Text("从左侧选择一次提交查看补丁").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
-					})
+					emptyState("提交详情", "从左侧选择一次提交查看补丁")
 					return
 				}
 				row := ws.hist.commits[ws.hist.sel]
 				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-						ui.Text(row.Subject).Style(s.FontSize(tk.FontLG), s.FontWeight(600), s.SingleLine(true), s.Overflow(s.ClipX))
-						ui.Textf("%s · %s · %s", row.ShortHash, row.Author, row.Date).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX))
+						// 提交主题是详情主信息：完整换行展示并带 tooltip；元信息行
+						// 辅助说明允许省略，也带完整 tooltip。
+						ui.Text(row.Subject).Style(s.FontSize(tk.FontLG), s.FontWeight(600)).Tooltip(row.Subject)
+						meta := fmt.Sprintf("%s · %s · %s", row.ShortHash, row.Author, row.Date)
+						ui.Text(meta).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX)).Tooltip(meta)
 					})
 					// 三档内容控件：统一/分栏与主 diff 共用全局偏好，预览禁用
 					ws.historyContentModeSwitch()
@@ -220,7 +236,7 @@ func commitListHeader(tk tokens) {
 // commitRowView 渲染提交列表一行：短哈希、信息列（message+分支徽标合并，
 // 占满哈希与作者之间的剩余宽度，超出省略号；hover 出完整 message 与全部分支）、
 // 作者与日期钉在行尾。列宽与固定表头（commitListHeader）共用常量对齐。
-func (ws *workspace) commitRowView(row git.CommitRow) {
+func (ws *workspace) commitRowView(r ui.ListRow, row git.CommitRow) {
 	c := ui.Current()
 	tk := appTokens()
 	// hover 提示层：完整 message（可换行）+ 全部分支；Tooltip 同时把这段
@@ -231,8 +247,21 @@ func (ws *workspace) commitRowView(row git.CommitRow) {
 	}
 	// 水平方向由 List 的对称内边距统一承担（左/右同宽，右侧同段即滚动条槽）；
 	// 行内只留垂直间距，内容与表头同缩进
+	metaColor := func() s.Attr {
+		if r.Selected() {
+			// 选中 tint 上弱化灰字对比不足，元信息改用正文色；层级仍由字号区分。
+			return s.TextColor(tk.Text)
+		}
+		return s.TextColor(tk.Muted)
+	}
 	line := ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(6), s.Align(s.Center)).Tooltip(tip).Children(func() {
-		ui.Text(row.ShortHash).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Accent), s.Width(commitHashW), s.SingleLine(true), s.Overflow(s.ClipX))
+		ui.Text(row.ShortHash).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(commitHashW), s.SingleLine(true), s.Overflow(s.ClipX),
+			s.Dynamic(func() s.Attr {
+				if r.Selected() {
+					return s.TextColor(tk.AccentHover)
+				}
+				return s.TextColor(tk.Accent)
+			}))
 		ui.Row().Style(s.Grow(1), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(row.Subject).Style(s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX))
 			shown := 0
@@ -246,17 +275,22 @@ func (ws *workspace) commitRowView(row git.CommitRow) {
 		})
 		// 作者/日期钉在行尾：短 message 的空隙留在消息与作者之间（标准
 		// git 列表布局），拖宽分隔条不会再把空白堆到行尾；列宽恒定，纵向对齐
-		ui.Text(row.Author).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Width(commitAuthorW), s.SingleLine(true), s.Overflow(s.ClipX))
-		ui.Text(row.Date).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Width(commitDateW), s.SingleLine(true), s.Overflow(s.ClipX))
+		ui.Text(row.Author).Style(s.FontSize(tk.FontXS), s.Width(commitAuthorW), s.SingleLine(true), s.Overflow(s.ClipX),
+			s.Dynamic(metaColor))
+		ui.Text(row.Date).Style(s.FontSize(tk.FontXS), s.Width(commitDateW), s.SingleLine(true), s.Overflow(s.ClipX),
+			s.Dynamic(metaColor))
 	})
 	line.ContextMenu(func(m *ui.Menu) {
-		m.Item("复制 hash").OnClick(func() { c.WriteClipboard(row.Hash) })
+		m.Item("复制 hash").OnClick(func() {
+			c.WriteClipboard(row.Hash)
+			notifyTransient(noticeIDCopy, "已复制")
+		})
 		// 合并提交不可 revert：置灰并说明原因，不依赖详情加载的旁路状态
 		rev := m.Item("revert").Disabled(row.Merge)
 		if row.Merge {
 			rev.Tooltip("合并提交不可 revert")
 		}
-		rev.OnClick(func() { ws.revertCommit(row) })
+		rev.OnClick(func() { ws.askRevertCommit(row) })
 	})
 }
 

@@ -549,6 +549,29 @@ func baseName(abs string) string {
 	return abs
 }
 
+// askRevertFile 是整文件还原的确认入口：未跟踪/新增文件会删除，其余回
+// HEAD，都不可撤销，必须先交代会丢什么。
+func (ws *workspace) askRevertFile(v git.Change) {
+	abs := changeAbs(v)
+	var detail string
+	switch {
+	case v.Section == sectionUntracked:
+		detail = "将删除未跟踪文件 " + abs + "\n文件内容会丢失，且无法恢复。"
+	case v.Section == "staged" && v.Code == "A":
+		detail = "将删除新增文件 " + abs + "\n暂存区与工作区的该文件都会移除，且无法恢复。"
+	default:
+		detail = "将把 " + abs + " 的暂存区与工作区内容还原到 HEAD\n未保存的改动会丢失，且无法撤销。"
+	}
+	ws.askConfirm(confirmOptions{
+		title:        "还原文件",
+		subtitle:     "此操作不可撤销",
+		detail:       detail,
+		confirmLabel: "还原",
+		danger:       true,
+		onConfirm:    func() { ws.revertFile(v) },
+	})
+}
+
 // rowMenu 是文件树侧栏行的右键菜单：目录/仓库行只在归属单一仓库且有改动时
 // 提供目录暂存——跨仓库的目录（仓库 rel 的虚拟父层、包含多个仓库的文件系统
 // 目录）没有可表达的 git 路径。abs 为空的行（搜索结果）没有菜单。
@@ -585,7 +608,7 @@ func (ws *workspace) buildRowMenu(row sideRow, extra func(m *ui.Menu)) func(m *u
 			}
 			m.Item(label).OnClick(func() { ws.toggleStageFile(*row.change) })
 			m.Item("还原文件").Tooltip("把整个文件还原到 HEAD；未跟踪或新增文件将删除").
-				OnClick(func() { ws.revertFile(*row.change) })
+				OnClick(func() { ws.askRevertFile(*row.change) })
 			if extra != nil {
 				extra(m)
 			}
@@ -598,7 +621,13 @@ func (ws *workspace) buildRowMenu(row sideRow, extra func(m *ui.Menu)) func(m *u
 				m.Item(label).OnClick(func() { ws.stageDir(row.abs) })
 			}
 		}
-		m.Item("复制路径").OnClick(func() { c.WriteClipboard(row.abs) })
-		m.Item("复制名称").OnClick(func() { c.WriteClipboard(baseName(row.abs)) })
+		m.Item("复制路径").OnClick(func() {
+			c.WriteClipboard(row.abs)
+			notifyTransient(noticeIDCopy, "已复制")
+		})
+		m.Item("复制名称").OnClick(func() {
+			c.WriteClipboard(baseName(row.abs))
+			notifyTransient(noticeIDCopy, "已复制")
+		})
 	}
 }

@@ -75,24 +75,28 @@ func TestTabBarControlsScaleWithTitleBar(t *testing.T) {
 		tt.Frame()
 		k := barH / float32(tabBarH)
 		wantW, wantH := 16*k, 20*k
-		for _, label := range []string{"向左滚动标签页", "向右滚动标签页", "新建标签页"} {
-			r, ok := tt.Find(label)
-			if !ok {
-				t.Fatalf("barH=%.0f: %s not found; texts=%q", barH, label, tt.Texts())
+		// 标签未溢出：滚动箭头整对隐去（Hidden 保留占位），只验证 ＋ 缩放
+		for _, label := range []string{"向左滚动标签页", "向右滚动标签页"} {
+			if _, ok := tt.Find(label); ok {
+				t.Fatalf("barH=%.0f: %s shown when tabs fit", barH, label)
 			}
-			if abs32(r.W-wantW) > 0.5 || abs32(r.H-wantH) > 0.5 {
-				t.Fatalf("barH=%.0f: %s size = %.1fx%.1f, want %.1fx%.1f",
-					barH, label, r.W, r.H, wantW, wantH)
-			}
-			if center := r.Y + r.H/2; abs32(center-barH/2) > 1 {
-				t.Fatalf("barH=%.0f: %s center Y = %.1f, want ~%.1f", barH, label, center, barH/2)
-			}
+		}
+		r, ok := tt.Find("新建标签页")
+		if !ok {
+			t.Fatalf("barH=%.0f: 新建标签页 not found; texts=%q", barH, tt.Texts())
+		}
+		if abs32(r.W-wantW) > 0.5 || abs32(r.H-wantH) > 0.5 {
+			t.Fatalf("barH=%.0f: 新建标签页 size = %.1fx%.1f, want %.1fx%.1f",
+				barH, r.W, r.H, wantW, wantH)
+		}
+		if center := r.Y + r.H/2; abs32(center-barH/2) > 1 {
+			t.Fatalf("barH=%.0f: 新建标签页 center Y = %.1f, want ~%.1f", barH, center, barH/2)
 		}
 		closeRect, ok := tt.Find("关闭标签页 projA")
 		if !ok {
 			t.Fatalf("barH=%.0f: close button not found; texts=%q", barH, tt.Texts())
 		}
-		wantClose := 16 * k
+		wantClose := 20 * k
 		if abs32(closeRect.W-wantClose) > 0.5 || abs32(closeRect.H-wantClose) > 0.5 {
 			t.Fatalf("barH=%.0f: close button size = %.1fx%.1f, want %.1fx%.1f",
 				barH, closeRect.W, closeRect.H, wantClose, wantClose)

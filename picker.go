@@ -63,26 +63,39 @@ func (ws *workspace) pickBody() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 							for i, dir := range matches {
 								hovered := ui.NewSignal(false)
-								row := ui.Button("").Group().Style(s.Width(s.Fill), s.Padding(5, 12), s.Radius(8), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border))
+								row := ui.Row().Group().Style(
+									s.Width(s.Fill), s.Padding(5, 12), s.Gap(6),
+									s.Radius(tk.RowRadius), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border),
+									s.Direction(s.Horizontal), s.Align(s.Center),
+								)
 								row.OnHover(hovered.Set)
 								row.Children(func() {
-									// 固定宽序号组件、内容右对齐：两位数也对齐，文字贴向路径
-									ui.Row().Style(s.Width(tk.LetterW), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-										ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+									// 进入目录的主导可点区：与旧版整行按钮不同，移除按钮是
+									// 兄弟节点（不嵌套可点控件），各自有独立无障碍名；路径
+									// 换行完整展示。
+									sel := ui.ButtonBase().Label("打开 "+dir).
+										Style(s.Grow(1), s.Justify(s.Start), s.NoShrink(false), s.Gap(6), s.Height(20))
+									sel.Children(func() {
+										// 固定宽序号组件、内容右对齐：两位数也对齐，文字贴向路径
+										ui.Row().Style(s.Width(tk.LetterW), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+											ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+										})
+										// 远程项与本地同款目录行：路径是主体（换行完整展示，
+										// 辅助 tooltip 给全路径），行尾徽标标连接目标
+										if remote, path, perr := parseRootSpec(dir); perr == nil && remote != nil {
+											ui.Text(path).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1)).Tooltip(dir)
+											badge(remoteBadge(remote))
+										} else {
+											ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1)).Tooltip(dir)
+										}
 									})
-									// 远程项与本地同款目录行：路径是主体，行尾徽标标连接目标
-									if remote, path, perr := parseRootSpec(dir); perr == nil && remote != nil {
-										ui.Text(path).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
-										badge(remoteBadge(remote))
-									} else {
-										ui.Text(dir).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
-									}
-									// 移除按钮只在行 hover 时显示并接收输入；静止时
-									// 让点击穿透到整行（点右侧仍是进入目录）。
+									sel.OnClick(func() { ws.chooseDir(dir) })
+									// 移除按钮只在行 hover 或键盘焦点仍在行内时显示并接收输入；
+									// 静止时让点击穿透到行选择区（点右侧仍是进入目录）。
 									rm := ui.ButtonBase().Label("移除 " + dir).Tooltip("从最近使用中移除")
 									rm.Style(s.Width(20), s.Height(20), s.MarginLeft(6), s.NoShrink(true), s.Radius(tk.RowRadius),
-										s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Background(tk.SurfaceHover)))
-									rm.IgnoreInput(func() bool { return !hovered.Get() })
+										s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.Hover(s.Background(tk.SurfaceHover)))
+									rm.IgnoreInput(func() bool { return !hovered.Get() && !row.FocusWithin() })
 									rm.Draw(func(p *ui.Painter, r ui.Rect) {
 										col := tk.Muted
 										if p.Hovered() {
@@ -92,9 +105,6 @@ func (ws *workspace) pickBody() {
 										drawCloseIcon(p, ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - 2*inset, H: r.H - 2*inset}, col)
 									})
 									rm.OnClick(func() { ws.removeRecentDir(dir) })
-								})
-								row.OnClick(func() {
-									ws.chooseDir(dir)
 								})
 							}
 						})

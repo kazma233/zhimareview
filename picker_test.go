@@ -3,7 +3,6 @@ package main
 import (
 	"image"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -60,18 +59,25 @@ func TestPickerRecentRowsClearScrollbar(t *testing.T) {
 	if !ok {
 		t.Fatalf("recent list scroll view missing: %v", tt.AccessAll())
 	}
-	var row ui.AccessInfo
-	found := false
-	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleButton && strings.Contains(info.Name, "移除 "+dir) {
-			row, found = info, true
-			break
-		}
+	sel, ok := tt.AccessNamed("打开 " + dir)
+	if !ok {
+		t.Fatalf("recent row select button missing: %v", tt.AccessAll())
 	}
-	if !found {
-		t.Fatalf("recent row missing: %v", tt.AccessAll())
+	rm, ok := tt.AccessNamed("移除 " + dir)
+	if !ok {
+		t.Fatalf("recent row remove button missing: %v", tt.AccessAll())
 	}
-	assertSymmetricGutter(t, "recent row", scroll.Bounds, row.Bounds)
+	// 卡片盒 = 行容器 1px 边框 + 12 左右内边距；行卡片左右缘距滚动区同边
+	// 镜像（gutter + padding + border），右侧同一段即覆盖式条槽。
+	gutter := testGutter()
+	const pad, border float32 = 12, 1
+	left, right := sel.Bounds.X, rm.Bounds.X+rm.Bounds.W
+	if gap := left - scroll.Bounds.X; abs32(gap-(gutter+pad+border)) > 0.5 {
+		t.Errorf("recent row left inset = %.1f, want %.1f (bar track + padding + border)", gap, gutter+pad+border)
+	}
+	if gap := scroll.Bounds.X + scroll.Bounds.W - right; abs32(gap-(gutter+pad+border)) > 0.5 {
+		t.Errorf("recent row right gutter = %.1f, want %.1f (bar track + padding + border)", gap, gutter+pad+border)
+	}
 }
 
 // 最近目录异步落地后入口页要自己补列表，不需要切走再切回。

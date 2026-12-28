@@ -19,12 +19,17 @@ type errInfo struct {
 	at    time.Time
 }
 
-// bumpErr 通知错误弹窗与 tab 红点重画；headless（app=nil）没有整页可 bump。
+// bumpErr 通知错误弹窗内容与 tab 红点/提示重画；只走 errRev，不重建应用壳
+// （tab 条等订阅者用绑定跟随，避免弹窗/重命名被无辜重挂）。
 func (ws *workspace) bumpErr() {
-	if ws.app != nil {
-		ws.app.bump()
-	}
 	ws.errRev.Set(ws.errRev.Peek() + 1)
+}
+
+// syncErrOpen 把 errOpen 镜像写到弹窗开关信号（errDialog 只跟它挂载/卸载）。
+func (ws *workspace) syncErrOpen() {
+	if ws.errOpenSig != nil {
+		ws.errOpenSig.Set(ws.errOpen)
+	}
 }
 
 // setErr 记录错误并弹出对话框。错误归 tab 所有：切到别的 tab 不弹，
@@ -46,6 +51,7 @@ func (ws *workspace) recordError(title, body string, open bool) {
 	ws.err = &errInfo{title: title, body: body, id: id, at: time.Now()}
 	ws.errOpen = open
 	ws.errSeen = !open
+	ws.syncErrOpen()
 	logError("ui", "ui.error", title, "err_id", id, "err_kind", "user_visible", "detail", redactForLog(body))
 	ws.bumpErr()
 }
@@ -55,6 +61,7 @@ func (ws *workspace) clearErr() {
 	ws.err = nil
 	ws.errOpen = false
 	ws.errSeen = true
+	ws.syncErrOpen()
 	ws.bumpErr()
 }
 
@@ -63,6 +70,7 @@ func (ws *workspace) clearErr() {
 func (ws *workspace) closeErr() {
 	ws.errOpen = false
 	ws.errSeen = true
+	ws.syncErrOpen()
 	ws.bumpErr()
 }
 
@@ -100,48 +108,62 @@ func (ws *workspace) errCopyText() string {
 }
 
 // errDialog 是错误弹窗：标题 + 可滚动的等宽正文 + 复制/关闭按钮。
-// 骨架走通用 showDialog；正文放在带内边距的卡片里，滚动条不压文字。
+// 弹窗壳只随 errOpen 挂载一次；打开期间到达的新错误只经 errRev 绑定更新
+// 标题/正文/诊断 ID，不重挂弹窗、不重播入场动画。
 func errDialog(ws *workspace) {
-	ui.DynamicOn(ws.errRev.Get, func(int) {
+	if ws.errOpenSig == nil {
+		return
+	}
+	ui.DynamicOn(ws.errOpenSig.Get, func(open bool) {
+		if !open {
+			return
+		}
 		c := ui.Current()
-		if ws.err == nil {
-			return
-		}
-		if !ws.errOpen {
-			// 已被关掉（Esc / 点背景 / 切走 tab）：用户看过，红点消失
-			ws.errSeen = true
-			return
-		}
 		tk := appTokens()
-		open := ui.NewSignal(ws.errOpen)
-		ui.Watch(open.Get, func(v, _ bool) {
-			if !v {
+		dlg := ui.NewSignal(true)
+		ui.Watch(dlg.Get, func(v, _ bool) {
+			if !v && ws.errOpen {
 				ws.closeErr()
 			}
 		})
-		showDialog(open, dialogOptions{
-			title: ws.err.title,
-			tone:  tk.Danger,
+		showDialog(dlg, dialogOptions{
+			titleLive: func() string {
+				ws.errRev.Get()
+				if ws.err == nil {
+					return ""
+				}
+				return ws.err.title
+			},
+			tone: tk.Danger,
 			body: func() {
 				// 正文：逐行渲染（保留 git 提示的换行与缩进），超长在框内滚动
 				dialogCard("err-body", 320, func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-						dialogMonoLines(ws.err.body, tk.FontMD, tk.Text)
+					ui.DynamicOn(ws.errRev.Get, func(int) {
+						if ws.err == nil {
+							return
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							dialogMonoLines(ws.err.body, tk.FontMD, tk.Text)
+						})
 					})
 				})
-				if ws.err.id != "" {
-					ui.Text("诊断 ID: "+ws.err.id).Style(s.Font(monoFont()), s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
-				}
+				ui.Text(func() string {
+					ws.errRev.Get()
+					if ws.err == nil || ws.err.id == "" {
+						return ""
+					}
+					return "诊断 ID: " + ws.err.id
+				}).Style(s.Font(monoFont()), s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 			},
 			actions: func() {
 				ui.Button("复制").OnClick(func() {
-					// 写入结果异步回来（系统剪贴板可能被别的应用占用），
-					// 用 Toast 反馈成败
+					// 写入结果异步回来（系统剪贴板可能被别的应用占用）：
+					// 成功是 1 秒兜底通知，失败是常驻错误通知（手动关闭）。
 					c.WriteClipboardThen(ws.errCopyText(), func(err error) {
 						if err != nil {
-							c.Toast("复制失败")
+							notifyError("error:copy", "复制失败", err.Error())
 						} else {
-							c.Toast("已复制错误信息")
+							notifyTransient(noticeIDCopy, "已复制错误信息")
 						}
 					})
 				})

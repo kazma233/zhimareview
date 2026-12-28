@@ -20,9 +20,10 @@ import (
 // 结果树按当前模式的命中构建（命中文件的父目录链是 branch 行，文件嵌在
 // 各自目录下）；改动文件命中带 git 状态（经 changeByAbs 查表附加）。
 type searchPane struct {
-	rev     *ui.Signal[int]
-	openSig *ui.Signal[bool]
-	rowsSig *ui.Signal[[]sideRow]
+	rev       *ui.Signal[int]
+	openSig   *ui.Signal[bool]
+	focusTick *ui.Signal[int]
+	rowsSig   *ui.Signal[[]sideRow]
 	// highlight 标记结果文本里的查询词；随 active 变化重算。
 	highlight *ui.TextHighlight
 	// nameTimerCancel 是输入防抖计时器；nameCancel/contentCancel 取消
@@ -507,6 +508,11 @@ func (ws *workspace) openSearch() {
 	ws.search.open = true
 	ws.search.focus = true
 	ws.search.openSig.Set(true)
+	// 浮层已开着时 openSig 等值不唤醒挂载；单独 bump 聚焦信号让输入框重新
+	// 拿回焦点（再按一次快捷键 = 回到搜索框）。
+	if ws.search.focusTick != nil {
+		ws.search.focusTick.Set(ws.search.focusTick.Peek() + 1)
+	}
 }
 
 // closeSearch 关闭浮层并清空全部搜索状态（词、结果、折叠、选区）——
@@ -621,6 +627,12 @@ func (ws *workspace) searchOverlay() {
 						ws.search.focus = false
 						inp.Focus()
 					}
+					ui.Watch(ws.search.focusTick.Get, func(v, prev int) {
+						if v == prev || !ws.search.open {
+							return
+						}
+						inp.Focus()
+					})
 				})
 				// 结果区占满剩余高度：Modal 面板只由内容撑，不定高会被空态收扁、
 				// 多结果无限撑高；treeList 的 List 自己滚动。

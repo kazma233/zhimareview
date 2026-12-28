@@ -21,11 +21,14 @@ const (
 	fetchFailed
 )
 
-// fetchRepoItem 是一行仓库的进度：仓库身份、阶段与完整错误正文。
+// fetchRepoItem 是一行仓库的进度：仓库身份、阶段与完整错误正文；errOpen
+// 是该行的错误详情是否被用户手动展开（默认收起，失败只改行内状态标记与
+// tooltip，不自动撑高列表）。
 type fetchRepoItem struct {
-	repo  git.Repo
-	state fetchState
-	err   string
+	repo    git.Repo
+	state   fetchState
+	err     string
+	errOpen bool
 }
 
 // fetchAllPane 是「全部 fetch」的进度模态状态：唯一写点是 remote.go 的
@@ -38,9 +41,12 @@ type fetchAllPane struct {
 	running bool
 	// started 是本次批量 fetch 的开始时间（汇总日志耗时用）
 	started time.Time
-	items   []fetchRepoItem
-	done    int
-	failed  int
+	// run 是本次批量 fetch 的世代：同时开着的进度模态里点新一次 fetch 时
+	// 靠它重建行集（行绑定挂在当前 run 上），进度更新本身不触发重建。
+	run    int
+	items  []fetchRepoItem
+	done   int
+	failed int
 }
 
 // bump 让进度模态按仓库级回调增量重建，不依赖整页重建。零值起步
@@ -70,6 +76,7 @@ func (f *fetchAllPane) start(repos []git.Repo) {
 	for i, repo := range repos {
 		f.items[i] = fetchRepoItem{repo: repo}
 	}
+	f.run++
 	f.bump()
 	f.setOpen(true)
 }
@@ -99,6 +106,7 @@ func (f *fetchAllPane) markDone(res git.FetchResult) {
 		if res.Err != nil {
 			it.state = fetchFailed
 			it.err = res.Err.Error()
+			it.errOpen = false
 			f.failed++
 		}
 		f.done++
@@ -115,6 +123,7 @@ func (f *fetchAllPane) applyResults(results []git.FetchResult) {
 	for i := range f.items {
 		f.items[i].state = fetchWaiting
 		f.items[i].err = ""
+		f.items[i].errOpen = false
 	}
 	for _, res := range results {
 		f.markDone(res)
@@ -228,9 +237,11 @@ func (ws *workspace) applyFetchAll(root string, results []git.FetchResult) {
 	ws.reloadCommits()
 }
 
-// fetchAllDialog 是「全部 fetch」的进度模态：总进度条 + 逐仓库状态，
-// 失败仓库直接展开完整错误正文。关闭按钮/背景/Esc 只收起模态，不取消
-// 后台 fetch；完成时若模态已关且失败，错误回落到错误弹窗。
+// fetchAllDialog 是「全部 fetch」的进度模态：总进度条 + 逐仓库状态。
+// 模态壳只在打开时挂载一次；进度/完成状态通过绑定读取 fetchAll.rev，逐个
+// 仓库开始/落地的回调不会重挂弹窗、不重播入场动画、不重置列表滚动。
+// 失败仓库在行内显示「失败」徽标 + 完整错误 tooltip，点击行尾箭头才展开
+// 完整错误正文（默认收起，不让某仓库失败把整张进度表顶高）。
 func fetchAllDialog(ws *workspace) {
 	c := ui.Current()
 	f := &ws.fetchAll
@@ -243,73 +254,135 @@ func fetchAllDialog(ws *workspace) {
 		ui.Watch(open.Get, func(v, _ bool) {
 			if !v {
 				f.setOpen(false)
-				if ws.app != nil {
-					ws.app.bump()
-				}
 			}
 		})
-		ui.DynamicOn(f.rev.Get, func(int) {
-			showDialog(open, dialogOptions{
-				title:    "全部 fetch",
-				subtitle: fetchAllSubtitle(f),
-				tone:     tk.Text,
-				body: func() {
+		showDialog(open, dialogOptions{
+			title: "全部 fetch",
+			subtitleLive: func() string {
+				f.rev.Get()
+				return fetchAllSubtitle(f)
+			},
+			tone: tk.Text,
+			body: func() {
+				ui.DynamicOn(func() int { return f.run }, func(int) {
+					bind := func() { f.rev.Get() }
 					total := len(f.items)
-					color := tk.StatusAdd
-					switch {
-					case f.running:
-						color = tk.Accent
-					case f.failed > 0:
-						color = tk.Danger
-					}
 					ui.Column().Style(style.Width(style.Fill), style.Gap(tk.Space(2))).Children(func() {
 						ui.Row().Style(style.Width(style.Fill), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
-							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(color), style.NoShrink(true))
-							ui.Textf("已处理 %d/%d", f.done, total).
-								Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
-							if f.failed > 0 {
-								ui.Textf("%d 个失败", f.failed).
-									Style(style.FontSize(tk.FontSM), style.TextColor(tk.Danger))
-							}
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true),
+								style.Dynamic(func() style.Attr {
+									bind()
+									color := tk.StatusAdd
+									switch {
+									case f.running:
+										color = tk.Accent
+									case f.failed > 0:
+										color = tk.Danger
+									}
+									return style.Background(color)
+								}))
+							ui.Text(func() string {
+								bind()
+								return fmt.Sprintf("已处理 %d/%d", f.done, total)
+							}).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
+							ui.Text(func() string {
+								bind()
+								if f.failed > 0 {
+									return fmt.Sprintf("%d 个失败", f.failed)
+								}
+								return ""
+							}).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Danger))
 							ui.Spacer()
-							if f.running {
-								ui.Spinner().Style(style.TextColor(tk.Accent))
-							}
+							ui.Spinner().Style(style.TextColor(tk.Accent)).Hidden(func() bool {
+								bind()
+								return !f.running
+							})
 						})
 						if total > 0 {
-							ui.ProgressBar(float64(f.done) / float64(total)).Style(style.TextColor(color))
+							ui.ProgressBar(func() float64 {
+								bind()
+								return float64(f.done) / float64(total)
+							}).Style(style.Dynamic(func() style.Attr {
+								bind()
+								color := tk.StatusAdd
+								switch {
+								case f.running:
+									color = tk.Accent
+								case f.failed > 0:
+									color = tk.Danger
+								}
+								return style.TextColor(color)
+							}))
 						}
-						// 仓库多或错误长时在框内滚动；卡片右侧内边距给覆盖式滚动条让位
+						// 仓库多或错误展开后长时在框内滚动；卡片右侧内边距给覆盖式
+						// 滚动条让位
 						dialogCard("fetch-all-list", 340, func() {
 							ui.Column().Style(style.Width(style.Fill), style.Gap(tk.Space(2.5))).Children(func() {
 								for i := range f.items {
-									fetchItemView(tk, &f.items[i])
+									fetchItemView(tk, f, &f.items[i])
 								}
 							})
 						})
 					})
-				},
-				actions: func() {
-					if f.failed > 0 {
-						ui.Button("复制错误").OnClick(func() {
-							c.WriteClipboardThen(f.errorText(), func(err error) {
-								if err != nil {
-									c.Toast("复制失败")
-								} else {
-									c.Toast("已复制 fetch 错误")
-								}
-							})
+				})
+			},
+			actions: func() {
+				// 恢复只有失败时才出现的「复制错误」：主按钮在行尾右对齐，
+				// 它的出现不会让右侧主按钮移位。
+				ui.Show(func() bool {
+					f.rev.Get()
+					return f.failed > 0
+				}, func() {
+					ui.Button("复制错误").OnClick(func() {
+						c.WriteClipboardThen(f.errorText(), func(err error) {
+							if err != nil {
+								notifyError("fetch:copy", "复制失败", err.Error())
+							} else {
+								notifyTransient(noticeIDCopy, "已复制 fetch 错误")
+							}
 						})
-					}
-					if f.running {
-						ui.Button("隐藏").OnClick(func() { open.Set(false) })
-					} else {
-						ui.PrimaryButton("关闭").OnClick(func() { open.Set(false) })
-					}
-				},
-			})
+					})
+				})
+				ui.PrimaryButton("").Label("隐藏或关闭全部 fetch 进度").OnClick(func() { open.Set(false) }).Children(func() {
+					ui.Text(func() string {
+						f.rev.Get()
+						if f.running {
+							return "隐藏"
+						}
+						return "关闭"
+					})
+				})
+			},
 		})
 	})
+}
+
+// fetchItemLabel 是单仓库进度状态文案。
+func fetchItemLabel(state fetchState) string {
+	switch state {
+	case fetchRunning:
+		return "fetch 中…"
+	case fetchOK:
+		return "完成"
+	case fetchFailed:
+		return "失败"
+	default:
+		return "等待中"
+	}
+}
+
+// fetchItemColor 是单仓库进度状态色：运行中主色、完成绿、失败红。
+func fetchItemColor(tk tokens, state fetchState) style.Color {
+	switch state {
+	case fetchRunning:
+		return tk.Accent
+	case fetchOK:
+		return tk.StatusAdd
+	case fetchFailed:
+		return tk.Danger
+	default:
+		return tk.Muted
+	}
 }
 
 // fetchAllSubtitle 是模态副标题：进行中说明并发规模，结束后收口成败。
@@ -324,28 +397,81 @@ func fetchAllSubtitle(f *fetchAllPane) string {
 	}
 }
 
-// fetchItemView 是一行仓库进度；失败时把 git 的多行提示原样展开。
-func fetchItemView(tk tokens, it *fetchRepoItem) {
-	label, color := "等待中", tk.Muted
-	switch it.state {
-	case fetchRunning:
-		label, color = "fetch 中…", tk.Accent
-	case fetchOK:
-		label, color = "完成", tk.StatusAdd
-	case fetchFailed:
-		label, color = "失败", tk.Danger
-	}
+// fetchItemView 是一行仓库进度：状态徽标始终占位（等待中/进行中/完成/
+// 失败），失败时徽标带完整错误 tooltip，行尾的展开按钮由用户手点才在行下
+// 展开多行错误正文——状态变化只更新绑定，不改变行高。
+func fetchItemView(tk tokens, f *fetchAllPane, it *fetchRepoItem) {
+	bind := func() { f.rev.Get() }
 	ui.Column().Style(style.Width(style.Fill), style.Gap(tk.Space(1.5))).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
-			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(color), style.NoShrink(true))
+			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true),
+				style.Dynamic(func() style.Attr {
+					bind()
+					return style.Background(fetchItemColor(tk, it.state))
+				}))
 			ui.Text(repoDisplayName(&it.repo)).Style(style.Font(monoFont()), style.FontSize(tk.FontMD), style.Grow(1), style.SingleLine(true)).TruncateMiddle().Tooltip(it.repo.Path)
-			ui.Text(label).Style(style.FontSize(tk.FontXS), style.TextColor(color), style.Background(color.Alpha(0.12)), style.Padding(2, 7), style.Radius(tk.BadgeRadius), style.NoShrink(true))
+			ui.Text(func() string {
+				bind()
+				return fetchItemLabel(it.state)
+			}).Style(style.FontSize(tk.FontXS), style.Padding(2, 7), style.Radius(tk.BadgeRadius), style.NoShrink(true),
+				style.Dynamic(func() style.Attr {
+					bind()
+					color := fetchItemColor(tk, it.state)
+					return style.Of(style.TextColor(color), style.Background(color.Alpha(0.12)))
+				})).Tooltip(func() string {
+				bind()
+				if it.state == fetchFailed {
+					return it.err
+				}
+				return ""
+			})
+			// 展开错误正文的箭头：槽位恒在（不可用时保留占位盒子），用户
+			// 点开才出现正文；开合态变化只重建这个 20×20 小按钮。
+			ui.DynamicOn(func() string {
+				bind()
+				if it.state != fetchFailed || it.err == "" {
+					return "none"
+				}
+				if it.errOpen {
+					return "open"
+				}
+				return "closed"
+			}, func(arrow string) {
+				if arrow == "none" {
+					return
+				}
+				detail := ui.ButtonBase().Label("错误详情 "+repoDisplayName(&it.repo)).
+					Style(style.Width(20), style.Height(20), style.Radius(tk.BadgeRadius), style.NoShrink(true),
+						style.Hover(style.Background(tk.SurfaceHover)))
+				detail.Children(func() {
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+						color := tk.Muted
+						if p.Hovered() {
+							color = tk.Text
+						}
+						cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(3.5)
+						var path ui.Path
+						if arrow == "open" {
+							path.MoveTo(cx-d, cy+d/2).LineTo(cx, cy-d/2).LineTo(cx+d, cy+d/2)
+						} else {
+							path.MoveTo(cx-d, cy-d/2).LineTo(cx, cy+d/2).LineTo(cx+d, cy-d/2)
+						}
+						p.StrokePath(&path, 1.5, color)
+					})
+				})
+				detail.OnClick(func() {
+					it.errOpen = !it.errOpen
+					f.bump()
+				})
+			})
 		})
-		if it.err == "" {
-			return
-		}
-		ui.Column().Style(style.Width(style.Fill), style.Padding(tk.Space(2), tk.Space(2.5)), style.Background(tk.Danger.Alpha(0.08)), style.BorderWidth(1), style.BorderColor(tk.Danger.Alpha(0.18)), style.Radius(tk.BadgeRadius), style.Gap(2)).Children(func() {
-			dialogMonoLines(it.err, tk.FontXS, tk.Danger)
+		ui.Show(func() bool {
+			bind()
+			return it.errOpen && it.err != ""
+		}, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(tk.Space(2), tk.Space(2.5)), style.Background(tk.Danger.Alpha(0.08)), style.BorderWidth(1), style.BorderColor(tk.Danger.Alpha(0.18)), style.Radius(tk.BadgeRadius), style.Gap(2)).Children(func() {
+				dialogMonoLines(it.err, tk.FontXS, tk.Danger)
+			})
 		})
 	})
 }

@@ -422,6 +422,8 @@ func (a *application) activeTab() *workspace {
 // （Fill=父容器 100%，叠加 tab 条行后基数超限，见 docs 坑记录）。
 func (a *application) view() {
 	a.ensureSignals()
+	// 应用内通知浮层全局只挂这里一次：在右下角显示兜底提示/错误，不占布局。
+	mountNotifications()
 	// TabsBase 只写 activeSig；同步纯 Go 镜像并维护标题/会话。
 	ui.Watch(a.activeSig.Get, func(v, prev int) {
 		if v == a.active {
@@ -457,12 +459,11 @@ func (a *application) view() {
 				fetchAllDialog(k.ws)
 			})
 		})
-		// 自动配色规则与设置是应用级的，不随 tab 切换丢失；编辑会 bump a.rev。
-		ui.DynamicOn(a.rev.Get, func(int) {
-			tabGroupDialog(a)
-			settingsDialog(a)
-		})
 	})
+	// 自动配色规则与设置是应用级的，不随 tab 切换丢失；各自跟 openRev
+	// 挂载，不随 a.rev 重挂（改规则/开关日志不重播弹窗入场动画）。
+	tabGroupDialog(a)
+	settingsDialog(a)
 }
 
 // syncTitle 让窗口标题跟随激活 tab：work 态是项目目录名，pick 态是应用名。
@@ -551,6 +552,24 @@ func (a *application) ensureSignals() {
 	}
 	if a.tabScroll == nil {
 		a.tabScroll = ui.NewScrollState()
+	}
+	if a.settings.openRev == nil {
+		a.settings.openRev = ui.NewSignal(0)
+	}
+	if a.settings.stateRev == nil {
+		a.settings.stateRev = ui.NewSignal(0)
+	}
+	if a.tabGroups.openRev == nil {
+		a.tabGroups.openRev = ui.NewSignal(0)
+	}
+	if a.tabGroups.listRev == nil {
+		a.tabGroups.listRev = ui.NewSignal(0)
+	}
+	if a.tabGroups.errRev == nil {
+		a.tabGroups.errRev = ui.NewSignal(0)
+	}
+	if a.tabGroups.colorRev == nil {
+		a.tabGroups.colorRev = ui.NewSignal(0)
 	}
 }
 

@@ -121,10 +121,18 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 		return "pull " + name
 	}
 	// 卡面与悬停底色是两种固定观感，Dynamic 只做切换，不每次重建 Attr。
-	activeFace := s.Of(s.Background(tk.Accent.Alpha(0.10)), s.Hover(s.Background(tk.Accent.Alpha(0.18))))
-	normalFace := s.Of(s.Background(tk.Surface), s.Hover(s.Background(tk.SurfaceHover)))
+	// 选中态同时给 tint、描边与强调色文字（描边两态同宽，布局不跳）。
+	activeFace := s.Of(
+		s.Background(tk.Accent.Alpha(0.10)), s.Hover(s.Background(tk.Accent.Alpha(0.18))),
+		s.BorderColor(tk.Accent.Alpha(0.55)),
+	)
+	normalFace := s.Of(
+		s.Background(tk.Surface), s.Hover(s.Background(tk.SurfaceHover)),
+		s.BorderColor(s.Transparent),
+	)
 	card := ui.Row().Style(
 		s.Width(s.Fill), s.Height(58), s.Radius(tk.RowRadius),
+		s.BorderWidth(1),
 		s.Padding(tk.Space(1.5), tk.Space(2), tk.Space(1.5), tk.Space(2.5)),
 		s.Gap(tk.Space(2)), s.Align(s.Center),
 		s.Dynamic(func() s.Attr {
@@ -142,7 +150,14 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 		selectArea.Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Height(22), s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(name).Style(s.FontSize(tk.FontMD), s.FontWeight(600), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).Tooltip(path)
+					ui.Text(name).Style(s.FontSize(tk.FontMD), s.FontWeight(600), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX),
+						s.Dynamic(func() s.Attr {
+							changed()
+							if path == ws.activeRepo {
+								return s.TextColor(tk.Accent)
+							}
+							return s.TextColor(tk.Text)
+						})).Tooltip(path)
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Height(16), s.Gap(4), s.Align(s.Center)).Children(func() {
 					branchText := ui.Text(func() string { return branch().text }).
@@ -207,7 +222,7 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 // cardFetchButton 是卡片上的 fetch 文字按钮。
 func (ws *workspace) cardFetchButton(tk tokens, repo *git.Repo, name string, disabled func() bool) {
 	btn := ui.ButtonBase().Label("fetch "+name).Disabled(disabled).
-		Style(s.Width(cardActionW), s.Height(22), s.Padding(0, 6), s.Radius(4), s.BorderWidth(1), s.BorderColor(tk.Border), s.Background(tk.Background), s.NoShrink(true), s.Hover(s.Background(tk.SurfaceHover))).
+		Style(s.Width(cardActionW), s.Height(22), s.Padding(0, 6), s.Radius(tk.BadgeRadius), s.BorderWidth(1), s.BorderColor(tk.Border), s.Background(tk.Background), s.NoShrink(true), s.Hover(s.Background(tk.SurfaceHover))).
 		Key("project-fetch:" + repo.Path).
 		Tooltip("fetch " + name)
 	btn.Children(func() {
@@ -228,7 +243,7 @@ func (ws *workspace) cardFetchButton(tk tokens, repo *git.Repo, name string, dis
 // 分段、键盘焦点与无障碍语义归框架 SplitButton；这里只收窄尺寸以放进卡片。
 func (ws *workspace) cardPullButton(tk tokens, repo *git.Repo, name string, disabled func() bool, tip func() string) {
 	pull := ui.SplitButton("pull")
-	pull.Group.Style(s.Width(cardActionW), s.Height(22), s.NoShrink(true), s.Radius(4), s.Background(tk.Background), s.BorderColor(tk.Border)).
+	pull.Group.Style(s.Width(cardActionW), s.Height(22), s.NoShrink(true), s.Radius(tk.BadgeRadius), s.Background(tk.Background), s.BorderColor(tk.Border)).
 		Disabled(disabled).
 		Key("project-pull-group:" + repo.Path)
 	pull.Button.Label("pull "+name).

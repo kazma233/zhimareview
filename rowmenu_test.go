@@ -176,6 +176,13 @@ func TestRevertFileFromRowMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if !tt.HasText("此操作不可撤销") {
+		t.Fatalf("revert file confirm missing: %q", tt.Texts())
+	}
+	if err := tt.Click("还原"); err != nil {
+		t.Fatalf("confirm revert file: %v", err)
+	}
+	tt.Frame()
 	if _, err := os.Stat(filepath.Join(root, "loose.txt")); !os.IsNotExist(err) {
 		t.Fatalf("untracked file still exists after revert: %v", err)
 	}
@@ -185,6 +192,10 @@ func TestRevertFileFromRowMenu(t *testing.T) {
 	}
 	if err := tt.ChooseMenuItem("还原文件"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("还原"); err != nil {
+		t.Fatalf("confirm revert file: %v", err)
 	}
 	tt.Frame()
 	data, err := os.ReadFile(filepath.Join(root, "base.txt"))
@@ -201,6 +212,10 @@ func TestRevertFileFromRowMenu(t *testing.T) {
 	}
 	if err := tt.ChooseMenuItem("还原文件"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("还原"); err != nil {
+		t.Fatalf("confirm revert file: %v", err)
 	}
 	tt.Frame()
 	if _, err := os.Stat(filepath.Join(root, "added.txt")); !os.IsNotExist(err) {
@@ -399,6 +414,13 @@ func TestRevertFromRowMenu(t *testing.T) {
 	}
 	if err := tt.ChooseMenuItem("revert"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("revert 提交") {
+		t.Fatalf("revert confirm missing: %q", tt.Texts())
+	}
+	if err := tt.Click("revert"); err != nil {
+		t.Fatalf("confirm revert commit: %v", err)
 	}
 	tt.Frame()
 

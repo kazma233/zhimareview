@@ -12,10 +12,14 @@ import (
 type dialogOptions struct {
 	title    string
 	subtitle string
-	tone     s.Color // 标题色；调用方显式传 Text / Danger
-	width    float32 // 0=默认 640
-	body     func()
-	actions  func()
+	// titleLive/subtitleLive 非空时以绑定求值，弹窗打开期间内容变化只更新
+	// 文本而不重建弹窗壳（入场动画与滚动位置不动）。
+	titleLive    func() string
+	subtitleLive func() string
+	tone         s.Color // 标题色；调用方显式传 Text / Danger
+	width        float32 // 0=默认 640
+	body         func()
+	actions      func()
 }
 
 // dialogPanelPad 是 MyGo Dialog 面板的内边距（ui.dialogStyle 的 Padding(20)）。
@@ -36,11 +40,19 @@ func showDialog(open *ui.Signal[bool], o dialogOptions) {
 		width = 640
 	}
 	ui.Dialog(open, func(panel ui.Element) {
-		panel.Style(s.MaxWidth(dialogPanelWidth(width)))
+		// 面板自身可聚焦：打开时焦点落弹窗作用域根而不是第一个控件/输入框
+		// （Tab 再进入面板内控件），避免只看一眼就被迫经过输入。
+		panel.Style(s.MaxWidth(dialogPanelWidth(width))).Focusable()
 		ui.Column().Style(s.Width(width), s.Gap(tk.Space(3))).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
-				ui.Text(o.title).Style(s.FontWeight(s.Bold), s.FontSize(tk.FontLG), s.TextColor(o.tone))
-				if o.subtitle != "" {
+				if o.titleLive != nil {
+					ui.Text(o.titleLive).Style(s.FontWeight(s.Bold), s.FontSize(tk.FontLG), s.TextColor(o.tone))
+				} else {
+					ui.Text(o.title).Style(s.FontWeight(s.Bold), s.FontSize(tk.FontLG), s.TextColor(o.tone))
+				}
+				if o.subtitleLive != nil {
+					ui.Text(o.subtitleLive).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+				} else if o.subtitle != "" {
 					ui.Text(o.subtitle).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 				}
 			})

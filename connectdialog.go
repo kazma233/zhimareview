@@ -19,6 +19,7 @@ import (
 type connectPane struct {
 	open          bool
 	rev           *ui.Signal[int]
+	openRev       *ui.Signal[int]
 	target        string // user@host[:port]，兼容 "ssh " 与 ssh:// 前缀
 	auth          string // store.SSHAuthKeys | store.SSHAuthPassword
 	pass          string
@@ -106,6 +107,7 @@ func (ws *workspace) openConnectModal(target, auth, pendingRoot string, dialErr 
 	p.gen++
 	p.busy = false
 	ws.modals.push(modalConnect)
+	bumpSig(&p.openRev)
 	bumpSig(&p.rev)
 }
 
@@ -286,13 +288,17 @@ func (ws *workspace) closeConnectState() {
 	p.pendingRoot = ""
 	p.saveMode, p.editKey, p.fixedIdentity = false, "", false
 	p.mismatchRecorded, p.mismatchNew, p.mismatchKey, p.updateHK = "", "", nil, false
+	bumpSig(&p.openRev)
 	bumpSig(&p.rev)
 }
 
 // connectDialog 挂载连接/新建模态（统一走 mountModal 的 open signal 回写）。
 func connectDialog(ws *workspace) {
 	p := &ws.connect
-	mountModal(p.rev, func() bool { return p.open }, ws.closeConnect, func(open *ui.Signal[bool]) {
+	if p.openRev == nil {
+		return
+	}
+	mountModal(p.openRev, func() bool { return p.open }, ws.closeConnect, func(open *ui.Signal[bool]) {
 		connectDialogBody(ws, open)
 	})
 }
@@ -317,105 +323,142 @@ func connectDialogBody(ws *workspace, open *ui.Signal[bool]) {
 		subtitle: subtitle,
 		width:    480,
 		body: func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(2))).Children(func() {
-				if p.fixedIdentity && !p.saveMode {
-					// 已保存档案的连接：地址与认证方式只读展示，只有密码可输入
-					connectFixedIdentity(tk, p.target, connectAuth(p))
-				} else {
-					// 单目标框：用户按 ssh 习惯写 user@host（兼容 ssh 前缀与 :端口）
-					connectInput("user@host（可带 :端口），如 root@10.0.0.5:2222", "connect-target", &p.target, "目标")
-					// 认证方式显式选择（不靠密码框空/非空猜）；切换会重建正文
-					authIdx := 0
-					if connectAuth(p) == store.SSHAuthPassword {
-						authIdx = 1
-					}
-					authSig := ui.NewSignal(authIdx)
-					ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
-						ui.Text("认证方式").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.NoShrink(true))
-						ui.Segmented(authSig, "密钥认证", "密码认证").Key("connect-auth").Label("认证方式")
-					})
-					ui.Watch(authSig.Get, func(v, _ int) {
-						next := store.SSHAuthKeys
-						if v == 1 {
-							next = store.SSHAuthPassword
+			// 正文按 p.rev 重建（认证切换/错误/在途）：对话框壳不重挂、不重播
+			// 入场动画；忙碌期间输入全部禁用，错误留在表单原位可修正重试。
+			ui.DynamicOn(p.rev.Get, func(int) {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(2))).Children(func() {
+					if p.fixedIdentity && !p.saveMode {
+						// 已保存档案的连接：地址与认证方式只读展示，只有密码可输入
+						connectFixedIdentity(tk, p.target, connectAuth(p))
+					} else {
+						// 单目标框：用户按 ssh 习惯写 user@host（兼容 ssh 前缀与 :端口）
+						sig := ui.NewSignal(p.target)
+						inp := ui.TextInputBase(sig).Placeholder("user@host（可带 :端口），如 root@10.0.0.5:2222")
+						inp.OnChange(func() { p.target = sig.Peek() })
+						inp.OnSubmit(func() { ws.connectRemote() })
+						inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Grow(1)).
+							Key("connect-target").Label("目标").
+							Disabled(func() bool { p.rev.Get(); return p.busy })
+						// 认证方式显式选择（不靠密码框空/非空猜）；切换会重建正文
+						authIdx := 0
+						if connectAuth(p) == store.SSHAuthPassword {
+							authIdx = 1
 						}
-						if connectAuth(p) == next && p.auth != "" {
-							return
-						}
-						p.auth = next
-						p.pass = ""
-						bumpSig(&p.rev)
-					})
-				}
-				if p.saveMode {
-					hint := "使用 ~/.ssh 默认密钥（id_ed25519 / id_ecdsa / id_rsa）"
-					if connectAuth(p) == store.SSHAuthPassword {
-						hint = "密码不保存，连接时再输入"
+						authSig := ui.NewSignal(authIdx)
+						ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+							ui.Text("认证方式").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.NoShrink(true))
+							seg := ui.Segmented(authSig, "密钥认证", "密码认证")
+							seg.Key("connect-auth").Label("认证方式")
+							seg.Choice(0).Disabled(func() bool { p.rev.Get(); return p.busy })
+							seg.Choice(1).Disabled(func() bool { p.rev.Get(); return p.busy })
+						})
+						ui.Watch(authSig.Get, func(v, _ int) {
+							next := store.SSHAuthKeys
+							if v == 1 {
+								next = store.SSHAuthPassword
+							}
+							if connectAuth(p) == next && p.auth != "" {
+								return
+							}
+							p.auth = next
+							p.pass = ""
+							bumpSig(&p.rev)
+						})
 					}
-					ui.Text(hint).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-				} else if connectAuth(p) == store.SSHAuthPassword {
-					// 密码框不显示回显：认证凭据只进内存，不进任何日志或配置
-					pass := ui.NewSignal(p.pass)
-					inp := ui.TextInputBase(pass).Placeholder("输入密码（不保存，仅本次连接）")
-					inp.OnChange(func() { p.pass = pass.Peek() })
-					inp.Password(true)
-					inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Width(s.Fill)).
-						Key("connect-pass").Label("密码")
-				} else {
-					ui.Text("使用 ~/.ssh 默认密钥（id_ed25519 / id_ecdsa / id_rsa）").
-						Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-				}
-				if p.fpr != "" {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
-						ui.Text("首次连接该主机，请核对服务器公钥指纹：").
+					if p.saveMode {
+						hint := "使用 ~/.ssh 默认密钥（id_ed25519 / id_ecdsa / id_rsa）"
+						if connectAuth(p) == store.SSHAuthPassword {
+							hint = "密码不保存，连接时再输入"
+						}
+						ui.Text(hint).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+					} else if connectAuth(p) == store.SSHAuthPassword {
+						// 密码框不显示回显：认证凭据只进内存，不进任何日志或配置
+						pass := ui.NewSignal(p.pass)
+						pw := ui.TextInputBase(pass).Placeholder("输入密码（不保存，仅本次连接）")
+						pw.OnChange(func() { p.pass = pass.Peek() })
+						pw.OnSubmit(func() { ws.connectRemote() })
+						pw.Password(true)
+						pw.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Width(s.Fill)).
+							Key("connect-pass").Label("密码").
+							Disabled(func() bool { p.rev.Get(); return p.busy })
+					} else {
+						ui.Text("使用 ~/.ssh 默认密钥（id_ed25519 / id_ecdsa / id_rsa）").
 							Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-						ui.Text(p.fpr).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(s.Fill))
-						remember := ui.NewSignal(p.rememberHost)
-						ui.Checkbox(remember, "信任此主机并写入 known_hosts")
-						ui.Watch(remember.Get, func(v, _ bool) {
-							p.rememberHost = v
+					}
+					if p.fpr != "" {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
+							ui.Text("首次连接该主机，请核对服务器公钥指纹：").
+								Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+							ui.Text(p.fpr).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(s.Fill))
+							remember := ui.NewSignal(p.rememberHost)
+							cb := ui.Checkbox(remember, "信任此主机并写入 known_hosts")
+							cb.Disabled(func() bool { p.rev.Get(); return p.busy })
+							ui.Watch(remember.Get, func(v, _ bool) {
+								p.rememberHost = v
+							})
 						})
-					})
-				}
-				if p.mismatchNew != "" {
-					// 记录不符 = 密钥轮换或指向劫持：结构固定为「错误提示 /
-					// known_hosts 记录 / 旧 / 新 / 确认」，新旧并列给用户核对，
-					// 显式授权才改写记录文件
-					ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
-						ui.Text("主机密钥与 known_hosts 记录不符").
-							Style(s.FontSize(tk.FontSM), s.TextColor(tk.Danger))
-						ui.Text("known_hosts 记录").
-							Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-						ui.Text("旧："+p.mismatchRecorded).
-							Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(s.Fill))
-						ui.Text("新："+p.mismatchNew).
-							Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(s.Fill))
-						upd := ui.NewSignal(p.updateHK)
-						ui.Checkbox(upd, "我已确认主机身份，更新 known_hosts 记录并连接")
-						ui.Watch(upd.Get, func(v, _ bool) {
-							p.updateHK = v
+					}
+					if p.mismatchNew != "" {
+						// 记录不符 = 密钥轮换或指向劫持：结构固定为「错误提示 /
+						// known_hosts 记录 / 旧 / 新 / 确认」，新旧并列给用户核对，
+						// 显式授权才改写记录文件
+						ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
+							ui.Text("主机密钥与 known_hosts 记录不符").
+								Style(s.FontSize(tk.FontSM), s.TextColor(tk.Danger))
+							ui.Text("known_hosts 记录").
+								Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+							ui.Text("旧："+p.mismatchRecorded).
+								Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(s.Fill))
+							ui.Text("新："+p.mismatchNew).
+								Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(s.Fill))
+							upd := ui.NewSignal(p.updateHK)
+							cb := ui.Checkbox(upd, "我已确认主机身份，更新 known_hosts 记录并连接")
+							cb.Disabled(func() bool { p.rev.Get(); return p.busy })
+							ui.Watch(upd.Get, func(v, _ bool) {
+								p.updateHK = v
+							})
 						})
-					})
-				}
-				if p.err != "" {
-					ui.Text(p.err).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Danger))
-				}
+					}
+					if p.err != "" {
+						ui.Text(p.err).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Danger))
+					}
+				})
 			})
 		},
 		actions: func() {
+			// 取消始终可点（在途拨号也允许取消，世代守卫会作废迟到结果）；
+			// 主按钮在忙碌时禁用并保留宽度，文案换成 spinner + 连接中…。
 			ui.Button("取消").OnClick(func() { ws.closeConnect() })
-			if p.saveMode {
-				ui.PrimaryButton("保存").OnClick(func() { ws.saveServer() })
-				return
-			}
-			label := "连接"
-			switch {
-			case p.fpr != "":
-				label = "信任并连接"
-			case p.mismatchNew != "":
-				label = "更新并连接"
-			}
-			ui.PrimaryButton(label).OnClick(func() { ws.connectRemote() })
+			ui.DynamicOn(p.rev.Get, func(int) {
+				if p.saveMode {
+					ui.PrimaryButton("保存").Style(s.MinWidth(112)).Disabled(p.busy).OnClick(func() { ws.saveServer() })
+					return
+				}
+				label := "连接"
+				switch {
+				case p.fpr != "":
+					label = "信任并连接"
+				case p.mismatchNew != "":
+					label = "更新并连接"
+				}
+				btn := ui.PrimaryButton("").Label(func() string {
+					p.rev.Get()
+					if p.busy {
+						return "连接中…"
+					}
+					return label
+				}).Style(s.MinWidth(112)).Disabled(p.busy).OnClick(func() { ws.connectRemote() })
+				btn.Children(func() {
+					if p.busy {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Spinner().Style(s.Width(12), s.Height(12))
+							ui.Text("连接中…")
+						})
+						return
+					}
+					ui.Text(label)
+				})
+			})
 		},
 	})
 }
@@ -433,14 +476,4 @@ func connectFixedIdentity(tk tokens, target, auth string) {
 			ui.Text(serverAuthLabel(auth)).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Text))
 		})
 	})
-}
-
-// connectInput 是模态里的一格输入：草稿存 pane 状态，跨重建保留。
-func connectInput(placeholder, key string, draft *string, label string) {
-	tk := appTokens()
-	sig := ui.NewSignal(*draft)
-	inp := ui.TextInputBase(sig).Placeholder(placeholder)
-	inp.OnChange(func() { *draft = sig.Peek() })
-	inp.Style(s.Height(28), s.Padding(0, 8), s.Radius(tk.RowRadius), s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border), s.Grow(1)).
-		Key(key).Label(label)
 }

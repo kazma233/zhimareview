@@ -51,7 +51,8 @@ func revParse(t *testing.T, dir, rev string) string {
 	return strings.TrimSpace(gitIn(t, dir, "rev-parse", rev))
 }
 
-// fetch 只更新远程引用，不动当前分支；历史页的 --all 数据源能看到新提交。
+// fetch 只更新远程引用，不动当前分支；提交历史只看 HEAD 可达提交，远程
+// 新提交在 pull（快进）之前不进入历史。
 func TestFetchRepoUpdatesRemoteRefs(t *testing.T) {
 	origin, work := clonePair(t)
 	commitFile(t, origin, "remote.txt", "remote\n", "remote work")
@@ -77,8 +78,8 @@ func TestFetchRepoUpdatesRemoteRefs(t *testing.T) {
 			found = true
 		}
 	}
-	if len(commits) != 2 || !found {
-		t.Errorf("commits = %+v, want fetched commit visible via --all", commits)
+	if len(commits) != 1 || found {
+		t.Errorf("commits = %+v, want only current branch history (remote-only commit excluded)", commits)
 	}
 }
 

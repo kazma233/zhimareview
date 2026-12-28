@@ -135,3 +135,52 @@ func TestRevertCommit(t *testing.T) {
 func filepathToSlash(p string) string {
 	return strings.ReplaceAll(p, "\\", "/")
 }
+
+// 提交历史只看当前分支（HEAD 可达）：其它分支未合并的独有提交不出现；
+// 切到另一分支后按其祖先链返回。
+func TestLogCommitsOnlyCurrentBranch(t *testing.T) {
+	root := filepathToSlash(t.TempDir())
+	initRepo(t, root)
+	gitIn(t, root, "checkout", "-b", "feature")
+	write(t, root+"/feature.txt", "f\n")
+	gitIn(t, root, "add", ".")
+	gitIn(t, root, "commit", "-m", "feature only")
+	gitIn(t, root, "checkout", "main")
+	write(t, root+"/main.txt", "m\n")
+	gitIn(t, root, "add", ".")
+	gitIn(t, root, "commit", "-m", "main only")
+
+	subjects := func() []string {
+		commits, err := LogCommits(root, 0, 0)
+		if err != nil {
+			t.Fatalf("LogCommits: %v", err)
+		}
+		out := make([]string, 0, len(commits))
+		for _, c := range commits {
+			out = append(out, c.Subject)
+		}
+		return out
+	}
+	main := subjects()
+	if len(main) != 2 || main[0] != "main only" || main[1] != "init" {
+		t.Fatalf("main history = %v, want [main only init] (feature unmerged excluded)", main)
+	}
+	gitIn(t, root, "checkout", "feature")
+	feat := subjects()
+	if len(feat) != 2 || feat[0] != "feature only" || feat[1] != "init" {
+		t.Fatalf("feature history = %v, want [feature only init]", feat)
+	}
+}
+
+// unborn 仓库（尚未有任何提交）的历史为空而不是读取失败。
+func TestLogCommitsUnbornRepoEmpty(t *testing.T) {
+	root := filepathToSlash(t.TempDir())
+	gitIn(t, root, "init", "-b", "main")
+	commits, err := LogCommits(root, 0, 0)
+	if err != nil {
+		t.Fatalf("unborn LogCommits error = %v, want empty history", err)
+	}
+	if len(commits) != 0 {
+		t.Fatalf("unborn commits = %+v, want empty", commits)
+	}
+}

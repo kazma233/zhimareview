@@ -18,9 +18,12 @@ type tokens struct {
 	Accent s.Color
 	// AccentText 是主色底上的文本色（下拉高亮项、选中徽标）。
 	AccentText s.Color
+	// AccentHover 是主色的深/亮调（列表选中行里的强调色文字用，保证在
+	// 选中 tint 上仍达到 4.5:1）。
+	AccentHover s.Color
 
-	// 次要色：文件/目录状态色（M 橙 / D 红 / R·C 天蓝 / A·U 绿）。
-	// 固定中调：深浅色两套主题下与背景的对比都够读。
+	// 次要色：文件/目录状态色（M 明黄 / D 红 / R·C 天蓝 / A·U 绿），沿用
+	// 各 IDE 习惯的固定中调，深浅主题下保持同一识别色。
 	StatusMod s.Color
 	StatusDel s.Color
 	StatusRen s.Color
@@ -58,6 +61,9 @@ type tokens struct {
 	// 它作为滚动内容区的对称水平内边距：左右同宽，右侧同一段即滚动条槽，
 	// 避免只在右侧让位造成视觉不对称。
 	ScrollbarGutter float32
+	// PopupShadow 是自绘弹出面板的提层阴影（与框架菜单同值），集中在此避免
+	// 视图里散落硬编码 rgba。
+	PopupShadow s.BoxShadow
 }
 
 // Space 是应用层间距刻度：n 个主题间距单位（appTokens 归一为至少 4 DIP）。
@@ -78,6 +84,7 @@ func appTokens() tokens {
 	return tokens{
 		Accent:       s.Palette.Accent,
 		AccentText:   s.Palette.AccentText,
+		AccentHover:  s.Palette.AccentHover,
 		StatusMod:    s.Hex("#f59e0b"),
 		StatusDel:    s.Hex("#ef4444"),
 		StatusRen:    s.Hex("#0ea5e9"),
@@ -103,6 +110,7 @@ func appTokens() tokens {
 		LetterW:         14,
 		SpaceUnit:       space,
 		ScrollbarGutter: ui.ScrollbarStyle{}.Resolve(t).TrackWidth,
+		PopupShadow:     s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)},
 	}
 }
 
@@ -144,9 +152,9 @@ func (tk tokens) tabColor(key string) (s.Color, bool) {
 	case tabColorBlue:
 		return tk.StatusRen, true
 	case tabColorPurple:
-		return s.Hex("#a855f7"), true
+		return s.LightDark(s.Hex("#7e22ce"), s.Hex("#c084fc")), true
 	case tabColorPink:
-		return s.Hex("#ec4899"), true
+		return s.LightDark(s.Hex("#be185d"), s.Hex("#f472b6")), true
 	case tabColorGray:
 		return tk.Muted, true
 	default:

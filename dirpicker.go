@@ -616,9 +616,9 @@ func dirPickDialogBody(ws *workspace, open *ui.Signal[bool]) {
 									// 弹层面板要自带不透明底：Modal 层不会替它垫色，
 									// 透明会透出底下列表（实测）；样式取框架 menuStyle
 									// 的等价令牌
-									panel.Style(s.Padding(4), s.Radius(8), s.MinWidth(160), s.Overflow(s.Scroll),
+									panel.Style(s.Padding(4), s.Radius(tk.RowRadius), s.MinWidth(160), s.Overflow(s.Scroll),
 										s.Background(tk.Background), s.BorderWidth(1), s.BorderColor(tk.Border),
-										s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)}))
+										s.Shadow(tk.PopupShadow))
 									for _, root := range p.roots {
 										sel.Item(root).Label(root).Style(s.Padding(4, 8), s.MinHeight(24), s.Radius(5), s.Focused(s.Background(tk.SurfaceHover))).Children(func() {
 											ui.Text(root).Style(s.Font(monoFont()), s.FontSize(tk.FontSM))
@@ -780,7 +780,7 @@ func dirPickList(ws *workspace, tk tokens) {
 					func(e fsx.Entry) string { return e.Name },
 					func(e fsx.Entry, r ui.ListRow) {
 						ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill),
-							s.Padding(8, 12), s.Radius(8),
+							s.Padding(8, 12), s.Radius(tk.RowRadius),
 							s.Dynamic(func() s.Attr {
 								if r.Selected() {
 									return s.Background(tk.Selection)
@@ -790,6 +790,7 @@ func dirPickList(ws *workspace, tk tokens) {
 							s.BorderWidth(1), s.BorderColor(tk.Border)).Children(func() {
 							ui.Text(e.Name).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
 						})
+						cancelTransientRowSelection(r.Element(), p.sel, e.Name)
 						r.Element().OnClick(func() {
 							ws.dirPickEnter(e.Name)
 							// 点击是瞬时动作：进目录即让选区归空（坑 12 同源语义）

@@ -84,9 +84,10 @@ type workspace struct {
 	tabMeta         tabMeta
 	// err 是横切错误反馈：写点在各管线的失败分支（runWrite/各 apply），
 	// 成功路径清空；以弹窗呈现（errdialog.go），不占布局
-	err     *errInfo
-	errOpen bool
-	errRev  *ui.Signal[int]
+	err        *errInfo
+	errOpen    bool
+	errOpenSig *ui.Signal[bool]
+	errRev     *ui.Signal[int]
 	// errSeen 是错误是否已被用户看过：未读时 tab 上有红点标记，
 	// 用户看过弹窗（关闭/切走 tab）后消失
 	errSeen bool
@@ -144,6 +145,7 @@ type workspace struct {
 	connect      connectPane
 	servers      serverPane
 	serverRemove serverRemovePane
+	confirm      confirmPane
 	modals       modalManager
 
 	// 传输层：目录/文件读取一律经 fs（本地 Local 或远程 SSH）；remote
@@ -205,6 +207,7 @@ func newWorkspace(app *application) *workspace {
 		mainRev:           ui.NewSignal(0),
 		mainTabSig:        ui.NewSignal(0),
 		errRev:            ui.NewSignal(0),
+		errOpenSig:        ui.NewSignal(false),
 		connRev:           ui.NewSignal(0),
 		restoreFailRev:    ui.NewSignal(0),
 		scanningSig:       ui.NewSignal(false),
@@ -222,19 +225,21 @@ func newWorkspace(app *application) *workspace {
 			rowsSig:  ui.NewSignalFunc([]sideRow(nil), nil),
 			list:     newSelList(),
 		},
-		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), focusTick: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
 		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
 		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
 		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), listRev: ui.NewSignal(0), navRev: ui.NewSignal(0), fs: fsx.NewLocal(), textSig: ui.NewSignal(""), sel: ui.NewSignal("")},
-		connect:      connectPane{rev: ui.NewSignal(0)},
-		servers:      serverPane{rev: ui.NewSignal(0)},
+		connect:      connectPane{rev: ui.NewSignal(0), openRev: ui.NewSignal(0)},
+		servers:      serverPane{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), listRev: ui.NewSignal(0)},
 		serverRemove: serverRemovePane{rev: ui.NewSignal(0)},
+		confirm:      confirmPane{rev: ui.NewSignal(0)},
 		fs:           fsx.NewLocal(),
 	}
 	ws.modals.register(modalDirPick, ws.closeDirPickState)
 	ws.modals.register(modalServers, ws.closeServersState)
 	ws.modals.register(modalConnect, ws.closeConnectState)
 	ws.modals.register(modalServerRemove, ws.closeServerRemoveState)
+	ws.modals.register(modalConfirm, ws.closeConfirmState)
 	return ws
 }
 
@@ -481,8 +486,9 @@ func (ws *workspace) topBarView(tk tokens) {
 		// 路径与动作之间再分一组：左边是操作，右边是当前项目位置
 		ui.Box().Style(s.Width(1), s.Height(16), s.Background(tk.Border), s.NoShrink(true))
 		// 路径末段已是项目名（tab 标题也同源），不再重复显示 basename；
-		// ClipX 放弃 min-content 地板，过长时中截；Spacer 把右栏开关钉到最右
-		ui.Text(ws.root).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
+		// ClipX 放弃 min-content 地板，过长时中截并配完整路径 tooltip；
+		// Spacer 把右栏开关钉到最右
+		ui.Text(ws.root).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle().Tooltip(ws.root)
 		ws.remoteConnBadge(tk)
 		ui.Spacer()
 		ws.sidebarToggleView(tk)
@@ -496,22 +502,25 @@ func (ws *workspace) remoteConnBadge(tk tokens) {
 	if ws.remote == nil {
 		return
 	}
-	ui.DynamicOn(ws.connRev.Get, func(int) {
-		switch {
-		case ws.conn == connReconnecting:
-			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.Spinner().Style(s.Width(12), s.Height(12))
-				ui.Text("重连中…").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true))
-			})
-		case ws.conn == connDisconnected:
-			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.Text(connDownTitle).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Danger), s.SingleLine(true))
-				ui.ButtonBase().Label(connReconnectLabel).OnClick(func() { ws.reconnectManually() }).
-					Style(s.Padding(2, 6), s.Radius(4)).Children(func() {
-					ui.Text(connReconnectLabel).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Accent), s.SingleLine(true))
+	// 固定宽槽位：连接状态出现/消失不挤压左侧路径，顶栏布局稳定。
+	ui.Row().Style(s.Width(124), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(5), s.Overflow(s.ClipX)).Children(func() {
+		ui.DynamicOn(ws.connRev.Get, func(int) {
+			switch {
+			case ws.conn == connReconnecting:
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Spinner().Style(s.Width(12), s.Height(12))
+					ui.Text("重连中…").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true))
 				})
-			})
-		}
+			case ws.conn == connDisconnected:
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Text(connDownTitle).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Danger), s.SingleLine(true))
+					ui.ButtonBase().Label(connReconnectLabel).OnClick(func() { ws.reconnectManually() }).
+						Style(s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.Hover(s.Background(tk.SurfaceHover))).Children(func() {
+						ui.Text(connReconnectLabel).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Accent), s.SingleLine(true))
+					})
+				})
+			}
+		})
 	})
 }
 
@@ -831,4 +840,5 @@ func (ws *workspace) view() {
 	serverRemoveDialog(ws)
 	connectDialog(ws)
 	restoreFailDialog(ws)
+	confirmDialog(ws)
 }

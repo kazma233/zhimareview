@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -522,15 +523,21 @@ func (ws *workspace) renderSeparator(sep ui.Element, s *editor.DiffSeparator) {
 // 文字文案；悬停提示只保可发现性，不占版面。初始展开态取全局偏好，图标
 // 与文案由 DiffState.Expanded() 绑定真实展开态（含分隔条分步展开）。
 func (ws *workspace) expandToggle(expanded bool) {
+	tk := appTokens()
 	tip := "展开未修改"
 	if expanded {
 		tip = "收起未修改"
 	}
-	b := ui.ButtonBase().Label(tip).Style(style.Width(24), style.Height(24), style.Radius(4), style.Cursor(style.CursorPointer), style.Hover(style.Background(style.Palette.Text.Alpha(0.08)))).Key("expand-unchanged").Tooltip(tip)
+	b := ui.ButtonBase().Label(tip).Style(style.Width(24), style.Height(24), style.Radius(tk.RowRadius), style.NoShrink(true),
+		style.Hover(style.Background(tk.SurfaceHover))).Key("expand-unchanged").Tooltip(tip)
 	// 尖角画法沿用官方分隔条的 ExpandAll 图标（跨度 d=3.5、描边 1.5）：
 	// 收起态尖点朝内停在与展开态开口相同的位置（cy∓2），开口端外移到
 	// cy∓(d+2)，整体高度与展开态一致且不交叉
 	b.Draw(func(p *ui.Painter, r ui.Rect) {
+		c := tk.Muted
+		if p.Hovered() {
+			c = tk.Text
+		}
 		cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(3.5)
 		var path ui.Path
 		if expanded {
@@ -540,7 +547,7 @@ func (ws *workspace) expandToggle(expanded bool) {
 			path.MoveTo(cx-d, cy-2).LineTo(cx, cy-2-d).LineTo(cx+d, cy-2)
 			path.MoveTo(cx-d, cy+2).LineTo(cx, cy+2+d).LineTo(cx+d, cy+2)
 		}
-		p.StrokePath(&path, 1.5, style.Palette.TextMuted)
+		p.StrokePath(&path, 1.5, c)
 	})
 	b.OnClick(func() {
 		expanded := ws.diffv.ed.Expanded()
@@ -662,6 +669,28 @@ func revertHunkText(oldText, newText string, h editor.DiffHunk) string {
 	return strings.Join(out, "\n")
 }
 
+// askRevertDiffHunk 是「还原此块」的确认入口：逐块写盘覆盖文件片段，
+// 不可撤销，先说明目标文件与后果（未跟踪文件整块还原可能等价删除）。
+func (ws *workspace) askRevertDiffHunk(h editor.DiffHunk) {
+	v := ws.diffv.open
+	if v == nil || v.Section == "staged" || ws.diffv.sides == nil {
+		return
+	}
+	abs := changeAbs(*v)
+	detail := "将还原 " + abs + " 中的这一处改动块\n文件中对应片段会写回旧内容，未保存的修改将丢失且无法撤销。"
+	if v.Section == sectionUntracked {
+		detail = "将还原 " + abs + " 的改动块\n未跟踪文件无法逐块保留；整文件内容被清空时文件会被删除，且无法恢复。"
+	}
+	ws.askConfirm(confirmOptions{
+		title:        "还原此块",
+		subtitle:     "此操作不可撤销",
+		detail:       detail,
+		confirmLabel: "还原",
+		danger:       true,
+		onConfirm:    func() { ws.revertDiffHunk(h) },
+	})
+}
+
 // revertDiffHunk 把一个改动块还原到磁盘（staged 只读不可还原）。
 // untracked 还原为空内容即删除文件。
 func (ws *workspace) revertDiffHunk(h editor.DiffHunk) {
@@ -695,7 +724,7 @@ func (ws *workspace) renderHunkActions(bar ui.Element, a *editor.DiffHunkActions
 			ui.Text("还原此块").Style(style.FontSize(max(11, t.FontSize-2)))
 		})
 		btn.OnClick(func() {
-			ws.revertDiffHunk(a.Hunk)
+			ws.askRevertDiffHunk(a.Hunk)
 		})
 	})
 }
@@ -827,20 +856,37 @@ func (ws *workspace) diffView() {
 		// 不收缩
 		ui.Row().Style(style.Width(style.Fill), style.Height(48), style.Padding(0, 8, 0, 8), style.Gap(8), style.Align(style.Center)).Children(func() {
 			isMD := isMarkdownPath(v.Path)
+			repoName := ""
+			if repo := repoAt(ws.repos, v.RepoPath); repo != nil {
+				repoName = repoDisplayName(repo)
+			} else if v.RepoPath != "" {
+				repoName = filepath.Base(v.RepoPath)
+			}
 			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Gap(2)).Children(func() {
-				ui.Text(v.Path).Style(style.Font(monoFont()), style.FontSize(tk.FontMD), style.SingleLine(true), style.Overflow(style.ClipX)).TruncateMiddle()
-				ui.Text(sectionLabel(v.Section)).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
+				// 第一行是仓库内路径，完整绝对路径由 tooltip 补全；第二行给
+				// 所属仓库名 + 分区——多仓库工作区里同名文件不会混淆。
+				ui.Text(v.Path).Style(style.Font(monoFont()), style.FontSize(tk.FontMD), style.SingleLine(true), style.Overflow(style.ClipX)).TruncateMiddle().Tooltip(changeAbs(*v))
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					if repoName != "" {
+						ui.Text(repoName).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted), style.SingleLine(true), style.Overflow(style.ClipX)).Tooltip(v.RepoPath)
+					}
+					ui.Text(sectionLabel(v.Section)).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
+				})
 			})
 			// 统一的三档内容控件：文本 diff 可用统一/分栏，Markdown 另外
 			// 开放预览；二进制与加载中不可用。展开未修改是文本 diff 的
 			// 内容范围开关，紧邻内容模式组，不另加竖线分隔
 			ws.diffContentModeSwitch(isMD)
-			if ws.diffv.sides != nil && !ws.diffv.sides.binary {
-				// 展开未修改的图标开关：收起态上下尖角外扩=点击全展开，
-				// 展开态尖角相向=点击收起；打开时的初始态取全局偏好，
-				// 切换即写回并落盘
-				ui.DynamicOn(func() bool { return ws.diffv.ed.Expanded() }, func(expanded bool) { ws.expandToggle(expanded) })
-			}
+			// 展开开关的槽位恒定占 24×24（加载中/二进制时留空）：文本 diff
+			// 落地时三档控件与开关都不移位，布局不跳动。
+			ui.Box().Style(style.Width(24), style.Height(24), style.NoShrink(true)).Children(func() {
+				if ws.diffv.sides != nil && !ws.diffv.sides.binary {
+					// 展开未修改的图标开关：收起态上下尖角外扩=点击全展开，
+					// 展开态尖角相向=点击收起；打开时的初始态取全局偏好，
+					// 切换即写回并落盘
+					ui.DynamicOn(func() bool { return ws.diffv.ed.Expanded() }, func(expanded bool) { ws.expandToggle(expanded) })
+				}
+			})
 		})
 
 		ui.Divider()
@@ -908,10 +954,7 @@ func (ws *workspace) binaryDiffView(tk tokens) {
 	oldOk := ws.diffv.bitmapOld != nil || len(sides.binOld) > 0
 	newOk := ws.diffv.bitmapNew != nil || len(sides.binNew) > 0
 	if !oldOk && !newOk {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(4)).Children(func() {
-			ui.Text("二进制文件").Style(style.FontSize(tk.FontLG), style.FontWeight(600))
-			ui.Text("无法以文本方式比较，可在侧栏列表右键暂存、取消暂存或还原文件").Style(style.TextColor(tk.Muted), style.FontSize(tk.FontSM))
-		})
+		emptyState("二进制文件", "无法以文本方式比较，可在侧栏列表右键暂存、取消暂存或还原文件")
 		return
 	}
 	// 列占头部之下剩余高度用 Grow 不用 Fill（坑 14）；Row 交叉轴显式

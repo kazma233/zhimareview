@@ -65,7 +65,8 @@ func TestCommitPatchParse(t *testing.T) {
 	}
 }
 
-// 项目卡 fetch：远程新提交进入当前仓库的提交列表。
+// 项目卡 fetch：远程新提交只更新 origin/main，不进入当前分支的提交列表；
+// 快进 pull 后才进入历史。
 func TestFetchRepoReloadsCommits(t *testing.T) {
 	origin, work := cloneWithRemote(t)
 	pushCommit(t, origin, "remote.txt", "remote\n", "remote work")
@@ -91,8 +92,8 @@ func TestFetchRepoReloadsCommits(t *testing.T) {
 	if ws.errText() != "" {
 		t.Errorf("errText = %q, want empty", ws.errText())
 	}
-	if !hasSubject(ws.hist.commits, "remote work") || len(ws.hist.commits) != 2 {
-		t.Errorf("commits = %+v, want fetched commit present", ws.hist.commits)
+	if len(ws.hist.commits) != 1 || ws.hist.commits[0].Subject != "init" {
+		t.Errorf("commits = %+v, want only current branch history after fetch", ws.hist.commits)
 	}
 }
 
@@ -237,7 +238,7 @@ func TestHistoryRemoteControls(t *testing.T) {
 	ws.hist.loading = true // 阻止渲染帧触发真实 git 读取
 
 	tt := newWorkspaceTester(ws, 1180, 800)
-	for _, label := range []string{"项目", "a", "fetch", "pull", "全部 fetch", "merge", "刷新", "main", "↑2 ↓3"} {
+	for _, label := range []string{"项目", "a", "fetch", "pull", "全部 fetch", "合并提交", "刷新", "main", "↑2 ↓3"} {
 		if !tt.HasText(label) {
 			t.Errorf("texts = %q, want %q", tt.Texts(), label)
 		}

@@ -15,6 +15,8 @@ import (
 type serverPane struct {
 	open       bool
 	rev        *ui.Signal[int]
+	openRev    *ui.Signal[int]
+	listRev    *ui.Signal[int]
 	busy       bool
 	connecting string // 在途自动建连的目标（连接中提示展示用）
 	gen        int
@@ -43,9 +45,12 @@ func (ws *workspace) setSSHServerList(list []store.SSHServer) {
 	if ws.app != nil {
 		ws.app.sshServers = list
 		ws.app.saveSSHServers()
-		return
+	} else {
+		ws.localServers = list
 	}
-	ws.localServers = list
+	if ws.servers.listRev != nil {
+		ws.servers.listRev.Set(ws.servers.listRev.Peek() + 1)
+	}
 }
 
 // findSSHServer 按规范化目标查找服务器档案。
@@ -180,6 +185,7 @@ func (ws *workspace) openServers() {
 	p.connecting = ""
 	p.gen++
 	ws.modals.push(modalServers)
+	bumpSig(&p.openRev)
 	bumpSig(&p.rev)
 }
 
@@ -199,6 +205,7 @@ func (ws *workspace) closeServersState() {
 	p.busy = false
 	p.connecting = ""
 	p.gen++
+	bumpSig(&p.openRev)
 	bumpSig(&p.rev)
 }
 
@@ -254,7 +261,10 @@ func (ws *workspace) selectServer(sv store.SSHServer) {
 // serversDialog 挂载服务器列表模态（与 connectDialog 同款重建口径）。
 func serversDialog(ws *workspace) {
 	p := &ws.servers
-	mountModal(p.rev, func() bool { return p.open }, ws.closeServers, func(open *ui.Signal[bool]) {
+	if p.openRev == nil {
+		return
+	}
+	mountModal(p.openRev, func() bool { return p.open }, ws.closeServers, func(open *ui.Signal[bool]) {
 		serversDialogBody(ws, open)
 	})
 }
@@ -267,36 +277,33 @@ func serversDialogBody(ws *workspace, open *ui.Signal[bool]) {
 		subtitle: "选择已保存的服务器，或新建 SSH 连接",
 		width:    520,
 		body: func() {
-			if p.busy {
-				ui.Row().Style(s.Width(s.Fill), s.Padding(tk.Space(3), 0), s.Gap(tk.Space(1.5)), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(tk.Accent))
-					label := "连接中…"
-					if p.connecting != "" {
-						label = "正在连接 " + p.connecting + "…"
-					}
-					ui.Text(label).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-				})
-				return
-			}
-			servers := ws.sshServerList()
-			if len(servers) == 0 {
-				ui.Text("还没有保存的服务器").Style(s.Width(s.Fill), s.Padding(tk.Space(3), 0), s.Align(s.Center), s.FontSize(tk.FontMD), s.TextColor(tk.Muted))
-				return
-			}
-			// 列表可能很长：限高滚动，左右用对称 ScrollbarGutter 内边距给
-			// 覆盖式滚动条槽让位（与最近目录列表同口径）。
-			ui.ScrollView().Key("server-list-scroll").Style(s.Width(s.Fill), s.MaxHeight(280), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5))).Children(func() {
-					for _, sv := range servers {
-						sv := sv
-						serverRow(ws, tk, sv)
-					}
+			// 列表成员变化才重建列表区（listRev）；自动建连在途只更新各行
+			// 绑定：被点的那行显示 spinner + 连接中…，其余行禁用但列表仍在，
+			// 弹窗高度与滚动位置不因 busy 跳变。
+			ui.DynamicOn(p.listRev.Get, func(int) {
+				servers := ws.sshServerList()
+				if len(servers) == 0 {
+					ui.Text("还没有保存的服务器").Style(s.Width(s.Fill), s.Padding(tk.Space(3), 0), s.Align(s.Center), s.FontSize(tk.FontMD), s.TextColor(tk.Muted))
+					return
+				}
+				// 列表可能很长：限高滚动，左右用对称 ScrollbarGutter 内边距给
+				// 覆盖式滚动条槽让位（与最近目录列表同口径）。
+				ui.ScrollView().Key("server-list-scroll").Style(s.Width(s.Fill), s.MaxHeight(280), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5))).Children(func() {
+						for _, sv := range servers {
+							sv := sv
+							serverRow(ws, tk, sv)
+						}
+					})
 				})
 			})
 		},
 		actions: func() {
 			ui.Button("取消").OnClick(func() { open.Set(false) })
-			ui.PrimaryButton("新建连接…").Disabled(p.busy).OnClick(func() {
+			ui.PrimaryButton("新建连接…").Disabled(func() bool {
+				p.rev.Get()
+				return p.busy
+			}).OnClick(func() {
 				ws.openNewServer()
 			})
 		},
@@ -330,44 +337,75 @@ func serverRemoveDialog(ws *workspace) {
 }
 
 // serverRow 是一条紧凑服务器卡片：认证图标在最前，后面是目标文本；
-// 编辑/移除按钮只在行 hover 时显示并接收输入（静止时点击穿透到整行连接）。
+// 编辑/移除按钮只在行 hover 或键盘焦点在行内时显示并接收输入（静止时
+// 点击穿透到行连接区）。自动建连在途时该行右侧换成 spinner + 连接中…，
+// 其余行禁用；行高与列表成员保持不变。连接区与浮动动作是兄弟按钮，
+// 不把可点动作嵌进整行按钮里（点击归属与无障碍树都正确）。
 func serverRow(ws *workspace, tk tokens, sv store.SSHServer) {
+	p := &ws.servers
 	target := serverTarget(sv)
 	hovered := ui.NewSignal(false)
 	// 显式定高 + 内容区填满高度后 Align 居中：不依赖主题按钮的默认内容
 	// 排布，文字与图标都在行高正中。
-	row := ui.ButtonBase().Group().Style(
+	row := ui.Row().Group().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start),
 		s.Width(s.Fill), s.Height(tk.RowH+16), s.Padding(0, tk.Space(2.5)),
-		s.Radius(8), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border),
-		s.Hover(s.Background(tk.SurfaceHover)))
+		s.Radius(tk.RowRadius), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border),
+		s.Hover(s.Background(tk.SurfaceHover)),
+	)
 	row.OnHover(hovered.Set)
 	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+		sel := ui.ButtonBase().Label("连接 "+target).
+			Style(s.Grow(1), s.Height(s.Fill), s.Justify(s.Start), s.Gap(tk.Space(1.5)), s.NoShrink(false)).
+			Disabled(func() bool {
+				p.rev.Get()
+				return p.busy
+			})
+		sel.Children(func() {
 			serverAuthIcon(tk, sv.Auth)
 			// 目标文本按内容宽、空间不足才收缩；与图标同一垂直中线。
 			ui.Text(target).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Shrink(1), s.AlignSelf(s.Center)).TruncateMiddle().Tooltip(target)
-			ui.Spacer()
-			// 浮动操作只在行 hover 时显示：编辑/移除不触发连接。
-			edit := hoverAction(tk, "编辑 "+target, "编辑连接配置", icEdit, hovered.Get)
-			edit.OnClick(func() { ws.openEditServer(sv) })
-			rm := hoverAction(tk, "移除 "+target, "移除服务器", icClose, hovered.Get)
-			rm.OnClick(func() { ws.askRemoveSSHServer(sv) })
+		})
+		sel.OnClick(func() { ws.selectServer(sv) })
+		// 右侧状态区：在途显示连接状态，空闲显示 hover/焦点浮动的编辑与移除。
+		ui.DynamicOn(func() string {
+			p.rev.Get()
+			switch {
+			case p.busy && p.connecting == target:
+				return "connecting"
+			case p.busy:
+				return "disabled"
+			default:
+				return "idle"
+			}
+		}, func(state string) {
+			switch state {
+			case "connecting":
+				ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Spinner().Style(s.Width(12), s.Height(12), s.TextColor(tk.Accent))
+					ui.Text("连接中…").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
+				})
+			case "idle":
+				// 浮动操作只在行 hover/焦点在行内时显示：编辑/移除不触发连接。
+				edit := hoverAction(tk, "编辑 "+target, "编辑连接配置", icEdit, hovered.Get, row.FocusWithin)
+				edit.OnClick(func() { ws.openEditServer(sv) })
+				rm := hoverAction(tk, "移除 "+target, "移除服务器", icClose, hovered.Get, row.FocusWithin)
+				rm.OnClick(func() { ws.askRemoveSSHServer(sv) })
+			}
 		})
 	})
-	row.OnClick(func() { ws.selectServer(sv) })
 }
 
-// hoverAction 是服务器行右侧的浮动图标按钮：仅行 hover 时显示并接收
-// 输入（静止时点击穿透到整行连接），tooltip/无障碍名按动作区分。图标走
-// ui.Icon 元素（由框架对齐），不用自定义绘制补偏移。
-func hoverAction(tk tokens, label, tooltip string, icon *ui.SVG, hovered func() bool) ui.Element {
+// hoverAction 是服务器行右侧的浮动图标按钮：仅行 hover 或键盘焦点在行内
+// 时显示并接收输入（静止时点击穿透到整行连接），tooltip/无障碍名按动作
+// 区分。图标走 ui.Icon 元素（由框架对齐），不用自定义绘制补偏移。
+func hoverAction(tk tokens, label, tooltip string, icon *ui.SVG, hovered, focused func() bool) ui.Element {
 	btn := ui.ButtonBase().Label(label).Tooltip(tooltip)
 	btn.Style(s.Width(22), s.Height(22), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-		s.Radius(tk.RowRadius), s.TextColor(tk.Muted),
-		s.Opacity(0), s.GroupHover(s.Opacity(1)),
+		s.Radius(tk.BadgeRadius), s.TextColor(tk.Muted),
+		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
 		s.Hover(s.Background(tk.SurfaceHover), s.TextColor(tk.Text)))
-	btn.IgnoreInput(func() bool { return !hovered() })
+	btn.IgnoreInput(func() bool { return !hovered() && !focused() })
 	btn.Children(func() {
 		ui.Icon(icon).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 	})

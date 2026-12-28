@@ -134,8 +134,11 @@ func tabArrow(a *application, dir int, barH float32) {
 	if dir > 0 {
 		label = "向右滚动标签页"
 	}
-	// 宽比高窄（基准 16×20，随标题栏等比缩放）：三角天然窄高比，缩宽省横向空间
-	btn := ui.ButtonBase().Label(label).Disabled(atEnd).
+	// 宽比高窄（基准 16×20，随标题栏等比缩放）：三角天然窄高比，缩宽省横向空间。
+	// 标签页没溢出时整对隐去（Hidden 保留占位，布局不跳动）；溢出时常驻、
+	// 到尽头的一侧置灰禁用。
+	noOverflow := func() bool { return a.tabScroll.MaxX() <= 0 }
+	btn := ui.ButtonBase().Label(label).Disabled(atEnd).Hidden(noOverflow).
 		Style(s.Width(16*k), s.Height(20*k), s.Radius(tk.RowRadius), s.NoShrink(true),
 			s.Background(tk.Text.Alpha(0.12)), s.Hover(s.Background(tk.Text.Alpha(0.2))))
 	// 内容必须在 Children 闭包内创建（挂载契约，见 docs 坑记录）
@@ -196,8 +199,11 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 	c := ui.Current()
 	tk := appTokens()
 	ws := a.tabs[i]
-	closeSize := 16 * tabBarScale(barH)
-	tab := tabs.Tab().Label("标签页 "+ws.tabTitle()).Tooltip(ws.tabTooltip).
+	closeSize := 20 * tabBarScale(barH)
+	tab := tabs.Tab().Label("标签页 "+ws.tabTitle()).Tooltip(func() string {
+		ws.errRev.Get()
+		return ws.tabTooltip()
+	}).
 		Style(s.Height(barH-6), s.Radius(tk.RowRadius), s.Padding(0, 8), s.Gap(4),
 			s.Align(s.Center), s.Overflow(s.ClipX),
 			// 激活观感直接绑 activeSig：切 tab 只更新这一行属性，
@@ -256,7 +262,7 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 				inp.Focus()
 				inp.SetTextSelection(0, utf8.RuneCountInString(ws.tabMeta.draft))
 			}
-			inp.Style(s.Width(ws.renameInputWidth()), s.Height(barH-12), s.Padding(0, 4), s.Radius(3),
+			inp.Style(s.Width(ws.renameInputWidth()), s.Height(barH-12), s.Padding(0, 4), s.Radius(tk.BadgeRadius),
 				s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1),
 				s.BorderColor(tk.Border), s.NoShrink(true)).Key(ws)
 		} else {
@@ -269,24 +275,40 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 				}))
 		}
 		// 未读错误标记：错误弹窗只在该 tab 激活时弹，后台 tab 的错误靠
-		// 这个红点提示存在；用户看过弹窗后红点消失
-		if ws.err != nil && !ws.errSeen {
-			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tk.Danger), s.NoShrink(true))
-		}
+		// 这个红点提示存在；用户看过弹窗后红点消失。槽位恒在（Hidden 保留
+		// 占位），错误出现/已读只显隐红点，tab 宽度与后续 tab 位置不跳动。
+		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				ws.errRev.Get()
+				if ws.err != nil && !ws.errSeen {
+					return s.Background(tk.Danger)
+				}
+				return s.Attr{}
+			}))
 		// 关闭钮走框架的 CloseButton：关闭后的选中跟随、焦点转移与
 		// Delete/Backspace 快捷键由 OnClose 统一处理。
 		tabs.CloseButton().Label("关闭标签页 "+ws.tabTitle()).
 			AccessHidden(false).
-			Style(s.Width(closeSize), s.Height(closeSize), s.Radius(3)).
+			Style(s.Width(closeSize), s.Height(closeSize), s.Radius(tk.BadgeRadius)).
 			Children(func() {
-				ui.Text("×").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+					c := tk.Muted
+					if p.Hovered() {
+						c = tk.Text
+					}
+					inset := r.W * 0.28
+					drawCloseIcon(p, ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - 2*inset, H: r.H - 2*inset}, c)
+				})
 			})
 	})
 	tab.ContextMenu(func(m *ui.Menu) {
 		m.Item("重命名").Disabled(ws.tabMeta.renaming).OnClick(func() {
 			ws.startTabRename(tab.Bounds().W)
 		})
-		m.Item("复制 tab 名称").OnClick(func() { c.WriteClipboard(ws.tabTitle()) })
+		m.Item("复制 tab 名称").OnClick(func() {
+			c.WriteClipboard(ws.tabTitle())
+			notifyTransient(noticeIDCopy, "已复制")
+		})
 		m.Submenu("颜色", func(sub *ui.Menu) {
 			// 自动色跟随路径规则；无颜色是显式覆盖（存 none），不能只用
 			// 空键表达——空键在规则命中时仍会被自动上色。
@@ -299,14 +321,14 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 			sub.Separator()
 			for _, opt := range tabColorPresets {
 				opt := opt
-				sub.Item(opt.label).Radio(ws.tabMeta.color == opt.key).OnClick(func() { ws.setTabColor(opt.key) })
+				// 菜单项文字左侧带对应颜色的圆点（与设置规则里的色点一致）
+				sub.Item(opt.label).Icon(tabColorMenuIcon(tk, opt.key)).Radio(ws.tabMeta.color == opt.key).OnClick(func() { ws.setTabColor(opt.key) })
 			}
 		})
 		m.Separator()
 		m.Item("自动配色规则…").OnClick(func() {
 			if ws.app != nil {
 				ws.app.openTabGroupsDialog(ws.pureRoot())
-				ws.app.bump()
 			}
 		})
 	})

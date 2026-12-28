@@ -304,7 +304,7 @@ func TestProjectCardsClearScrollbar(t *testing.T) {
 		t.Fatalf("card fetch button missing: %v", tt.AccessAll())
 	}
 	tk := ui.LightTheme()
-	cardPadRight, cardPadLeft := tk.Space(2), tk.Space(2.5) // 卡片右/左内边距 Space(2)、Space(2.5)
+	cardPadRight, cardPadLeft := tk.Space(2)+1, tk.Space(2.5)+1 // 卡片右/左内边距 + 选中/常态同宽 1px 描边
 	gutter := testGutter()
 	if gap := scroll.Bounds.X + scroll.Bounds.W - (fetch.Bounds.X + fetch.Bounds.W); gap < gutter+cardPadRight-0.5 || gap > gutter+cardPadRight+0.5 {
 		t.Errorf("card right gap = %.1f, want %.0f (card padding + bar track)", gap, gutter+cardPadRight)

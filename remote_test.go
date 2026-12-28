@@ -216,8 +216,16 @@ func TestFetchAllModalShowsProgressAndErrors(t *testing.T) {
 	if !tt.HasText("bad") || !tt.HasText("失败") {
 		t.Fatalf("repo state missing: %q", tt.Texts())
 	}
+	// 失败只显示行内「失败」徽标与 tooltip，完整错误正文要用户点开箭头才展开
+	if joined := strings.Join(tt.Texts(), "\n"); strings.Contains(joined, "missing.git") {
+		t.Fatalf("error detail should be collapsed initially: %q", joined)
+	}
+	if err := tt.Click("错误详情 bad"); err != nil {
+		t.Fatalf("expand error details: %v", err)
+	}
+	tt.Frame()
 	if joined := strings.Join(tt.Texts(), "\n"); !strings.Contains(joined, "missing.git") {
-		t.Fatalf("full error text missing: %q", joined)
+		t.Fatalf("expanded error text missing: %q", joined)
 	}
 	if ws.errOpen {
 		t.Fatal("fetch error must not open a second dialog over the modal")

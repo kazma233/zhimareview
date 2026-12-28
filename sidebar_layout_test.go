@@ -305,14 +305,14 @@ func TestPanelHeadersFollowScrollbarGutterToken(t *testing.T) {
 	if !ok {
 		t.Fatalf("project card missing: %v", tt.AccessAll())
 	}
-	if gap, want := card.Bounds.X-scroll.Bounds.X, gutter+th.Space(2.5); abs32(gap-want) > 0.5 {
+	if gap, want := card.Bounds.X-scroll.Bounds.X, gutter+th.Space(2.5)+1; abs32(gap-want) > 0.5 {
 		t.Errorf("card left inset = %.1f, want %.1f (bar track + card padding)", gap, want)
 	}
 	fetch, ok := tt.AccessNamed("fetch a")
 	if !ok {
 		t.Fatalf("fetch button missing: %v", tt.AccessAll())
 	}
-	if gap, want := scroll.Bounds.X+scroll.Bounds.W-(fetch.Bounds.X+fetch.Bounds.W), gutter+th.Space(2); abs32(gap-want) > 0.5 {
+	if gap, want := scroll.Bounds.X+scroll.Bounds.W-(fetch.Bounds.X+fetch.Bounds.W), gutter+th.Space(2)+1; abs32(gap-want) > 0.5 {
 		t.Errorf("card right gutter = %.1f, want %.1f (bar track + card padding)", gap, want)
 	}
 

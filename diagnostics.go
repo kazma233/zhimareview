@@ -167,13 +167,12 @@ func (a *application) exportDiagnosticsInteract() {
 		return
 	}
 	if a.logDir == "" {
-		p.err = "日志目录不可用"
-		a.bump()
+		a.setSettingsErr("日志目录不可用", "")
 		return
 	}
 	p.exportBusy = true
-	p.err = ""
-	a.bump()
+	a.clearSettingsErr()
+	p.bumpState()
 
 	logDir := a.logDir
 	summary := diagnosticSummary(a, time.Now())
@@ -191,9 +190,11 @@ func (a *application) exportDiagnosticsInteract() {
 	finish := func(err error) {
 		p.exportBusy = false
 		if err != nil {
-			p.err = "导出诊断包失败：" + redactForLog(err.Error())
+			a.setSettingsErr("导出诊断包失败", redactForLog(err.Error()))
+			return
 		}
-		a.bump()
+		a.clearSettingsErr()
+		p.bumpState()
 	}
 	post := a.post
 	if post == nil {

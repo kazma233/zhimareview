@@ -375,7 +375,7 @@ func TestHistoryMergeToggle(t *testing.T) {
 	}
 
 	// 取消勾选「merge」：合并提交从列表消失，选中重置
-	if err := tt.Click("merge"); err != nil {
+	if err := tt.Click("合并提交"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -390,7 +390,7 @@ func TestHistoryMergeToggle(t *testing.T) {
 	}
 
 	// 再点：恢复全量
-	if err := tt.Click("merge"); err != nil {
+	if err := tt.Click("合并提交"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

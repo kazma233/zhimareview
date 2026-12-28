@@ -55,7 +55,9 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func
 	tk := appTokens()
 	lst := ui.List(rows, func(r sideRow) string { return r.id }, func(r sideRow, lr ui.ListRow) {
 		rowView(r, lr)
-		lr.Element().OnClick(func() {
+		el := lr.Element()
+		cancelTransientRowSelection(el, l.sel, r.id)
+		el.OnClick(func() {
 			onOpen(r)
 			// 点击是瞬时动作：高亮由调用方按打开会话重画，选区不留在行上。
 			l.sel.Set("")
@@ -86,6 +88,35 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func
 	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, tk.ScrollbarGutter))
 	lst.Key(key)
 	return lst
+}
+
+// cancelTransientRowSelection 处理「按下后拖出行外再松开」：List.Select 在
+// 按下时就把行写进选区信号，而盒外松手不会触发该行 OnClick，选区清不掉，
+// 会与当前打开会话的高亮同时留在屏幕上（看起来像多选）。这里在指针移出
+// 或行外松开/取消时撤销该瞬时选区，恢复「按下与松开都落在同一盒内才触发」。
+// 触摸由 List 自己的 slop 与滚动接管，不走这条指针语义。
+func cancelTransientRowSelection(el ui.Element, sel *ui.Signal[string], key string) {
+	pressed := false
+	el.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Pointer == ui.PointerTouch {
+			return
+		}
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressed = true
+			}
+		case ui.PointerMove:
+			if pressed && !el.Bounds().Contains(ev.Window) && sel.Peek() == key {
+				sel.Set("")
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if pressed && sel.Peek() == key && (ev.Kind == ui.PointerCancel || !el.Bounds().Contains(ev.Window)) {
+				sel.Set("")
+			}
+			pressed = false
+		}
+	})
 }
 
 // headerToggleLabel 是分区组标题箭头的无障碍名称：说动作，不占版面。
@@ -133,7 +164,7 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 		line.ContextMenu(menu)
 	}
 	// 目录行不着状态色（改动状态看文件行的字母与文件名）；空目录/空仓库
-	// 弱化显示；文件行带改动才着色
+	// 弱化显示；文件行带改动时文件名字母按状态着色（与之前一致）。
 	color := tk.Text
 	switch {
 	case row.branch && row.count == 0 && !row.nameHit:
@@ -170,7 +201,7 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 			ui.Box().Style(s.Width(float32(row.depth)*tk.Indent), s.NoShrink(true))
 		}
 		if row.branch {
-			a := ui.ButtonBase().Label("展开 "+row.label).Style(s.Width(tk.LetterW), s.Height(tk.LetterW)).Children(func() {
+			a := ui.ButtonBase().Label(headerToggleLabel(row)).Style(s.Width(tk.LetterW), s.Height(tk.LetterW)).Children(func() {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 					drawFolderIcon(p, r, row.open, tk.Muted)
 				})
@@ -180,7 +211,7 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 			})
 		}
 		// 状态字母：文件行常驻；branch 行（搜索结果的内容命中文件）
-		// 也有状态，排在箭头后同一字母列
+		// 也有状态，排在箭头后同一字母列，与文件名字同色。
 		if row.letter != "" {
 			ui.Text(row.letter).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(color), s.Width(tk.LetterW))
 		}
@@ -267,13 +298,13 @@ var (
 	icRefresh = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>`))
 	icArrowUp = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>`))
 	icClose   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
-	icEdit    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>`))
+	icEdit    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>`))
 	// 认证图标用标准 lucide key（环 + 斜杆 + 齿）：竖向钥匙在 14px 下
 	// 更像图钉，辨认度反而变差。
-	icKey        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 3 3L22 7l-3-3"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg>`))
-	icLock       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`))
+	icKey        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 3 3L22 7l-3-3"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg>`))
+	icLock       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`))
 	icSettings   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>`))
-	icPanelRight = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`))
+	icPanelRight = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`))
 )
 
 // drawSearchIcon 画放大镜（全局搜索入口）：lucide search。
@@ -475,7 +506,7 @@ func markdownPreview(src string, opts *markdown.Options, scroll *ui.ScrollState)
 func emptyState(title, hint string) ui.Element {
 	tk := appTokens()
 	return ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-		ui.Text(title).Style(s.TextColor(tk.Muted), s.FontSize(tk.FontMD))
+		ui.Text(title).Style(s.TextColor(tk.Text), s.FontSize(tk.FontMD), s.FontWeight(600))
 		if hint != "" {
 			ui.Text(hint).Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
 		}
@@ -510,10 +541,9 @@ func remoteDisconnectState(ws *workspace) ui.Element {
 	tk := appTokens()
 	return ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
 		if ws.conn == connReconnecting {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Spinner().Style(s.Width(16), s.Height(16))
-				ui.Text("重连中…").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontMD))
-			})
+			// 重连中的文字状态由顶栏徽标唯一承担（同一信息不在两处渲染），
+			// 内容区只留 spinner 占位。
+			ui.Spinner().Style(s.Width(16), s.Height(16))
 			return
 		}
 		ui.Text(connDownTitle).Style(s.TextColor(tk.Danger), s.FontSize(tk.FontMD), s.FontWeight(600))

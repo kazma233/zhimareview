@@ -47,7 +47,7 @@ func (ws *workspace) fileMainView() {
 		// 路径 Grow 占剩余宽度且 ClipX 放弃 min-content 地板，宽度不够时
 		// 路径中间截断让位，按钮组不收缩
 		ui.Row().Style(s.Width(s.Fill), s.Height(48), s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(ws.relPath(v.abs)).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle()
+			ui.Text(ws.relPath(v.abs)).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle().Tooltip(v.abs)
 			// 统一/分栏/预览始终显示：只读文件没有 diff（统一/分栏禁用），
 			// Markdown 默认且只开放预览，其余文件三档全禁用
 			ws.fileContentModeSwitch(isMd)
@@ -71,10 +71,7 @@ func (ws *workspace) fileMainView() {
 				zoomImageView(v.bitmap, &v.imgZoom, &ws.dirs.fileZoomHandle, "图片预览")
 			})
 		case v.kind == "unsupported":
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-				ui.Text("不支持打开该文件").Style(s.FontSize(tk.FontLG), s.FontWeight(600))
-				ui.Text("二进制内容，无法作为文本或图片预览").Style(s.TextColor(tk.Muted), s.FontSize(tk.FontSM))
-			})
+			emptyState("不支持打开该文件", "二进制内容，无法作为文本或图片预览")
 		case isMd && v.kind == "text":
 			markdownPreview(v.content, &ws.mdOpts, v.mdScroll)
 		default:
