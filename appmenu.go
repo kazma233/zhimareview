@@ -10,7 +10,8 @@ import (
 // 归属源。不设置时框架装默认菜单，macOS 上 Cmd+W 的语义是系统默认的
 // 「关闭窗口」——单窗多 tab 模型下它归当前 tab；自定义菜单顶掉默认菜单
 // 后 Cmd+W 才落到关闭标签页。CmdOrCtrl 由框架转换：macOS 是 Cmd，其余
-// 平台是 Ctrl。菜单 Click 在主线程执行，与帧构建互斥。
+// 平台是 Ctrl。菜单 Click 在主线程执行；启动时调用一次，macOS 关窗重开
+// 不重复注册。
 func setupAppMenu() {
 	mygo.App.SetMenu(appMenu(runtime.GOOS != "darwin"))
 }

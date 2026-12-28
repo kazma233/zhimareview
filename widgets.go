@@ -1,6 +1,9 @@
 package main
 
 import (
+	"sort"
+	"strings"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -12,9 +15,9 @@ import (
 // sideRow 是侧栏树（改动树与目录树）拍平后的通用渲染行。
 // 两棵树共用行类型与渲染；数据源不同，拍平各自做（rebuildChangeRows / rebuildDirRows）。
 type sideRow struct {
-	id        string        // 展开态与选中跟随的身份：改动树是 cd:/cf: 前缀 id，目录树是 abs 路径
-	label     string        // 显示名；列表布局是仓库相对完整路径
-	labelLive func() string // 非 nil 时替代 label 的文本绑定（搜索内容行按当前行宽保证命中可见）
+	id        string           // 展开态与选中跟随的身份：改动树是 cd:/cf: 前缀 id，目录树是 abs 路径
+	label     string           // 显示名；列表布局是仓库相对完整路径
+	labelLive func(int) string // 非 nil 时替代 label 的文本绑定（参数为行深度，搜索内容行按当前行宽保证命中可见）
 	// abs 是行代表对象的绝对路径（复制路径/名称的目标）；空串表示该行没有
 	// 行菜单（搜索结果行）
 	abs string
@@ -34,6 +37,10 @@ type sideRow struct {
 	count int
 	// letter 文件行的状态字母；branch 行为空，渲染成同宽占位对齐缩进
 	letter string
+	// kids 是 TreeBase 视图的子节点；nil 表示叶子，非 nil 空切片表示空文件夹（有展开箭头）
+	kids []*sideRow
+	// treeDepthOffset 抵消合成父节点（改动树分区组标题）带来的深度偏移
+	treeDepthOffset int
 }
 
 // selList 是带原生选区的列表状态对。选区跟随条目 id（行增删后不漂移），
@@ -51,7 +58,7 @@ func newSelList() selList { return selList{sel: ui.NewSignal("")} }
 // 空态不挂进 List.Children：1.0 的 List 只在无行时把额外子元素当滚动
 // 内容排版，Height(Fill) 在那里没有可解析的高度，空态会缩成顶部一条。
 // 调用方用 ui.Show 在列表与空态之间切换（官方 list.md 的写法）。
-func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func() []sideRow, rowView func(sideRow, ui.ListRow), onOpen func(sideRow)) *ui.ListElement[sideRow, string] {
+func treeList[V ui.ListValue[sideRow]](l *selList, key, label string, rows V, peek func() []sideRow, rowView func(sideRow, ui.ListRow), onOpen func(sideRow)) *ui.ListElement[sideRow, string] {
 	tk := appTokens()
 	lst := ui.List(rows, func(r sideRow) string { return r.id }, func(r sideRow, lr ui.ListRow) {
 		rowView(r, lr)
@@ -86,8 +93,140 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key string, rows V, peek func
 	// 两侧对称内边距让出滚动条轨道宽：右侧同一段即覆盖式条槽，左侧镜像
 	// 同宽；行盒与选区底色因此左右等距，不落到滚动条下
 	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, tk.ScrollbarGutter))
-	lst.Key(key)
+	lst.Key(key).Label(label)
 	return lst
+}
+
+// setKeySignature 把展开集合压成 Watch 可比较的字符串签名（Keys 无顺序）。
+func setKeySignature(set *ui.Set[string]) string {
+	if set == nil {
+		return ""
+	}
+	keys := set.Keys()
+	sort.Strings(keys)
+	return strings.Join(keys, "\x00")
+}
+
+// sideTree 装配一棵基于官方 TreeBase 的侧栏树：TreeBase 负责 RoleTree /
+// RoleTreeItem、左右键折叠展开、键入查找与虚拟化；行外观仍由 sideTreeRowView
+// 负责（缩进、矢量箭头与文件夹图标保持既有观感）。expanded 是树自己的展开
+// 集合，调用方用 Watch 把用户开合同步回模型。
+func sideTree[V ui.ListValue[*sideRow]](l *selList, key, label string, roots V, expanded *ui.Set[string], peek func() []sideRow, rowView func(*sideRow, ui.TreeRow), onOpen func(*sideRow)) *ui.TreeElement[*sideRow, string] {
+	tk := appTokens()
+	lst := ui.TreeBase(roots, func(r *sideRow) string { return r.id }, func(r *sideRow) []*sideRow {
+		if r.header || r.branch {
+			return r.kids
+		}
+		return nil
+	}, func(r *sideRow, tr ui.TreeRow) {
+		rowView(r, tr)
+		el := tr.Element()
+		cancelTransientRowSelection(el, l.sel, r.id)
+		el.OnClick(func() {
+			onOpen(r)
+			l.sel.Set("")
+		})
+	}).Select(l.sel).Expanded(expanded).
+		RowLabel(func(r *sideRow) string { return r.label })
+	// 回车单独处理，不挂 OnActivate：后者同时听双击，会和行点击重复触发同一动作。
+	lst.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Key != ui.KeyEnter || ev.Mods != 0 {
+			return false
+		}
+		id := l.sel.Peek()
+		for _, r := range peek() {
+			if r.id != id {
+				continue
+			}
+			onOpen(&r)
+			l.sel.Set("")
+			return true
+		}
+		return false
+	})
+	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, tk.ScrollbarGutter))
+	lst.Key(key).Label(label)
+	return lst
+}
+
+// sideTreeRowView 是 TreeBase 树的整行内容：使用 TreeRow 的 Depth / Expanded /
+// HasChildren，并由行内箭头调用 Toggle；其余视觉与 sideRowView 对齐。
+func sideTreeRowView(tr ui.TreeRow, row *sideRow, open func() bool, menu func(*ui.Menu), hl *ui.TextHighlight) {
+	tk := appTokens()
+	depth := tr.Depth() - row.treeDepthOffset
+	if depth < 0 {
+		depth = 0
+	}
+	selectedOrOpen := func() bool { return tr.Selected() || open() }
+	line := ui.Row().Style(s.Width(s.Fill), s.Height(tk.RowH),
+		s.Gap(sideRowGap), s.Align(s.Center), s.Radius(tk.RowRadius),
+		s.When(selectedOrOpen, s.Background(tk.Selection)),
+		s.When(func() bool { return row.header && !selectedOrOpen() }, s.Background(tk.Surface)))
+	if menu != nil {
+		line.ContextMenu(menu)
+	}
+	color := tk.Text
+	switch {
+	case row.branch && row.count == 0 && !row.nameHit:
+		color = tk.Muted
+	case !row.branch && row.rank > 0:
+		color = tk.rankColor(row.rank)
+	}
+	line.Children(func() {
+		if row.header {
+			// 箭头是行内装饰点击热区，不单独进入 Tab/无障碍树：TreeBase 的树条目
+			// 本身报告展开态，键盘用 Right/Left 开合（docs tree.md）。
+			caret := ui.Box().Style(s.Width(tk.LetterW), s.Height(tk.LetterW), s.NoShrink(true))
+			caret.Children(func() {
+				ui.DynamicOn(func() bool { return tr.Expanded() }, func(expanded bool) {
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+						cx, cy, d := r.X+r.W/2, r.Y+r.H/2, float32(5)
+						var path ui.Path
+						if expanded {
+							path.MoveTo(cx-d, cy-d/2).LineTo(cx, cy+d/2).LineTo(cx+d, cy-d/2)
+						} else {
+							path.MoveTo(cx-d/2, cy-d).LineTo(cx+d/2, cy).LineTo(cx-d/2, cy+d)
+						}
+						p.StrokePath(&path, 2, tk.Muted)
+					})
+				})
+			})
+			caret.OnClick(tr.Toggle)
+			ui.Text(row.label).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
+			ui.Textf("%d", row.count).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
+			return
+		}
+		if depth > 0 {
+			ui.Box().Style(s.Width(float32(depth)*tk.Indent), s.NoShrink(true))
+		}
+		if row.branch {
+			a := ui.Box().Style(s.Width(tk.LetterW), s.Height(tk.LetterW), s.NoShrink(true))
+			a.Children(func() {
+				ui.DynamicOn(func() bool { return tr.Expanded() }, func(expanded bool) {
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+						drawFolderIcon(p, r, expanded, tk.Muted)
+					})
+				})
+			})
+			a.OnClick(tr.Toggle)
+		}
+		if row.letter != "" {
+			ui.Text(row.letter).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(color), s.Width(tk.LetterW))
+		}
+		var label ui.Element
+		if row.labelLive != nil {
+			label = ui.Text(func() string { return row.labelLive(depth) })
+		} else {
+			label = ui.Text(row.label)
+		}
+		label.Style(s.FontSize(tk.FontLG), s.TextColor(color), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX))
+		if hl != nil {
+			label.HighlightText(hl)
+		}
+		if row.branch && row.count > 0 {
+			ui.Textf("%d", row.count).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+		}
+	})
 }
 
 // cancelTransientRowSelection 处理「按下后拖出行外再松开」：List.Select 在
@@ -149,17 +288,8 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 	// 行盒宽度由 List 内容区决定，左右对称内边距（含滚动条槽）在 treeList。
 	line := ui.Row().Style(s.Width(s.Fill), s.Height(tk.RowH),
 		s.Gap(sideRowGap), s.Align(s.Center), s.Radius(tk.RowRadius),
-		s.Dynamic(func() s.Attr {
-			if r.Selected() || open() {
-				return s.Background(tk.Selection)
-			}
-			if row.header {
-				// 组标题用底色与文件行区分，行高与左右边距保持一致，两个分组在
-				// 视觉上连成一条列表而不是两张卡片
-				return s.Background(tk.Surface)
-			}
-			return s.Attr{}
-		}))
+		s.When(func() bool { return r.Selected() || open() }, s.Background(tk.Selection)),
+		s.When(func() bool { return row.header && !(r.Selected() || open()) }, s.Background(tk.Surface)))
 	if menu != nil {
 		line.ContextMenu(menu)
 	}
@@ -218,7 +348,8 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 		// 无字母的文件行（目录列表里未改动的文件）不放占位：名字前移到箭头列位置
 		var label ui.Element
 		if row.labelLive != nil {
-			label = ui.Text(row.labelLive)
+			depth := row.depth
+			label = ui.Text(func() string { return row.labelLive(depth) })
 		} else {
 			label = ui.Text(row.label)
 		}
@@ -384,7 +515,7 @@ func drawCaretDown(p *ui.Painter, r ui.Rect, color s.Color) {
 // 让它在受限容器里收缩出省略号，而不是用 min-content 把兄弟挤出去。
 func badge(text string) ui.Element {
 	tk := appTokens()
-	return ui.Text(text).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Background(tk.Surface), s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.SingleLine(true), s.Overflow(s.ClipX))
+	return ui.Badge(text).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Background(tk.Surface), s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.SingleLine(true), s.Overflow(s.ClipX))
 }
 
 // 内容模式三档：主区头部统一的「统一 / 分栏 / 预览」分段控件。下标与
@@ -399,19 +530,46 @@ const (
 // contentModeSwitch 是主区头部统一的内容模式切换控件：三档始终显示，
 // 按文件能力禁用不可用档位（mode=-1 表示全禁用、无选中）；显式选择走
 // onSelect。用分段控件而非改文案的按钮，选项宽度与位置不随状态跳变。
-func (ws *workspace) contentModeSwitch(mode int, allowUnified, allowSplit, allowPreview bool, onSelect func(int)) {
+func (ws *workspace) contentModeSwitch(mode int, allowUnified, allowSplit, allowPreview bool, onSelect func(int), onLayout func(int)) {
 	seg := ui.NewSignal(mode)
 	ch := ui.Segmented(seg, "统一", "分栏", "预览")
 	ch.Choice(contentModeUnified).Disabled(!allowUnified)
 	ch.Choice(contentModeSplit).Disabled(!allowSplit)
 	ch.Choice(contentModePreview).Disabled(!allowPreview)
 	ch.Key("content-mode").Label("内容视图")
+	first := true
+	syncing := false
 	ui.Watch(seg.Get, func(v, _ int) {
+		if first {
+			first = false
+			return
+		}
+		if syncing {
+			syncing = false
+			return
+		}
 		if v == mode {
 			return
 		}
 		onSelect(v)
 	})
+	if onLayout != nil {
+		firstLayout := true
+		ui.Watch(ws.diffLayoutSignal().Get, func(v, _ int) {
+			if firstLayout {
+				firstLayout = false
+				return
+			}
+			if seg.Peek() < 0 || seg.Peek() == contentModePreview || seg.Peek() == v || syncing {
+				return
+			}
+			// 其他 tab/入口改了全局布局：当前视图跟随并重建（本地选择时 seg
+			// 已先变为目标值，因此不会和 onSelect 重复重建）。
+			syncing = true
+			seg.Set(v)
+			onLayout(v)
+		})
+	}
 }
 
 // fileContentModeSwitch 是只读文件查看头部的三档控件：无改动文件没有
@@ -433,7 +591,7 @@ func (ws *workspace) fileContentModeSwitch(isMD bool) {
 			ws.mdPreview = true
 			ws.bumpMain()
 		}
-	})
+	}, nil)
 }
 
 // diffContentModeSwitch 是 diff 头部的三档控件：文本 diff 开放统一/分栏；
@@ -460,11 +618,12 @@ func (ws *workspace) diffContentModeSwitch(isMD bool) {
 			ws.mdPreview = true
 			ws.bumpMain()
 		case contentModeUnified, contentModeSplit:
-			if ws.diffPrefs().Layout != v {
-				ws.diffPrefs().Layout = v
-				ws.app.saveConfig()
-			}
+			ws.setDiffLayout(v)
 			ws.mdPreview = false
+			ws.bumpMain()
+		}
+	}, func(int) {
+		if !ws.mdPreview {
 			ws.bumpMain()
 		}
 	})
@@ -474,19 +633,22 @@ func (ws *workspace) diffContentModeSwitch(isMD bool) {
 // 布局偏好，统一/分栏开放、预览禁用；显式切换即写内存并落盘，所有视图/
 // 所有 tab 随即生效。
 func (ws *workspace) historyContentModeSwitch() {
-	prefs := ws.diffPrefs()
-	ws.contentModeSwitch(prefs.Layout, true, true, false, func(v int) {
-		if v == contentModePreview || prefs.Layout == v {
-			return
-		}
-		prefs.Layout = v
-		ws.app.saveConfig()
+	applyLayout := func(v int) {
 		// 详情里每个 DiffView 都会随 detailRev 重挂；框架负责同一
 		// DiffState 的重挂绘制，这里只落布局。
 		for i := range ws.hist.diffs {
 			ws.hist.diffs[i].Layout = diffLayout(v)
 		}
 		ws.bumpHistDetail()
+	}
+	ws.contentModeSwitch(ws.diffPrefs().Layout, true, true, false, func(v int) {
+		if v == contentModePreview || ws.diffPrefs().Layout == v {
+			return
+		}
+		ws.setDiffLayout(v)
+		applyLayout(v)
+	}, func(v int) {
+		applyLayout(v)
 	})
 }
 
@@ -574,16 +736,23 @@ const (
 
 // leftViewSegment 是左栏头行的三档分段控件：diff树/diff列表切回 diff 视图
 // 并分别落层级树/平铺列表；目录切到文件列表视图（按需加载目录）。
-func (ws *workspace) leftViewSegment(tk tokens, mode int) {
-	sel := ui.NewSignal(mode)
-	seg := ui.Segmented(sel, "diff树", "diff列表", "目录")
+func (ws *workspace) leftViewSegment(tk tokens) {
+	if ws.leftModeSig == nil {
+		ws.leftModeSig = ui.NewSignal(ws.leftMode())
+	}
+	seg := ui.Segmented(ws.leftModeSig, "diff树", "diff列表", "目录")
 	for i := range 3 {
 		// 左栏窄：收窄分段内边距，三档与头行标签/统计才能同排不溢出
 		seg.Choice(i).Style(s.Padding(1, 8))
 	}
 	seg.Key("left-view-mode").Style(s.FontSize(tk.FontSM)).Label("左栏视图")
-	ui.Watch(sel.Get, func(v, _ int) {
-		if v == mode {
+	first := true
+	ui.Watch(ws.leftModeSig.Get, func(v, _ int) {
+		if first {
+			first = false
+			return
+		}
+		if v == ws.leftMode() {
 			return
 		}
 		switch v {

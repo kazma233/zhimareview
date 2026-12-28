@@ -3,7 +3,6 @@ package main
 import (
 	"path/filepath"
 	"slices"
-	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -21,7 +20,8 @@ type application struct {
 	post   func(func())
 	tabs   []*workspace
 	active int
-	// rev 驱动应用壳（tab 条与激活内容）重建；activeSig 是 TabsBase 的选中信号
+	// rev 驱动 tab 列表集合/顺序（ui.For 重新对账）与依赖它的行内元数据
+	// 绑定；activeSig 是 TabsBase 的选中信号
 	rev       *ui.Signal[int]
 	activeSig *ui.Signal[int]
 	// userDir 是配置与会话的持久化目录（userDataDir）；空（headless
@@ -30,6 +30,9 @@ type application struct {
 	// cfg 是应用级配置（config.json）：diff 查看偏好与 tab 自动配色规则
 	// 全局一份，所有 tab 共享同一结构，显式切换时立即落盘
 	cfg store.Config
+	// diffLayoutSig 是 cfg.Diff.Layout 的响应式来源：一个 tab 切布局时其他
+	// 已挂载视图跟随重画，不再各自快照初始值
+	diffLayoutSig *ui.Signal[int]
 	// sshServers 是已保存的 SSH 服务器档案（ssh_servers.json，非秘密配置：
 	// user/host/port/auth，无密码字段）；跨 tab 共享，连接成功或移除时落盘
 	sshServers []store.SSHServer
@@ -80,6 +83,12 @@ func newApplication(userDir string) *application {
 // saveConfig 持久化应用级配置（diff 偏好与自动配色规则的显式操作触发）。
 // 配置是小文件，同步写避免并发写互相覆盖；失败静默——内存值仍然生效，
 // 下次显式操作会重试。
+// diffLayoutSignal 是应用级 diff 布局偏好的信号；确保在配置读取后惰性建。
+func (a *application) diffLayoutSignal() *ui.Signal[int] {
+	a.ensureSignals()
+	return a.diffLayoutSig
+}
+
 func (a *application) saveConfig() {
 	if a == nil || a.userDir == "" {
 		return
@@ -157,23 +166,44 @@ func appWindowOptions() mygo.WindowOptions {
 	}
 }
 
-// openAppWindow 创建单例窗口。win 必须在首帧渲染前就绪：NewWindow 同步
-// 返回，view 首帧在事件循环里才构建。
-func openAppWindow() {
-	app = newApplication(userDataDir())
-	setupAppLogging(app)
-	setupAppMenu()
-	opts := appWindowOptions()
-	opts.Content = ui.View(app.view)
-	win := mygo.NewWindow(opts)
-	app.bindWindow(win)
-	win.OnClosed(func() {
-		for _, ws := range app.tabs {
-			ws.shutdown()
+// 进程级日志初始化只做一次：macOS 关窗后应用仍驻留，Dock 重新激活时
+// 重建主窗口只能沿用已安装的 logger，不能再次 setup 或重复记 app_start。
+// 日志关闭归真正退出（OnQuit）的 logAppQuit，不归窗口关闭。
+var (
+	appLoggingReady bool
+	appLogDir       string
+)
+
+func setupAppLoggingOnce(a *application) {
+	if appLoggingReady {
+		if a != nil {
+			a.logDir = appLogDir
 		}
-		logAppQuit(appStartedAt)
+		return
+	}
+	appLoggingReady = true
+	setupAppLogging(a)
+	if a != nil {
+		appLogDir = a.logDir
+	}
+}
+
+// openAppWindow 创建单例窗口。win 必须在首帧渲染前就绪：NewWindow 同步
+// 返回，view 首帧在事件循环里才构建。macOS 关窗后再次激活会再次调用它：
+// 新 application 从磁盘恢复上次关窗时同步保存的会话，菜单与日志初始化
+// 已在进程级完成，不重复注册。
+func openAppWindow() {
+	a := newApplication(userDataDir())
+	setupAppLoggingOnce(a)
+	app = a
+	opts := appWindowOptions()
+	opts.Content = ui.View(a.view)
+	win := mygo.NewWindow(opts)
+	a.bindWindow(win)
+	win.OnClosed(func() {
+		closeMainWindow(a)
 	})
-	for _, ws := range app.tabs {
+	for _, ws := range a.tabs {
 		if ws.mode != "work" {
 			ws.loadRecent()
 			continue
@@ -193,7 +223,7 @@ func openAppWindow() {
 			ws.root = path
 			ws.startWatch()
 			// 记下重扫时间：随后的「窗口获得焦点」不再重复扫一遍
-			ws.lastRefresh = time.Now()
+			ws.lastRefresh = ws.nowTime()
 			ws.rescan(path)
 		} else {
 			ws.restoreRemoteRoot(remote, path)
@@ -203,11 +233,48 @@ func openAppWindow() {
 	// 只改 .git 内部状态，被监听的路径没有事件，界面不会自己更新——这类
 	// 操作多在应用之外（终端 / IDE）发生，用户切回来时刷新一次
 	win.OnFocus(func() {
-		if ws := app.activeTab(); ws != nil {
+		if ws := a.activeTab(); ws != nil {
 			ws.refreshOnDemand()
 		}
 	})
-	app.syncTitle()
+	a.syncTitle()
+}
+
+// closeMainWindow 是主窗口关闭（OnClosed）的收尾：先同步落盘会话，再停掉
+// 各 tab 的监听/远程连接；macOS 未退出应用，随后激活会重建窗口并恢复会话。
+// 清掉全局 app 让无窗口时的菜单回调和二次启动不再触碰已销毁窗口。
+func closeMainWindow(a *application) {
+	if a == nil {
+		return
+	}
+	a.persistSession()
+	for _, ws := range a.tabs {
+		ws.shutdown()
+	}
+	if app == a {
+		app = nil
+	}
+}
+
+// openMainWindow 给外部生命周期事件（首次就绪、Dock 激活）打开主窗口；
+// 应用尚未就绪时（启动期事件）不建窗，避免框架 panic。
+func openMainWindow() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	openAppWindow()
+}
+
+// hasMainWindow 报告进程当前是否有主窗口（headless 测试与已关窗均为 false）。
+func hasMainWindow() bool {
+	return app != nil && app.win != nil
+}
+
+// focusMainWindow 把已有主窗口带到前台（二次启动/激活），无窗口时不动。
+func focusMainWindow() {
+	if app != nil {
+		app.focus()
+	}
 }
 
 // userDataDir 读取用户数据目录；读不到返回空串，调用方降级（无会话恢复、
@@ -433,8 +500,9 @@ func (a *application) view() {
 		a.tabChanged()
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// tab 集合变化才重建 tab 条；选中观感与标签文字在 tabView 内绑定信号。
-		ui.DynamicOn(a.rev.Get, func(int) { tabBar(a) })
+		// tab 条常驻：TabsBase 与 ui.For 按 workspace 身份维护行，集合/顺序
+		// 由 a.rev 驱动对账，行内文字/激活/重命名/错误在 tabView 内绑定更新。
+		tabBar(a)
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			// 内容只跟「当前 workspace 指针 + 它的结构版本」：不读 active
 			// 镜像、不经过固定多层的 Dynamic。这样文件/diff 编辑器只有
@@ -466,9 +534,8 @@ func (a *application) view() {
 }
 
 // syncTitle 让窗口标题跟随激活 tab：work 态是项目目录名，pick 态是应用名。
-// MyGo 的窗口调用会把任务排进主线程队列再返回；view 帧与 Update 回调
-// 本身就在主线程队列上执行，帧内同步调用 = 排队等自己，必然死锁。
-// 新 goroutine 里调用则排到当前帧之后执行，安全。
+// MyGo 1.0 的窗口 API 任意 goroutine 可调用：主线程上直接执行，其他
+// goroutine 的调用会投递到主线程并同步等待结果；帧内调用是普通同步调用。
 func (a *application) syncTitle() {
 	if a == nil || a.win == nil {
 		return
@@ -483,7 +550,7 @@ func (a *application) syncTitle() {
 			title = filepath.Base(ws.pureRoot())
 		}
 	}
-	go a.win.SetTitle(title)
+	a.win.SetTitle(title)
 }
 
 // sessionState 快照当前会话：work 态 tab 按序入列（含重命名/颜色），pick
@@ -509,6 +576,15 @@ func (a *application) sessionState() store.Session {
 	return store.Session{Tabs: tabs, Active: active}
 }
 
+// persistSession 同步写会话快照：窗口关闭时 macOS 进程仍驻留，Dock
+// 重新激活会立刻重建窗口并从磁盘恢复，异步写会与恢复竞态。
+func (a *application) persistSession() {
+	if a == nil || a.userDir == "" {
+		return
+	}
+	_ = store.SaveSession(a.userDir, a.sessionState())
+}
+
 // saveSession 把会话快照落盘（goroutine 写，不占主线程）。没有窗口
 // （headless 测试）不写，测试对会话的断言走 sessionState 与 store 层。
 func (a *application) saveSession() {
@@ -523,16 +599,16 @@ func (a *application) saveSession() {
 	}()
 }
 
-// focus 把已有窗口带到前台（二次启动应用时）。窗口调用 hop 主线程队列，
-// 从回调走 goroutine 排到队列之后（同 syncTitle 的坑）。
+// focus 把已有窗口带到前台（二次启动应用时）。窗口 API 任意 goroutine
+// 安全：主线程直接执行，其他 goroutine 的调用会等待主线程执行完。
 func (a *application) focus() {
 	if a == nil || a.win == nil {
 		return
 	}
-	go a.win.Focus()
+	a.win.Focus()
 }
 
-// bump 请求应用壳重建（tab 集合、激活项等）；nil 接收安全。
+// bump 请求应用壳刷新（tab 列表集合/顺序、行内元数据绑定等）；nil 接收安全。
 func (a *application) bump() {
 	if a == nil {
 		return
@@ -545,6 +621,9 @@ func (a *application) bump() {
 func (a *application) ensureSignals() {
 	if a.rev == nil {
 		a.rev = ui.NewSignal(0)
+	}
+	if a.diffLayoutSig == nil {
+		a.diffLayoutSig = ui.NewSignal(a.cfg.Diff.Layout)
 	}
 	if a.activeSig == nil {
 		a.activeSig = ui.NewSignal(a.active)

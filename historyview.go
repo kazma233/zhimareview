@@ -51,9 +51,7 @@ func (ws *workspace) historyView() {
 
 	// 历史页已建好后再触发首次加载；Post 让 headless 的同步加载发生在
 	// 组件构建之后，不在 view body 里写信号。
-	if c := ui.Current(); c != nil {
-		c.Post(func() { ws.ensureHistoryLoaded() })
-	}
+	ui.Current().Post(func() { ws.ensureHistoryLoaded() })
 
 	// 占「剩余高度」用 Fill（坑 14 族）：页面已是外层 Split 的整格高度，
 	// 再由内层 Split 分列表与详情；父级不是顶栏之下的 Column，不再叠加。
@@ -119,6 +117,7 @@ func (ws *workspace) historyView() {
 					// 的两种选中底色偏差。
 					SelectionColor(tk.Accent.Alpha(0.12)).SelectionTextColor(tk.Text).
 					RowLabel(func(c git.CommitRow) string { return c.ShortHash + " " + c.Subject }).
+					Label("提交列表").
 					EndReached(func(int) { ws.loadMoreCommits() })
 				// List 两侧对称内边距让出滚动条轨道宽（右侧即条槽，左侧镜像），
 				// 行与选区底色不落到条下，表格内容区左右边距一致
@@ -247,21 +246,12 @@ func (ws *workspace) commitRowView(r ui.ListRow, row git.CommitRow) {
 	}
 	// 水平方向由 List 的对称内边距统一承担（左/右同宽，右侧同段即滚动条槽）；
 	// 行内只留垂直间距，内容与表头同缩进
-	metaColor := func() s.Attr {
-		if r.Selected() {
-			// 选中 tint 上弱化灰字对比不足，元信息改用正文色；层级仍由字号区分。
-			return s.TextColor(tk.Text)
-		}
-		return s.TextColor(tk.Muted)
-	}
+	// 选中 tint 上弱化灰字对比不足，元信息改用正文色；层级仍由字号区分。
+	metaSelected := func() bool { return r.Selected() }
 	line := ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(6), s.Align(s.Center)).Tooltip(tip).Children(func() {
 		ui.Text(row.ShortHash).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.Width(commitHashW), s.SingleLine(true), s.Overflow(s.ClipX),
-			s.Dynamic(func() s.Attr {
-				if r.Selected() {
-					return s.TextColor(tk.AccentHover)
-				}
-				return s.TextColor(tk.Accent)
-			}))
+			s.TextColor(tk.Accent),
+			s.When(metaSelected, s.TextColor(tk.AccentHover)))
 		ui.Row().Style(s.Grow(1), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(row.Subject).Style(s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX))
 			shown := 0
@@ -276,9 +266,9 @@ func (ws *workspace) commitRowView(r ui.ListRow, row git.CommitRow) {
 		// 作者/日期钉在行尾：短 message 的空隙留在消息与作者之间（标准
 		// git 列表布局），拖宽分隔条不会再把空白堆到行尾；列宽恒定，纵向对齐
 		ui.Text(row.Author).Style(s.FontSize(tk.FontXS), s.Width(commitAuthorW), s.SingleLine(true), s.Overflow(s.ClipX),
-			s.Dynamic(metaColor))
+			s.TextColor(tk.Muted), s.When(metaSelected, s.TextColor(tk.Text)))
 		ui.Text(row.Date).Style(s.FontSize(tk.FontXS), s.Width(commitDateW), s.SingleLine(true), s.Overflow(s.ClipX),
-			s.Dynamic(metaColor))
+			s.TextColor(tk.Muted), s.When(metaSelected, s.TextColor(tk.Text)))
 	})
 	line.ContextMenu(func(m *ui.Menu) {
 		m.Item("复制 hash").OnClick(func() {

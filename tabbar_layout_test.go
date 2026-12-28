@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -143,7 +144,7 @@ func TestTabBarRenameKeepsNeighborTabStable(t *testing.T) {
 func TestTabBarArrowSlotsKeepLayoutStable(t *testing.T) {
 	tabScrollBounds := func(tt *ui.Tester) ui.Rect {
 		for _, info := range tt.AccessAll() {
-			if info.Role == ui.RoleScroll && info.Bounds.Y < 40 && info.Bounds.H <= 32 {
+			if info.Role == ui.RoleTabList && info.Bounds.Y < 40 && info.Bounds.H <= 32 {
 				return info.Bounds
 			}
 		}
@@ -227,9 +228,11 @@ func TestTabBarCloseMidFrameNoPanic(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if err := tt.Click("关闭标签页 closecase-05"); err != nil {
-		t.Fatalf("click close: %v", err)
+	if err := tt.Focus("标签页 closecase-05"); err != nil {
+		t.Fatalf("focus tab: %v", err)
 	}
+	tt.Frame()
+	tt.Key(0, ui.KeyDelete)
 	tt.Frame()
 	tt.Frame()
 
@@ -243,5 +246,93 @@ func TestTabBarCloseMidFrameNoPanic(t *testing.T) {
 	}
 	if a.active < 0 || a.active >= len(a.tabs) {
 		t.Fatalf("active %d out of range after close", a.active)
+	}
+}
+
+// 箭头点击经 ScrollState.ScrollTo 平滑滚动：左右箭头仍与 TrackScroll 绑定
+// 的偏移一致，慢滚动期间状态可读，滚过后左箭头可用。
+func TestTabBarArrowScrolls(t *testing.T) {
+	var roots []string
+	for i := 0; i < 20; i++ {
+		roots = append(roots, fmt.Sprintf("/tmp/arrowscroll-%02d", i))
+	}
+	a := restoreApplication(testSession(0, roots...))
+	tt := ui.NewTester(a.view, 930, 600)
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
+	tt.Frame()
+	tt.Frame()
+	maxX := a.tabScroll.MaxX()
+	if maxX <= 0 {
+		t.Fatalf("tabScroll.MaxX = %.1f, want overflow", maxX)
+	}
+	if err := tt.Click("向右滚动标签页"); err != nil {
+		t.Fatalf("click right arrow: %v", err)
+	}
+	settle := func() {
+		for range 100 {
+			tt.Advance(20 * time.Millisecond)
+			tt.Frame()
+			if !a.tabScroll.Scrolling() {
+				return
+			}
+		}
+	}
+	settle()
+	right := a.tabScroll.X()
+	if right <= 0 {
+		t.Fatalf("tabScroll.X after right arrow = %.1f, want > 0", right)
+	}
+	if err := tt.Click("向左滚动标签页"); err != nil {
+		t.Fatalf("click left arrow: %v", err)
+	}
+	settle()
+	if left := a.tabScroll.X(); left >= right {
+		t.Fatalf("tabScroll.X after left arrow = %.1f, want < %.1f", left, right)
+	}
+}
+
+// 标签拖到列表边缘附近时列表自动滚动（tabs.md 的 scrolls edge），偏移记在
+// a.tabScroll，松开后仍有效。
+func TestTabBarDragNearEdgeScrolls(t *testing.T) {
+	var roots []string
+	for i := 0; i < 20; i++ {
+		roots = append(roots, fmt.Sprintf("/tmp/edgescroll-%02d", i))
+	}
+	a := restoreApplication(testSession(0, roots...))
+	tt := ui.NewTester(a.view, 930, 600)
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
+	tt.Frame()
+	tt.Frame()
+	var list ui.Rect
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleTabList && info.Bounds.Y < 40 && info.Bounds.W > 0 {
+			list = info.Bounds
+			break
+		}
+	}
+	if list.W <= 0 {
+		t.Fatalf("tab list bounds missing: %v", tt.AccessAll())
+	}
+	from, ok := tt.Find("标签页 edgescroll-00")
+	if !ok {
+		t.Fatalf("dragged tab not found")
+	}
+	start := ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2}
+	edge := ui.Point{X: list.X + list.W - 3, Y: start.Y}
+	tt.Press(start, 0)
+	tt.MoveTo(ui.Point{X: start.X + 8, Y: start.Y + 8})
+	tt.MoveTo(edge)
+	for i := 0; i < 60 && a.tabScroll.X() <= 0; i++ {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+	}
+	if a.tabScroll.X() <= 0 {
+		t.Fatalf("tab list did not scroll at drag edge: tabScroll.X = %.1f", a.tabScroll.X())
+	}
+	tt.Release(edge)
+	tt.Frame()
+	tt.Frame()
+	if a.tabScroll.X() <= 0 {
+		t.Fatalf("tabScroll.X after drop = %.1f, want kept", a.tabScroll.X())
 	}
 }

@@ -156,7 +156,7 @@ func (ws *workspace) locateFileInList(abs string) {
 // 刷新落地（parentReloaded）才认旧缓存行，避免把过期缓存当成目标存在；
 // 目标行存在时选中并滚到视区中部；行集变化后下标可能漂移，每次消费都从
 // 最新 rows 查。
-func (ws *workspace) consumeDirLocate(list *ui.ListElement[sideRow, string]) {
+func (ws *workspace) consumeDirLocate(list *ui.TreeElement[*sideRow, string]) {
 	if ws.dirs.locate.target == "" {
 		return
 	}

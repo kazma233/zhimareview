@@ -164,3 +164,48 @@ func TestErrDialogClosesOnTabSwitch(t *testing.T) {
 		t.Fatalf("error content dropped on switch, want kept")
 	}
 }
+
+// 通用对话框面板补上无障碍名称（RoleDialog 由标题命名），打开时焦点落
+// 面板作用域根，Tab 跳过面板本身直接进入第一个内部控件。
+func TestDialogPanelNamedFocusedAndTabSkipsPanel(t *testing.T) {
+	a, tt := errApp(t)
+	ws := a.activeTab()
+	ws.setErr("pull 失败", "Aborting")
+	tt.Frame()
+	tt.Frame()
+
+	dlg, ok := tt.AccessByRole(ui.RoleDialog, "pull 失败")
+	if !ok {
+		t.Fatalf("dialog role missing: %v", tt.AccessAll())
+	}
+	if !dlg.Focused {
+		t.Fatalf("dialog panel = %+v, want initial focus on panel root", dlg)
+	}
+	if !dlg.Focusable {
+		t.Fatalf("dialog panel should stay focusable: %+v", dlg)
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if !tt.Focused("复制") {
+		t.Fatalf("Tab should skip panel and focus first control, got focus on 复制? %v", tt.AccessAll())
+	}
+}
+
+// 错误弹窗打开期间换一条错误：面板与标题的实时绑定名称跟随更新，不重挂壳。
+func TestErrorDialogPanelTitleFollowsLiveTitle(t *testing.T) {
+	a, tt := errApp(t)
+	ws := a.activeTab()
+	ws.setErr("pull 失败", "Aborting")
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "pull 失败"); !ok {
+		t.Fatalf("initial dialog name missing: %v", tt.AccessAll())
+	}
+	ws.setErr("fetch 失败", "fatal: bad object")
+	tt.Frame()
+	tt.Frame()
+	dlg, ok := tt.AccessByRole(ui.RoleDialog, "fetch 失败")
+	if !ok || !dlg.Focused {
+		t.Fatalf("dialog live name/focus = %+v ok=%v, want fetch 失败 focused", dlg, ok)
+	}
+}

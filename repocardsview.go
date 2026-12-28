@@ -11,6 +11,20 @@ import (
 // cardActionW 是卡片右侧动作列宽：fetch 与 pull 同宽，纵向排齐。
 const cardActionW float32 = 52
 
+// 项目卡选中/普通两种固定外观共享驻留样式（s.Of 包级定义一次）。
+var (
+	projectCardActiveFace = s.Of(
+		s.Background(s.Palette.Accent.Alpha(0.10)),
+		s.Hover(s.Background(s.Palette.Accent.Alpha(0.18))),
+		s.BorderColor(s.Palette.Accent.Alpha(0.55)),
+	)
+	projectCardNormalFace = s.Of(
+		s.Background(s.Palette.Surface),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.BorderColor(s.Transparent),
+	)
+)
+
 // projectSidebarView 是右栏：只有项目卡，跨工作区/历史页常驻；外层
 // Split.Collapsed 与顶栏按钮控制显示隐藏，收起时整块不挂载（见 workView）。
 func (ws *workspace) projectSidebarView() {
@@ -26,28 +40,37 @@ func (ws *workspace) projectSidebarView() {
 // projectHeaderView 是项目区头行：统计 + 全部 fetch。全部 fetch 在单仓库
 // 操作在途或批量 fetch 运行中禁用；进度反馈落在各项目卡的 fetch 按钮。
 func (ws *workspace) projectHeaderView(tk tokens) {
-	disabled := len(ws.repos) == 0 || ws.projects.anyBusy() || ws.fetchAll.running
-	stats := fmt.Sprintf("%d 个 · %d 个变更", len(ws.repos), len(ws.changes))
+	disabled := func() bool {
+		ws.projects.rev.Get()
+		ws.fetchAll.rev.Get()
+		return len(ws.repos) == 0 || ws.projects.anyBusy() || ws.fetchAll.running
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.ScrollbarGutter, 0, tk.ScrollbarGutter), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		ui.Text("项目").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 		ui.Text(func() string {
 			// 扫描开始/结束只 bump 面板 rev；项目区统计随项目卡 rev 重算。
 			ws.projects.rev.Get()
-			return stats
+			return fmt.Sprintf("%d 个 · %d 个变更", len(ws.repos), len(ws.changes))
 		}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 		ui.Spacer()
-		btn := ui.Button("全部 fetch").Style(s.Height(24)).Disabled(disabled)
-		switch {
-		case len(ws.repos) == 0:
-			btn.Tooltip("没有仓库")
-		case ws.fetchAll.running:
-			btn.Tooltip("全部 fetch 进行中")
-		case ws.projects.anyBusy():
-			btn.Tooltip("有单仓库远程操作在途")
-		default:
-			btn.Tooltip("并发 fetch 所有仓库")
-		}
+		btn := ui.Button("全部 fetch").Style(s.Height(24), s.Disabled(s.Opacity(0.5))).AccessDisabled(disabled).
+			Tooltip(func() string {
+				disabled()
+				switch {
+				case len(ws.repos) == 0:
+					return "没有仓库"
+				case ws.fetchAll.running:
+					return "全部 fetch 进行中"
+				case ws.projects.anyBusy():
+					return "有单仓库远程操作在途"
+				default:
+					return "并发 fetch 所有仓库"
+				}
+			})
 		btn.OnClick(func() {
+			if disabled() {
+				return
+			}
 			ws.fetchAllRepos()
 		})
 	})
@@ -128,28 +151,19 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 		}
 		return "pull " + name
 	}
-	// 卡面与悬停底色是两种固定观感，Dynamic 只做切换，不每次重建 Attr。
-	// 选中态同时给 tint、描边与强调色文字（描边两态同宽，布局不跳）。
-	activeFace := s.Of(
-		s.Background(tk.Accent.Alpha(0.10)), s.Hover(s.Background(tk.Accent.Alpha(0.18))),
-		s.BorderColor(tk.Accent.Alpha(0.55)),
-	)
-	normalFace := s.Of(
-		s.Background(tk.Surface), s.Hover(s.Background(tk.SurfaceHover)),
-		s.BorderColor(s.Transparent),
-	)
+	// 卡面与悬停底色是两种固定观感：普通态走共享样式包，选中态用 s.When
+	// 覆盖（只跟随条件一个绑定，不再每次刷新解码一整个 Attr）。
+	active := func() bool {
+		changed()
+		return path == ws.activeRepo
+	}
 	card := ui.Row().Style(
 		s.Width(s.Fill), s.Height(58), s.Radius(tk.RowRadius),
 		s.BorderWidth(1),
 		s.Padding(tk.Space(1.5), tk.Space(2), tk.Space(1.5), tk.Space(2.5)),
 		s.Gap(tk.Space(2)), s.Align(s.Center),
-		s.Dynamic(func() s.Attr {
-			changed()
-			if path == ws.activeRepo {
-				return activeFace
-			}
-			return normalFace
-		}),
+		projectCardNormalFace,
+		s.When(active, projectCardActiveFace),
 	).Tooltip(path)
 
 	card.Children(func() {
@@ -168,13 +182,8 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Height(22), s.Gap(4), s.Align(s.Center)).Children(func() {
 					ui.Text(name).Style(s.FontSize(tk.FontMD), s.FontWeight(600), s.Shrink(1), s.SingleLine(true), s.Overflow(s.ClipX),
-						s.Dynamic(func() s.Attr {
-							changed()
-							if path == ws.activeRepo {
-								return s.TextColor(tk.Accent)
-							}
-							return s.TextColor(tk.Text)
-						})).Tooltip(path)
+						s.TextColor(tk.Text),
+						s.When(active, s.TextColor(tk.Accent))).Tooltip(path)
 					// 失败图标紧贴项目名右侧，hover 展示失败正文（fetch/pull 失败
 					// 不再用第二行徽标或错误弹窗）。无失败时不占位。
 					ui.DynamicOn(func() bool {
@@ -195,21 +204,12 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 				ui.Row().Style(s.Width(s.Fill), s.Height(16), s.Gap(4), s.Align(s.Center)).Children(func() {
 					// 分支图标（lucide git-branch）紧跟分支名，颜色随分支态
 					ui.Icon(icBranch).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.MarginTop(1),
-						s.Dynamic(func() s.Attr {
-							if branch().gone {
-								return s.TextColor(tk.Danger)
-							}
-							return s.TextColor(tk.Muted)
-						})).AccessHidden(true)
+						s.TextColor(tk.Muted),
+						s.When(func() bool { return branch().gone }, s.TextColor(tk.Danger))).AccessHidden(true)
 					branchText := ui.Text(func() string { return branch().text }).
 						Style(s.FontSize(tk.FontXS), s.Shrink(1), s.SingleLine(true), s.Overflow(s.ClipX),
-							s.Dynamic(func() s.Attr {
-								if branch().gone {
-									// 上游已删除：分支名直接标红，不再另显示「上游已删除」文字
-									return s.TextColor(tk.Danger)
-								}
-								return s.TextColor(tk.Muted)
-							}))
+							s.TextColor(tk.Muted),
+							s.When(func() bool { return branch().gone }, s.TextColor(tk.Danger)))
 					branchText.Tooltip(func() string { return branch().tip })
 					ui.Text(func() string { return branch().track }).
 						Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.NoShrink(true)).
@@ -258,12 +258,8 @@ func (ws *workspace) cardFetchButton(tk tokens, repo *git.Repo, name string, dis
 				ui.Spinner().Style(s.Width(12), s.Height(12), s.TextColor(tk.Muted))
 				return
 			}
-			ui.Text("fetch").Style(s.FontSize(tk.FontXS), s.Dynamic(func() s.Attr {
-				if disabled() {
-					return s.TextColor(tk.Muted.Alpha(0.4))
-				}
-				return s.TextColor(tk.Text)
-			}))
+			ui.Text("fetch").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Text),
+				s.When(disabled, s.TextColor(tk.Muted.Alpha(0.4))))
 		})
 	})
 	btn.OnClick(func() {
@@ -277,8 +273,9 @@ func (ws *workspace) cardFetchButton(tk tokens, repo *git.Repo, name string, dis
 // 分段、键盘焦点与无障碍语义归框架 SplitButton；这里只收窄尺寸以放进卡片。
 func (ws *workspace) cardPullButton(tk tokens, repo *git.Repo, name string, disabled, spinning func() bool, tip func() string) {
 	pull := ui.SplitButton("")
-	pull.Group.Style(s.Width(cardActionW), s.Height(22), s.NoShrink(true), s.Radius(tk.BadgeRadius), s.Background(tk.Background), s.BorderColor(tk.Border)).
-		Disabled(disabled).
+	pull.Group.Style(s.Width(cardActionW), s.Height(22), s.NoShrink(true), s.Radius(tk.BadgeRadius), s.Background(tk.Background), s.BorderColor(tk.Border),
+		s.Disabled(s.Opacity(0.5))).
+		AccessDisabled(disabled).Label("pull " + name + " 操作").
 		Key("project-pull-group:" + repo.Path)
 	pull.Button.Label("pull "+name).
 		Style(s.Grow(1), s.Padding(0, 4), s.Gap(0), s.FontSize(tk.FontXS)).
@@ -294,6 +291,9 @@ func (ws *workspace) cardPullButton(tk tokens, repo *git.Repo, name string, disa
 		})
 	})
 	pull.Button.OnClick(func() {
+		if disabled() {
+			return
+		}
 		ws.pullRepo(repo.Path, false)
 	})
 	pull.Arrow.Label("pull 变体 "+name).
@@ -301,6 +301,11 @@ func (ws *workspace) cardPullButton(tk tokens, repo *git.Repo, name string, disa
 		Key("project-pull-caret:" + repo.Path).
 		Tooltip(func() string { return "--rebase：变基 pull；直接点 pull 只允许快进\n" + tip() })
 	pull.Arrow.Menu(func(m *ui.Menu) {
-		m.Item("--rebase").OnClick(func() { ws.pullRepo(repo.Path, true) })
+		m.Item("--rebase").OnClick(func() {
+			if disabled() {
+				return
+			}
+			ws.pullRepo(repo.Path, true)
+		})
 	})
 }

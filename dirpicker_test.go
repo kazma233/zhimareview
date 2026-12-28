@@ -291,7 +291,14 @@ func TestDirPickerRowsClearScrollbar(t *testing.T) {
 	if !ok {
 		t.Fatalf("access = %v, want list row alpha", tt.AccessAll())
 	}
-	card, ok := tt.Find("目录列表")
+	list, ok := tt.AccessByRole(ui.RoleList, "目录列表")
+	if !ok {
+		t.Fatalf("access = %v, want named directory list", tt.AccessAll())
+	}
+	if list.Focusable {
+		t.Errorf("directory list should use KeepFocus and stay out of Tab order: %+v", list)
+	}
+	card, ok := tt.Find("目录列表卡片")
 	if !ok {
 		t.Fatalf("find = %v, want list card", tt.Texts())
 	}
@@ -901,7 +908,7 @@ func TestDirPickerListHeightFollowsWindow(t *testing.T) {
 	ws.openDirPicker()
 	tt.Frame()
 
-	r, ok := tt.Find("目录列表")
+	r, ok := tt.Find("目录列表卡片")
 	if !ok {
 		t.Fatalf("texts = %q, want list card node", tt.Texts())
 	}
@@ -913,7 +920,7 @@ func TestDirPickerListHeightFollowsWindow(t *testing.T) {
 		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
 	}, 1180, 520)
 	small.Frame()
-	r2, ok := small.Find("目录列表")
+	r2, ok := small.Find("目录列表卡片")
 	if !ok {
 		t.Fatalf("texts = %q, want list card node", small.Texts())
 	}
@@ -1178,5 +1185,73 @@ func TestDirPickerListKeyboardEnter(t *testing.T) {
 	}
 	if !tt.HasText("inner") {
 		t.Errorf("texts = %q, want beta's listing", tt.Texts())
+	}
+}
+
+// 目录列表使用 KeepFocus：路径框保持键盘焦点，选中行作为 ActiveDescendant
+// 暴露给辅助技术；列表与行都不进 Tab 顺序。
+func TestDirPickerListKeepFocusAndActiveDescendant(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{"/home/u": {fdir("alpha"), fdir("beta")}},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	if !tt.Focused("路径与筛选") {
+		t.Fatal("path field should be focused on open")
+	}
+	list, ok := tt.AccessByRole(ui.RoleList, "目录列表")
+	if !ok || list.Focusable {
+		t.Fatalf("directory list = %+v ok=%v, want named non-focusable list", list, ok)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if ws.dirPick.sel.Peek() != "alpha" {
+		t.Fatalf("sel = %q, want alpha", ws.dirPick.sel.Peek())
+	}
+	if !tt.Focused("路径与筛选") {
+		t.Fatal("moving list selection must keep focus in the path field")
+	}
+	row, ok := tt.AccessByRole(ui.RoleListItem, "alpha")
+	if !ok {
+		t.Fatalf("selected row missing: %v", tt.AccessAll())
+	}
+	if !row.Focused {
+		t.Fatalf("selected row should be the focused ActiveDescendant: %+v", row)
+	}
+	if row.Focusable {
+		t.Errorf("list row should not be focusable under KeepFocus: %+v", row)
+	}
+
+	// 清空选区后 ActiveDescendant 归零，焦点仍在路径框。
+	ws.dirPick.sel.Set("")
+	tt.Frame()
+	if !tt.Focused("路径与筛选") {
+		t.Fatal("clearing selection must keep focus in the path field")
+	}
+	if row, _ := tt.AccessByRole(ui.RoleListItem, "alpha"); row.Focused {
+		t.Errorf("cleared selection still active descendant: %+v", row)
+	}
+}
+
+// Cmd/Ctrl+Enter 在任一焦点位置都可达：路径框内由 OnTextKey 接，焦点在
+// 取消按钮等其它位置时由对话框面板 OverlayShortcut 接，不重复触发。
+func TestDirPickerCmdEnterWorksOutsidePathField(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		dirs: map[string][]fsx.Entry{"/home/u": {fdir("alpha")}},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	if err := tt.Focus("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	tt.Frame()
+	if ws.mode != "work" || ws.root != "/home/u" {
+		t.Fatalf("mode=%q root=%q, want confirm from non-input focus", ws.mode, ws.root)
+	}
+	if ws.dirPick.open {
+		t.Error("picker should close after Cmd+Enter")
 	}
 }

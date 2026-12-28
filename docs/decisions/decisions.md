@@ -77,6 +77,14 @@
 > Tester/运行时覆盖，`go build`、`go vet`、`go tool mygo vet .`、
 > `go build -tags e2e`、`CGO_ENABLED=0 go test ./...` 通过。窗口内渲染与
 > 交互需人工冒烟。
+>
+> 2026-12-28：依赖升级到 MyGo 1.0.0-beta.17。beta.17 无本项目所用 API 的
+> 破坏性变更（文档差异集中在编辑器补全/悬停主题重建、菜单高亮色
+> `MenuHighlight`、对话框默认间距缩放、diff 复制标记、输入 `DragAxis`
+> 多参、Markdown HTML 锚点、主题调色板 22 色与测试字体重置）。
+> `go tool mygo migrate-ui .` 报告 `nothing to migrate`；`go vet ./...`、
+> `go tool mygo vet .`、`go build -tags e2e ./...`、`go test ./...` 与
+> `CGO_ENABLED=0 go test ./...` 全部通过。beta.17 新能力暂未采用。
 
 2026-12-28（项目卡分支行）：分支行顺序调整为分支图标 + 分支名 + 待拉取数
 （behind ↓）+ 待 push 数（ahead ↑）+ `N 个变更`（原「N 处改动」，零为
@@ -864,3 +872,5 @@ README、docs/architecture.md 与本文件的显式偏差列表同步。
 - pull 默认只允许快进，分叉时需用项目卡 pull 的 caret 选 `--rebase` 或外部处理。
 - 提交搜索首次输入时加载完整历史（当前检出分支 HEAD 可达，`git log HEAD`），超大仓库需要等待传输。
 - 搜索结果是发起时的数据快照，之后工作区变化不自动更新结果，重新搜索才是最新（2026-11-22 定为特性：与「重读-比对-落地」的会话状态保留一致，搜索命中也属于用户正打开的会话，被动清空/刷新反而丢上下文）。
+
+2026-12-28（MyGo 1.0 文档规范修复）：升级 beta.17 后按 docs/ui 全量文档 + `go tool mygo skills get maintenance` 对全仓审查并修复写法偏差：线程模型按 beta.17 `onMain`/docs app.md 更正（主线程直接执行，去掉 `SetTitle/Focus` 的 goroutine 包装）；macOS 补 `OnWindowAllClosed`/`OnActivate` 重开窗口；模态面板补 `Label`/`TabStop(false)` 与主题 Spacing 派生内边距；二次确认与移除服务器改用 `ui.AlertDialog`（放弃可滚动等宽详情卡，改为消息文本；默认焦点取消、点外不关闭）；改动树/文件树/搜索结果树迁移官方 `ui.TreeBase`（展开集合与模型镜像、Watch 同步懒加载/收起状态；分组标题不再置顶而是树条目）；提交历史按用户决定保留 List 并补 Label/语义（不迁 ui.Table）；标签页改 `TabsBase + ui.For` 键控常驻，横向滚动落 `tabs.List` 的 `Overflow(ScrollX)`，关闭按钮恢复默认对读屏隐藏，重命名输入框补 Label/稳定 Key 并用 AutoFocus；列表/对话框/Dialog 补无障碍 Label，Dialog 快捷键在模态内由面板 `OverlayShortcut` 承接；连接表单、规则列表、入口页最近列表等收窄 DynamicOn 重建、表单信号持久化并用 Invalid/ErrorMessage/RoleAlert；项目卡禁用说明改 `AccessDisabled` + 绑定、Group.Label、共享样式；diff `HunkActions` 修改补 Refresh、打开聚焦改 AutoFocus；字号令牌随 Theme.FontSize/Rem/TextScale 缩放、LightDark 提升包级变量；全局 diff 布局偏好由 app 共享信号驱动，`leftModeSig` 持久化；错误/刷新节流接入 workspace 时钟；`mygo.json` 补 `linux.webview: false`；Tester clean 断言补 OwnedWrites/StoreWrites。

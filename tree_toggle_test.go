@@ -12,6 +12,16 @@ import (
 
 // clickLeftPane 点击左栏里精确文本所在的行。项目卡可能出现同名文本，tt.Click
 // 只按文本找首个匹配会点错；用左栏实际宽度限定命中范围。
+// clickTreeCaret 点击树条目的箭头热区（行首 LetterW=14 宽度的中心）。
+func clickTreeCaret(t *testing.T, ws *workspace, tt *ui.Tester, label string) {
+	t.Helper()
+	info, ok := tt.AccessByRole(ui.RoleTreeItem, label)
+	if !ok || info.Bounds.W <= 0 || info.Bounds.X+info.Bounds.W > ws.leftSizeSig.Peek()+1 {
+		t.Fatalf("left pane tree item %q not found: %v", label, tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: info.Bounds.X + 7, Y: info.Bounds.Y + info.Bounds.H/2})
+}
+
 func clickLeftPane(t *testing.T, ws *workspace, tt *ui.Tester, label string) {
 	t.Helper()
 	for _, info := range tt.AccessAll() {

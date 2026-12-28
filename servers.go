@@ -133,8 +133,18 @@ func (ws *workspace) confirmRemoveSSHServer() {
 	if !p.open {
 		return
 	}
-	ws.removeSSHServer(p.server.Key())
-	ws.closeServerRemove()
+	ws.acceptRemoveSSHServer(p.server)
+}
+
+// acceptRemoveSSHServer 由警告框按钮触发：动作以打开时的档案快照为准，
+// 先关模态栈再删档，不依赖 Watch/OnClick 的先后且只执行一次。
+func (ws *workspace) acceptRemoveSSHServer(sv store.SSHServer) {
+	p := &ws.serverRemove
+	p.server = store.SSHServer{}
+	if p.open {
+		ws.closeServerRemove()
+	}
+	ws.removeSSHServer(sv.Key())
 }
 
 // removeSSHServer 移除一条服务器档案（只在确认模态里调用）。
@@ -315,24 +325,14 @@ func serversDialogBody(ws *workspace, open *ui.Signal[bool]) {
 func serverRemoveDialog(ws *workspace) {
 	p := &ws.serverRemove
 	mountModal(p.rev, func() bool { return p.open }, ws.closeServerRemove, func(open *ui.Signal[bool]) {
-		tk := appTokens()
-		target := serverTarget(p.server)
-		showDialog(open, dialogOptions{
-			title:    "移除服务器",
-			subtitle: "只删除保存的服务器配置，不影响 known_hosts 与最近目录记录",
-			tone:     tk.Danger,
-			width:    420,
-			body: func() {
-				ui.Text(target).Style(s.Width(s.Fill), s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX))
-			},
-			actions: func() {
-				ui.Button("取消").OnClick(func() { open.Set(false) })
-				ui.Button("移除").Style(s.Background(tk.Danger), s.BorderWidth(0), s.TextColor(tk.AccentText),
-					s.Hover(s.Background(tk.Danger.Alpha(0.88)))).OnClick(func() {
-					ws.confirmRemoveSSHServer()
-				})
-			},
-		})
+		sv := p.server
+		ui.AlertDialog(open, "移除服务器",
+			"只删除保存的服务器配置，不影响 known_hosts 与最近目录记录\n"+serverTarget(sv),
+			ui.AlertButton{Label: "取消"},
+			ui.AlertButton{Label: "移除", Destructive: true, OnClick: func() {
+				ws.acceptRemoveSSHServer(sv)
+			}},
+		)
 	})
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,40 +54,46 @@ func (a *application) tabBarBody(bar ui.TitleBar) {
 	}
 	ui.Row().Key("tab-bar").Style(s.Width(s.Fill), s.Height(h), s.Padding(0, right, 0, left), s.Align(s.Center), s.Gap(6), s.Background(tk.Surface)).DragWindow().
 		Children(func() {
-			// tab 列表在横向滚动区里：超出窗口宽度时触摸板横滑/滚轮/箭头滚动，
-			// 偏移由 TrackScroll 记在 app.tabScroll 跨帧保持；滚动区 Grow 占
-			// ＋ 之前的全部剩余空间，控制组固定在右端不随内容滚走。
-			// 滚动区内的 tab 各自吃掉点击，空白处仍是行的拖动区。
-			// Scrollbars(false) 隐藏滚动条指示（悬停也不出），滚动能力不变：
-			// 标题栏区出现滚动条观感很怪，滚动作为超宽兜底存在即可。
-			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.Height(h), s.Align(s.Center)).Key("tab-scroll").TrackScroll(a.tabScroll).
-				Scrollbars(false).
+			// 标签行本身就是横向滚动区：超出窗口宽度时触摸板/Shift 滚轮/箭头
+			// 滚动，拖动标签靠近列表边缘时框架也会滚动它；偏移由 TrackScroll
+			// 记在 app.tabScroll 跨帧保持。Grow 占 ＋ 之前的全部剩余空间，控制组
+			// 固定在右端不随内容滚走；行内的 tab 各自吃掉点击，空白处仍是拖动区。
+			// Scrollbars(false) 隐藏滚动条指示（作为超宽兜底，标题栏里不显示）。
+			tabs := ui.TabsBase(a.activeSig)
+			tabs.OnClose(a.closeTab)
+			tabs.List.Key("tab-tabs").
+				Style(s.Gap(4), s.Grow(1), s.NoShrink(false), s.Height(h), s.Align(s.Center), s.Overflow(s.ScrollX)).
+				TrackScroll(a.tabScroll).Scrollbars(false).
 				Children(func() {
-					tabs := ui.TabsBase(a.activeSig)
-					tabs.OnClose(a.closeTab)
-					tabs.List.Key("tab-tabs").Style(s.Gap(4)).Children(func() {
-						for i := range a.tabs {
-							tabView(a, tabs, i, h)
-						}
+					// 行按稳定 workspace 身份保留：增删/重排只移动或复用行，
+					// 行内标题/激活/重命名/错误各自用绑定或条件子树局部更新。
+					ui.For(func() []*workspace {
+						a.ensureSignals()
+						a.rev.Get()
+						return a.tabs
+					}, func(ws *workspace) *workspace { return ws }, func(ws *workspace) {
+						tabView(a, tabs, ws, h)
 					})
-					// 拖拽排序归框架：回调给的是「放到 to 之前」，
-					// 与 ui.MoveItems / TabsBase.Reorder 的落点语义一致。
-					// 重命名期间整体停用：输入框内的按压属于文本编辑，
-					// 不能被祖先的拖拽手势吃掉。
-					renaming := false
-					for _, ws := range a.tabs {
-						if ws.tabMeta.renaming {
-							renaming = true
-							break
-						}
-					}
-					if !renaming {
-						tabs.Reorder(func(from, to int) {
-							a.moveTab(from, to)
-							a.bump()
-						})
-					}
 				})
+			// 拖拽排序归框架：回调给的是「放到 to 之前」，与 ui.MoveItems /
+			// TabsBase.Reorder 的落点语义一致。重命名期间必须停用拖拽：输入框内
+			// 的按压属于文本编辑，不能被祖先的拖拽手势吃掉；行常驻后不能再靠
+			// 重建 tab 条开关，改为随 a.rev 绑定调用 Reorder(nil)/恢复。
+			setReorder := func(renaming bool) {
+				if renaming {
+					tabs.Reorder(nil)
+					return
+				}
+				tabs.Reorder(func(from, to int) {
+					a.moveTab(from, to)
+					a.bump()
+				})
+			}
+			setReorder(a.anyTabRenaming())
+			ui.Watch(func() bool {
+				a.rev.Get()
+				return a.anyTabRenaming()
+			}, func(renaming, _ bool) { setReorder(renaming) })
 			// 控制组靠右聚拢：左右滚动箭头成对相邻，＋ 同尺寸收尾
 			tabArrow(a, -1, h)
 			tabArrow(a, +1, h)
@@ -193,17 +200,38 @@ func tabColorLabel(key string) string {
 	return ""
 }
 
+// anyTabRenaming 报告是否有 tab 正在内联重命名：重命名期间停用拖拽
+// 排序，避免祖先的拖拽手势吃掉输入框内的按压。
+func (a *application) anyTabRenaming() bool {
+	for _, ws := range a.tabs {
+		if ws.tabMeta.renaming {
+			return true
+		}
+	}
+	return false
+}
+
+// tabActive 报告 ws 是否为当前激活 tab：比较 workspace 身份而不是创建时
+// 的下标，tab 重排后仍正确；读取 activeSig 让样式绑定跟随切换/移动。
+func (a *application) tabActive(ws *workspace) bool {
+	return a.tabAt(a.activeSig.Get()) == ws
+}
+
 // tabView 渲染单个 tab：项目名 + 关闭钮。每个 tab 都有独立胶囊底做分割：
 // 激活态高对比底 + 字重 600，非激活态 subtle 底（hover 加深）；标签 ClipX
 // 放弃 min-content 地板，tab 多时收缩出省略号而不是把 ＋ 挤出条外。
 // 关闭钮与拖拽排序归框架的 TabsParts；右键菜单提供重命名与颜色，
-// 重命名时标题位置换成输入框。
-func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
+// 重命名时标题位置换成输入框。行按 workspace 身份常驻，所以状态变化全部
+// 用读取 a.rev 的绑定或 ui.Show 局部更新，不能只在创建时读一次。
+func tabView(a *application, tabs *ui.TabsParts, ws *workspace, barH float32) {
 	c := ui.Current()
 	tk := appTokens()
-	ws := a.tabs[i]
 	closeSize := 20 * tabBarScale(barH)
-	tab := tabs.Tab().Label("标签页 "+ws.tabTitle()).Tooltip(func() string {
+	tab := tabs.Tab().Label(func() string {
+		a.rev.Get()
+		return "标签页 " + ws.tabTitle()
+	}).Tooltip(func() string {
+		a.rev.Get()
 		ws.errRev.Get()
 		return ws.tabTooltip()
 	}).
@@ -211,16 +239,14 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 			s.Align(s.Center), s.Overflow(s.ClipX),
 			// 激活观感直接绑 activeSig：切 tab 只更新这一行属性，
 			// 不再依赖整条 tab 条重建。
-			s.Dynamic(func() s.Attr {
-				if a.activeSig.Get() == i {
-					return s.Background(tk.Background)
-				}
-				return s.Background(tk.Text.Alpha(0.05))
-			}),
+			s.Background(tk.Text.Alpha(0.05)),
+			s.When(func() bool { return a.tabActive(ws) }, s.Background(tk.Background)),
 			s.Hover(s.Background(tk.Text.Alpha(0.1))))
 	tab.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Clicks == 2 && !ws.tabMeta.renaming {
-			a.activeSig.Set(i)
+			if i := slices.Index(a.tabs, ws); i >= 0 {
+				a.activeSig.Set(i)
+			}
 			ws.startTabRename(tab.Bounds().W)
 		}
 	})
@@ -230,12 +256,22 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 			p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + r.H - h - 1, W: r.W - 12, H: h}, color, h/2)
 		}
 	})
+	// 颜色不单独走信号：切色/改规则都 bump a.rev，颜色变化时标记重画；
+	// 行常驻后 DrawOver 不会因为 a.rev 变化自动重画。
+	ui.Watch(func() string {
+		a.rev.Get()
+		return ws.effectiveTabColor()
+	}, func(_, _ string) { tab.Repaint() })
 	// 内容必须在 Children 闭包内创建：节点在创建时挂到当前父容器，
 	// 闭包外建的元素不会进 tab（挂载契约，见 docs 坑记录）
 	tab.Children(func() {
-		if ws.tabMeta.renaming {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return ws.tabMeta.renaming
+		}, func() {
 			draft := ui.NewSignal(ws.tabMeta.draft)
 			inp := ui.TextInputBase(draft)
+			inp.Label("重命名标签页")
 			inp.OnChange(func() { ws.tabMeta.draft = draft.Peek() })
 			inp.OnSubmit(func() {
 				ws.tabMeta.draft = draft.Peek()
@@ -245,8 +281,15 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 				ws.finishTabRename(false)
 			})
 			inp.OnFocus(func(focused bool) {
-				if focused {
-					ws.tabMeta.blurPending = false
+				if !focused {
+					return
+				}
+				ws.tabMeta.blurPending = false
+				// 视图里用 AutoFocus，全选放到获得焦点后的回调里做：
+				// Focus/SetTextSelection 属于处理器阶段。
+				if ws.tabMeta.renameFocus {
+					ws.tabMeta.renameFocus = false
+					inp.SetTextSelection(0, utf8.RuneCountInString(ws.tabMeta.draft))
 				}
 			})
 			inp.OnFocusLeave(func() {
@@ -260,38 +303,33 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 					}
 				})
 			})
-			if ws.tabMeta.renameFocus {
-				ws.tabMeta.renameFocus = false
-				inp.Focus()
-				inp.SetTextSelection(0, utf8.RuneCountInString(ws.tabMeta.draft))
-			}
 			inp.Style(s.Width(ws.renameInputWidth(closeSize)), s.Height(barH-12), s.Padding(0, 4), s.Radius(tk.BadgeRadius),
 				s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1),
-				s.BorderColor(tk.Border), s.NoShrink(true)).Key(ws)
-		} else {
-			ui.Text(ws.tabTitle()).Style(s.FontSize(tk.FontSM), s.SingleLine(true), s.Overflow(s.ClipX),
-				s.Dynamic(func() s.Attr {
-					if a.activeSig.Get() == i {
-						return s.FontWeight(600)
-					}
-					return s.TextColor(tk.Muted)
-				}))
-		}
+				s.BorderColor(tk.Border), s.NoShrink(true)).Key("tab-rename")
+			if ws.tabMeta.renameFocus {
+				inp.AutoFocus()
+			}
+		}, func() {
+			ui.Text(func() string {
+				a.rev.Get()
+				return ws.tabTitle()
+			}).Style(s.FontSize(tk.FontSM), s.SingleLine(true), s.Overflow(s.ClipX),
+				s.TextColor(tk.Muted),
+				s.When(func() bool { return a.tabActive(ws) }, s.FontWeight(600), s.TextColor(tk.Text)))
+		})
 		// 未读错误标记：错误弹窗只在该 tab 激活时弹，后台 tab 的错误靠
 		// 这个红点提示存在；用户看过弹窗后红点消失。槽位恒在（Hidden 保留
 		// 占位），错误出现/已读只显隐红点，tab 宽度与后续 tab 位置不跳动。
 		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-			s.Dynamic(func() s.Attr {
-				ws.errRev.Get()
-				if ws.err != nil && !ws.errSeen {
-					return s.Background(tk.Danger)
-				}
-				return s.Attr{}
-			}))
+			s.Background(s.Transparent),
+			s.When(func() bool { ws.errRev.Get(); return ws.err != nil && !ws.errSeen }, s.Background(tk.Danger)))
 		// 关闭钮走框架的 CloseButton：关闭后的选中跟随、焦点转移与
-		// Delete/Backspace 快捷键由 OnClose 统一处理。
-		tabs.CloseButton().Label("关闭标签页 "+ws.tabTitle()).
-			AccessHidden(false).
+		// Delete/Backspace 快捷键由 OnClose 统一处理。框架默认把它对
+		// 辅助技术隐藏（tabs 读作单个元素，关闭走 Delete），不要改成可见。
+		tabs.CloseButton().Label(func() string {
+			a.rev.Get()
+			return "关闭标签页 " + ws.tabTitle()
+		}).
 			Style(s.Width(closeSize), s.Height(closeSize), s.Radius(tk.BadgeRadius)).
 			Children(func() {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {

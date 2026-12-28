@@ -332,3 +332,94 @@ func rootsOf(a *application) []string {
 	}
 	return roots
 }
+
+// 关窗收尾：同步把会话落盘（macOS 关窗后激活要立刻恢复）、停掉各 tab 的
+// 监听/连接，并清掉全局 app 防止无窗口时回调触碰已销毁窗口。
+func TestCloseMainWindowPersistsAndShutsDown(t *testing.T) {
+	dir := t.TempDir()
+	a := restoreApplication(testSession(1, "/tmp/closeA", "/tmp/closeB"))
+	a.tabs[0].tabMeta.name = "前端"
+	a.userDir = dir
+	old := app
+	app = a
+	defer func() { app = old }()
+	closeMainWindow(a)
+	if app != nil {
+		t.Fatalf("app not cleared after close: %p", app)
+	}
+	for i, ws := range a.tabs {
+		if !ws.closed {
+			t.Errorf("tab %d not shut down", i)
+		}
+	}
+	sess := store.LoadSession(dir)
+	if sess == nil || len(sess.Tabs) != 2 || sess.Active != 1 ||
+		sess.Tabs[0].Root != "/tmp/closeA" || sess.Tabs[0].Name != "前端" ||
+		sess.Tabs[1].Root != "/tmp/closeB" {
+		t.Fatalf("persisted session = %+v", sess)
+	}
+	// 激活重开走 newApplication：从磁盘恢复同样的 tab 顺序与激活项。
+	restored := newApplication(dir)
+	if len(restored.tabs) != 2 || restored.active != 1 ||
+		restored.tabs[0].root != "/tmp/closeA" || restored.tabs[0].tabMeta.name != "前端" ||
+		restored.tabs[1].root != "/tmp/closeB" {
+		t.Fatalf("restored app tabs = %d active = %d, roots %v", len(restored.tabs), restored.active, rootsOf(restored))
+	}
+}
+
+// 生命周期决策（main.go appLifecycle）：非 macOS 关最后窗口退出；macOS
+// 保持进程；无可见窗口激活时已有隐藏窗口则聚焦，否则重建主窗口；二次启动
+// 只聚焦已有窗口。
+func TestAppLifecycleDecisions(t *testing.T) {
+	type counts struct{ quit, focus, open int }
+	scenario := func(goos string, hasWindow bool) (*appLifecycle, *counts) {
+		c := &counts{}
+		return &appLifecycle{
+			goos:      goos,
+			hasWindow: func() bool { return hasWindow },
+			focus:     func() { c.focus++ },
+			open:      func() { c.open++ },
+			quit:      func() { c.quit++ },
+		}, c
+	}
+	// OnWindowAllClosed：darwin 不退出，其余平台退出一次。
+	lc, c := scenario("linux", false)
+	lc.onWindowAllClosed()
+	if c.quit != 1 {
+		t.Errorf("linux all-closed quit = %d, want 1", c.quit)
+	}
+	lc, c = scenario("darwin", false)
+	lc.onWindowAllClosed()
+	if c.quit != 0 {
+		t.Errorf("darwin all-closed quit = %d, want 0", c.quit)
+	}
+	// OnActivate：有可见窗口时不动作；无可见窗口且有窗口只聚焦，无窗口才新建。
+	for _, tc := range []struct {
+		name      string
+		visible   bool
+		hasWindow bool
+		focus     int
+		open      int
+	}{
+		{"visible", true, true, 0, 0},
+		{"hidden-window", false, true, 1, 0},
+		{"no-window", false, false, 0, 1},
+	} {
+		lc, c := scenario("darwin", tc.hasWindow)
+		lc.onActivate(tc.visible)
+		if c.focus != tc.focus || c.open != tc.open {
+			t.Errorf("%s: focus=%d open=%d, want focus=%d open=%d", tc.name, c.focus, c.open, tc.focus, tc.open)
+		}
+	}
+	// OnSecondInstance：有窗口时聚焦，无窗口时不抢建。
+	lc, c = scenario("darwin", true)
+	lc.onSecondInstance()
+	if c.focus != 1 || c.open != 0 {
+		t.Errorf("second instance with window: focus=%d open=%d", c.focus, c.open)
+	}
+	lc, c = scenario("darwin", false)
+	lc.onSecondInstance()
+	if c.focus != 0 || c.open != 0 {
+		t.Errorf("second instance without window: focus=%d open=%d", c.focus, c.open)
+	}
+}

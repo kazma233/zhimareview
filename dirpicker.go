@@ -665,23 +665,35 @@ func dirPickDialogBody(ws *workspace, open *ui.Signal[bool]) {
 							return true
 						})
 						inp.Style(s.Height(28), s.Font(monoFont()), s.FontSize(tk.FontSM), s.Grow(1)).Key("dir-pick-path")
+						// 选区清空时同步清除 ActiveDescendant，避免指向已取消选中的行。
+						ui.Effect(func() {
+							if p.sel.Get() == "" {
+								inp.ActiveDescendant(ui.Element{})
+							}
+						})
 						// 打开即聚焦：逐键筛选，不必先点输入框
 						if p.focus {
 							p.focus = false
 							inp.Focus()
 						}
-					})
-					ui.DynamicOn(p.listRev.Get, func(int) {
-						dirPickList(ws, tk)
+						ui.DynamicOn(p.listRev.Get, func(int) {
+							dirPickList(ws, tk, inp.Element)
+						})
 					})
 				})
 			})
 		},
+		panelShortcuts: func(panel ui.Element) {
+			// 模态打开时窗口级快捷键暂停：在对话框面板注册覆盖层快捷键，
+			// 焦点不在路径框时也能 Cmd/Ctrl+Enter 直接确认。
+			panel.OverlayShortcut(ui.Cmd, ui.KeyEnter, func() { ws.dirPickConfirm() })
+		},
 		actions: func() {
 			ui.Button("取消").OnClick(func() { open.Set(false) })
 			// 主按钮「选择」：落点不可用时禁用（顶层未选、载入中、当前目录
-			// 不可读）。快捷键 Cmd/Ctrl+回车在路径框与列表里都由 OnTextKey/
-			// OnKey 接；按钮上画出来给用户看，KeyShortcuts 让无障碍也读得到
+			// 不可读）。Cmd/Ctrl+回车在路径框里由 OnTextKey 接、其余焦点位置由
+			// 弹窗面板 OverlayShortcut 接（两者互斥不重复触发）；按钮上画出来
+			// 给用户看，KeyShortcuts 让无障碍也读得到
 			ui.PrimaryButton("").Label("选择").Disabled(ws.dirPickConfirmDisabled).
 				KeyShortcuts(ui.Cmd, ui.KeyEnter).
 				OnClick(func() { ws.dirPickConfirm() }).
@@ -729,8 +741,8 @@ func dirPickListH(winH float32) float32 {
 // 两个框架约束（beta.13 ui.List 文档）：List 不能放进 ScrollView，否则
 // 退化成全量建行、上限 4096 行——卡片自身限高即激活虚拟化，List 本体用
 // Grow 占卡片剩余高（框架文档口径）；行高固定（RowHeight）省逐行测量，
-// 行文本保持单行截断。换目录靠 key 重挂回顶部。
-func dirPickList(ws *workspace, tk tokens) {
+// 行文本保持单行截断。换目录/重载经外层 listRev DynamicOn 重挂列表回顶部。
+func dirPickList(ws *workspace, tk tokens, pathEl ui.Element) {
 	p := &ws.dirPick
 	// 列表句柄只属于「正在挂载的列表」：空态/错误态没有列表，清掉旧句柄
 	// 免得键盘移动选区时对已卸载的元素调 ScrollTo
@@ -748,7 +760,7 @@ func dirPickList(ws *workspace, tk tokens) {
 		// 响应式读取：框架在跟踪上下文里求值，窗口缩放即跟随
 		return dirPickListH(ui.Current().Size().Get().Height)
 	}), s.Padding(tk.Space(3), 0, tk.Space(3), tk.ScrollbarGutter), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
-		Label("目录列表").
+		Label("目录列表卡片").
 		Children(func() {
 			visible := filterDirEntries(p.entries, p.filter)
 			switch {
@@ -781,16 +793,18 @@ func dirPickList(ws *workspace, tk tokens) {
 					func(e fsx.Entry, r ui.ListRow) {
 						ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill),
 							s.Padding(8, 12), s.Radius(tk.RowRadius),
-							s.Dynamic(func() s.Attr {
-								if r.Selected() {
-									return s.Background(tk.Selection)
-								}
-								return s.Background(tk.Background)
-							}),
+							s.Background(tk.Background),
+							s.When(func() bool { return r.Selected() }, s.Background(tk.Selection)),
 							s.BorderWidth(1), s.BorderColor(tk.Border)).Children(func() {
 							ui.Text(e.Name).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.SingleLine(true), s.Overflow(s.ClipX), s.Grow(1))
 						})
 						cancelTransientRowSelection(r.Element(), p.sel, e.Name)
+						// 路径框保持焦点，选中行作为 ActiveDescendant 供辅助技术跟随。
+						ui.Effect(func() {
+							if r.Selected() {
+								pathEl.ActiveDescendant(r.Element())
+							}
+						})
 						r.Element().OnClick(func() {
 							ws.dirPickEnter(e.Name)
 							// 点击是瞬时动作：进目录即让选区归空（坑 12 同源语义）
@@ -806,11 +820,12 @@ func dirPickList(ws *workspace, tk tokens) {
 				// ThumbWidth+6），由卡片右侧内边距换出（右侧内边距归零），
 				// 不额外加宽右边，条贴卡片右缘落在行外
 				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter, 0, 0))
-				// 换目录 key 变化强制重挂：回顶部，不残留旧偏移
-				lst.Key("dir-pick-list:" + p.cur)
-				// 键盘动线在路径框上（OnTextKey 直接改选区）：列表可能没有焦点，
-				// KeepAccent 让选中行仍按主色画（同启动器搜索框下的结果列表）
-				lst.KeepAccent()
+				// Key 只作自动化稳定命名，不承担重挂；换目录回顶部由外层
+				// listRev/DynamicOn 重建列表实现。
+				lst.Key("dir-pick-list").Label("目录列表")
+				// 键盘动线在路径框上（OnTextKey 驱动选区）：KeepFocus 让列表与行
+				// 不抢焦点、不进 Tab 顺序，选中行仍按主色画。
+				lst.KeepFocus()
 				// 选区随 ↑↓ 移动时把行滚进视野：列表没有焦点，框架不替我们跟随
 				p.listEl = lst
 				lst.OnKey(func(ev ui.KeyEvent) bool {

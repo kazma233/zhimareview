@@ -73,11 +73,11 @@ func TestSearchRowsClearScrollbar(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	list, ok := tt.AccessByRole(ui.RoleList, "")
+	list, ok := tt.AccessByRole(ui.RoleTree, "搜索结果")
 	if !ok {
-		t.Fatalf("search result list missing: %v", tt.AccessAll())
+		t.Fatalf("search result tree missing: %v", tt.AccessAll())
 	}
-	row, ok := tt.AccessByRole(ui.RoleListItem, "keep.txt")
+	row, ok := tt.AccessByRole(ui.RoleTreeItem, "keep.txt")
 	if !ok {
 		t.Fatalf("search row missing: %v", tt.AccessAll())
 	}
@@ -89,19 +89,11 @@ func TestSearchRowsClearScrollbar(t *testing.T) {
 		t.Fatalf("search field missing: %v", tt.AccessAll())
 	}
 	assertSymmetricGutterFor(t, gutter, "search field", list.Bounds, search.Bounds)
-	var label ui.AccessInfo
-	foundLabel := false
-	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleText && info.Name == "keep.txt" {
-			label, foundLabel = info, true
-			break
-		}
-	}
-	if !foundLabel {
-		t.Fatalf("search row label missing: %q", tt.Texts())
-	}
-	if gap := listRight - (label.Bounds.X + label.Bounds.W); gap < gutter-0.5 {
-		t.Errorf("search row text right gap = %.1f, want >= %.0f (bar track)", gap, gutter)
+	// TreeBase 的树条目本身以 RowLabel 命名（不再暴露内层 Text），行右缘
+	// 与树视口右缘之间保留滚动条轨道宽。
+	rowRight := row.Bounds.X + row.Bounds.W
+	if gap := listRight - rowRight; gap < gutter-1 {
+		t.Errorf("search row right gap = %.1f, want >= %.0f (bar track)", gap, gutter)
 	}
 }
 

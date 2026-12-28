@@ -309,9 +309,9 @@ func TestLocateScrollsOffscreenRow(t *testing.T) {
 	if row.X+row.W > ws.leftSizeSig.Peek()+1 || row.Y < 0 || row.Y+row.H > 800 {
 		t.Errorf("target row bounds = %+v, want visible in left pane", row)
 	}
-	list, ok := tt.AccessByRole(ui.RoleList, "")
+	list, ok := tt.AccessByRole(ui.RoleTree, "目录")
 	if !ok {
-		t.Fatalf("file list missing: %v", tt.AccessAll())
+		t.Fatalf("file tree missing: %v", tt.AccessAll())
 	}
 	rowCenter := row.Y + row.H/2
 	listCenter := list.Bounds.Y + list.Bounds.H/2

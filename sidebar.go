@@ -357,6 +357,10 @@ type changeTreePane struct {
 	flatList       selList
 	layout         bool // true=列表布局
 	layoutSig      *ui.Signal[bool]
+	// treeRoots 是 TreeBase 的完整层级树根（不按收起集裁剪，展开由 expanded 控制）
+	treeRoots    []*sideRow
+	treeRootsSig *ui.Signal[[]*sideRow]
+	expanded     *ui.Set[string]
 }
 
 // rebuild 按模型重建两组改动树与列表布局的全部派生（rebuildDerived 编排调用）。
@@ -461,9 +465,126 @@ func (t *changeTreePane) rebuildRows() {
 		}
 		walk(g.roots, 0)
 	}
+	t.rebuildTreeRoots()
 	t.rebuildFlatRows()
 	t.rowsSig.Set(slices.Clone(t.rows))
 	t.flatRowsSig.Set(slices.Clone(t.flatRows))
+}
+
+// rebuildTreeRoots 构建 TreeBase 的完整层级树：分区组标题是顶层可展开节点，
+// 组内根节点挂在其下（treeDepthOffset 抵消视觉缩进）；展开状态由 expanded
+// 集合决定，TreeBase 自己按集合裁剪可见行。
+func (t *changeTreePane) rebuildTreeRoots() {
+	t.treeRoots = nil
+	var build func(items []*treeItem, depth, offset int) []*sideRow
+	build = func(items []*treeItem, depth, offset int) []*sideRow {
+		out := make([]*sideRow, 0, len(items))
+		for _, it := range items {
+			branch := it.change == nil
+			row := &sideRow{
+				id: it.id, label: it.label, abs: it.abs, change: it.change,
+				depth: depth, branch: branch, rank: it.rank, count: it.count,
+				letter: it.letter, treeDepthOffset: offset,
+			}
+			if branch {
+				row.kids = build(it.kids, depth+1, offset)
+				if row.kids == nil {
+					row.kids = []*sideRow{}
+				}
+			}
+			out = append(out, row)
+		}
+		return out
+	}
+	for gi := range t.groups {
+		g := &t.groups[gi]
+		if len(g.flat) == 0 {
+			continue
+		}
+		header := &sideRow{
+			id: groupID(g.section), label: groupLabel(g.section), header: true,
+			count: len(g.flat), kids: build(g.roots, 0, 1),
+		}
+		t.treeRoots = append(t.treeRoots, header)
+	}
+	if t.expanded == nil {
+		t.expanded = ui.NewSet[string]()
+	}
+	var keys []string
+	for gi := range t.groups {
+		g := &t.groups[gi]
+		if len(g.flat) == 0 {
+			continue
+		}
+		id := groupID(g.section)
+		if !t.groupCollapsed[id] {
+			keys = append(keys, id)
+		}
+	}
+	for id, it := range t.index {
+		if it.change == nil && !t.collapsed[id] {
+			keys = append(keys, id)
+		}
+	}
+	t.expanded.Replace(keys...)
+	if t.treeRootsSig == nil {
+		t.treeRootsSig = ui.NewSignalFunc([]*sideRow(nil), nil)
+	}
+	t.treeRootsSig.Set(slices.Clone(t.treeRoots))
+}
+
+// syncChangeExpanded 把 TreeBase 用户开合（集合变化）同步回模型收起集合并
+// 重建派生；程序化 toggleChange/toggleGroup 已先改模型，再写集合不重复触发。
+func (ws *workspace) syncChangeExpanded() {
+	t := &ws.tree
+	if t.expanded == nil {
+		return
+	}
+	keys := t.expanded.PeekKeys()
+	inSet := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		inSet[k] = true
+	}
+	changed := false
+	for gi := range t.groups {
+		g := &t.groups[gi]
+		if len(g.flat) == 0 {
+			continue
+		}
+		id := groupID(g.section)
+		nowOpen := !t.groupCollapsed[id]
+		if inSet[id] != nowOpen {
+			if inSet[id] {
+				delete(t.groupCollapsed, id)
+			} else {
+				if t.groupCollapsed == nil {
+					t.groupCollapsed = map[string]bool{}
+				}
+				t.groupCollapsed[id] = true
+			}
+			changed = true
+		}
+	}
+	for id, it := range t.index {
+		if it.change != nil {
+			continue
+		}
+		nowOpen := !t.collapsed[id]
+		if inSet[id] != nowOpen {
+			if inSet[id] {
+				delete(t.collapsed, id)
+			} else {
+				if t.collapsed == nil {
+					t.collapsed = map[string]bool{}
+				}
+				t.collapsed[id] = true
+			}
+			changed = true
+		}
+	}
+	if changed {
+		t.rebuildRows()
+	}
 }
 
 // rebuildFlatRows 拼平铺布局行：组标题 + 组内文件行（组折叠时只留标题）。
@@ -487,6 +608,7 @@ func (ws *workspace) setTreeLayout(layout bool) {
 	if ws.tree.layoutSig != nil {
 		ws.tree.layoutSig.Set(layout)
 	}
+	ws.syncLeftModeSig()
 }
 
 // toggleChange 开合一个 branch 条目：展开=从收起集合里删掉（回到缺省展开），

@@ -81,6 +81,15 @@ func appTokens() tokens {
 	if space <= 0 {
 		space = 4
 	}
+	// 字号与行度量随主题 FontSize（含桌面 TextScale）等比派生：以 13 为设计
+	// 基准，macOS 默认主题下与既有 10/11/12/13/24 完全一致；放大文本时固定行高
+	// 与图标列宽同步放大，避免文字被裁切。
+	base := t.Rem(1)
+	scale := base / 13
+	radius := t.Radius
+	if radius <= 0 {
+		radius = 6
+	}
 	return tokens{
 		Accent:       s.Palette.Accent,
 		AccentText:   s.Palette.AccentText,
@@ -97,17 +106,17 @@ func appTokens() tokens {
 		Border:       s.Palette.Border,
 		Danger:       s.Palette.Danger,
 		Selection:    s.Palette.Selection,
-		FontXS:       10,
-		FontSM:       11,
-		FontMD:       12,
-		FontLG:       13,
-		FontXL:       24,
-		RowH:         24,
-		RowRadius:    6,
-		BadgeRadius:  4,
+		FontXS:       base * 10 / 13,
+		FontSM:       base * 11 / 13,
+		FontMD:       base * 12 / 13,
+		FontLG:       base,
+		FontXL:       base * 24 / 13,
+		RowH:         24 * scale,
+		RowRadius:    radius,
+		BadgeRadius:  4 * scale,
 		// 目录树原为 14、改动树为 12，两个值没有语义差异，收敛为一档
-		Indent:          12,
-		LetterW:         14,
+		Indent:          12 * scale,
+		LetterW:         14 * scale,
 		SpaceUnit:       space,
 		ScrollbarGutter: ui.ScrollbarStyle{}.Resolve(t).TrackWidth,
 		PopupShadow:     s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)},
@@ -128,7 +137,14 @@ const (
 	tabColorNone = "none"
 )
 
-// tabColorValid 判断 key 是否是规则可用的预设色；none/空键不是规则颜色。
+// 紫/粉没有语义调色板令牌，用 LightDark 成对自适应色；作为包变量只定义
+// 一次（docs styling.md 的自适应颜色对口径，框架最多追踪 224 对）。
+var (
+	tabColorPurpleColor = s.LightDark(s.Hex("#7e22ce"), s.Hex("#c084fc"))
+	tabColorPinkColor   = s.LightDark(s.Hex("#be185d"), s.Hex("#f472b6"))
+)
+
+// tabColorValid 判断 key 是否是规则可用的包预设色；none/空键不是规则颜色。
 func tabColorValid(key string) bool {
 	switch key {
 	case tabColorRed, tabColorOrange, tabColorGreen, tabColorBlue,
@@ -152,9 +168,9 @@ func (tk tokens) tabColor(key string) (s.Color, bool) {
 	case tabColorBlue:
 		return tk.StatusRen, true
 	case tabColorPurple:
-		return s.LightDark(s.Hex("#7e22ce"), s.Hex("#c084fc")), true
+		return tabColorPurpleColor, true
 	case tabColorPink:
-		return s.LightDark(s.Hex("#be185d"), s.Hex("#f472b6")), true
+		return tabColorPinkColor, true
 	case tabColorGray:
 		return tk.Muted, true
 	default:

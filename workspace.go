@@ -69,6 +69,9 @@ type workspace struct {
 	// 不 bump 整页。
 	leftView    leftViewKind
 	leftViewSig *ui.Signal[leftViewKind]
+	// leftModeSig 是左栏三档分段控件（diff树/diff列表/目录）的持久状态，
+	// 与 leftView + tree.layout 同步；切档不再重建整个头行。
+	leftModeSig *ui.Signal[int]
 	// rightCollapsed 是右栏项目区是否收起；镜像同步供测试/逻辑读取，
 	// rightCollapsedSig 绑外层 Split.Collapsed 与顶栏切换按钮。
 	rightCollapsed    bool
@@ -93,7 +96,9 @@ type workspace struct {
 	errSeen bool
 	// lastRefresh 是上次重扫时间：切 tab / 窗口获得焦点的重扫按它节流
 	lastRefresh time.Time
-	scanning    bool
+	// now 是模型/处理器可注入的时钟；默认 time.Now，测试可设 tt.Now 保持单一时钟
+	now      func() time.Time
+	scanning bool
 	// scanningSig 是 scanning 的信号镜像，驱动顶栏刷新按钮的转圈与禁用。
 	// 扫描态不再以文字文案出现在面板/空态里，所有展示统一读这个信号。
 	scanningSig *ui.Signal[bool]
@@ -121,7 +126,8 @@ type workspace struct {
 	mdOpts    markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
 	// localDiff 是 headless（无 application）时的全局 diff 偏好落点；
 	// 生产环境读写 application.cfg.Diff（见 diffPrefs）
-	localDiff store.DiffPrefs
+	localDiff    store.DiffPrefs
+	localDiffSig *ui.Signal[int]
 	// localServers 是 headless（无 application）时的服务器档案落点；
 	// 生产环境归 application.sshServers（跨 tab 共享并落盘）
 	localServers []store.SSHServer
@@ -200,6 +206,9 @@ func newWorkspace(app *application) *workspace {
 		mode:              "pick",
 		leftView:          leftViewDiff,
 		leftViewSig:       ui.NewSignal(leftViewDiff),
+		leftModeSig:       ui.NewSignal(leftModeTree),
+		localDiffSig:      ui.NewSignal(0),
+		now:               time.Now,
 		rightCollapsedSig: ui.NewSignal(false),
 		rev:               ui.NewSignal(0),
 		recentRev:         ui.NewSignal(0),
@@ -214,18 +223,20 @@ func newWorkspace(app *application) *workspace {
 		leftSizeSig:       ui.NewSignal(float32(300)),
 		rightSizeSig:      ui.NewSignal(float32(320)),
 		diffv:             diffPane{ed: &editor.DiffState{}, mdScroll: ui.NewScrollState()},
-		tree:              changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList()},
+		tree:              changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList(), treeRootsSig: ui.NewSignalFunc([]*sideRow(nil), nil), expanded: ui.NewSet[string]()},
 		hist:              historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
 		dirs: dirPane{
-			rev:      ui.NewSignal(0),
-			cache:    map[string][]fsEntry{},
-			loading:  map[string]bool{},
-			fail:     map[string]string{},
-			expanded: map[string]bool{},
-			rowsSig:  ui.NewSignalFunc([]sideRow(nil), nil),
-			list:     newSelList(),
+			rev:          ui.NewSignal(0),
+			cache:        map[string][]fsEntry{},
+			loading:      map[string]bool{},
+			fail:         map[string]string{},
+			expanded:     map[string]bool{},
+			rowsSig:      ui.NewSignalFunc([]sideRow(nil), nil),
+			list:         newSelList(),
+			treeRootsSig: ui.NewSignalFunc([]*sideRow(nil), nil),
+			expandedSet:  ui.NewSet[string](),
 		},
-		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), focusTick: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
+		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), focusTick: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList(), treeRootsSig: ui.NewSignalFunc([]*sideRow(nil), nil), expandedSet: ui.NewSet[string]()},
 		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
 		fetchAll:     fetchAllPane{rev: ui.NewSignal(0)},
 		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), listRev: ui.NewSignal(0), navRev: ui.NewSignal(0), fs: fsx.NewLocal(), textSig: ui.NewSignal(""), sel: ui.NewSignal("")},
@@ -278,12 +289,34 @@ func (ws *workspace) setLeftView(view leftViewKind) {
 	if view != leftViewFiles {
 		ws.clearDirLocate()
 	}
-	if ws.leftViewSig != nil {
-		ws.leftViewSig.Set(view)
-	}
+	// 先刷新目录派生/展开集合再发布视图信号：视图可能在 Set 时同步构建，
+	// 初始 Watch 会拿集合与模型对账，过早构建会把刚展开的祖先误判为收起。
 	if view == leftViewFiles {
 		ws.ensureDirView()
 	}
+	if ws.leftViewSig != nil {
+		ws.leftViewSig.Set(view)
+	}
+	ws.syncLeftModeSig()
+}
+
+// leftMode 是从 leftView/layout 派生的三档分段选中值。
+func (ws *workspace) leftMode() int {
+	if ws.leftView == leftViewFiles {
+		return leftModeFiles
+	}
+	if ws.tree.layout {
+		return leftModeList
+	}
+	return leftModeTree
+}
+
+func (ws *workspace) syncLeftModeSig() {
+	if ws.leftModeSig == nil {
+		ws.leftModeSig = ui.NewSignal(ws.leftMode())
+		return
+	}
+	ws.leftModeSig.Set(ws.leftMode())
 }
 
 // setRightCollapsed 收起/展开右栏项目区：只写独立信号，不重建主内容；
@@ -296,6 +329,14 @@ func (ws *workspace) setRightCollapsed(collapsed bool) {
 	if ws.rightCollapsedSig != nil {
 		ws.rightCollapsedSig.Set(collapsed)
 	}
+}
+
+// nowTime 读取本 workspace 的时钟（默认墙钟；测试可注入 tt.Now）。
+func (ws *workspace) nowTime() time.Time {
+	if ws.now != nil {
+		return ws.now()
+	}
+	return time.Now()
 }
 
 // setScanning 是扫描态的唯一写点：同步纯 Go 镜像与刷新按钮信号。
@@ -377,6 +418,29 @@ func (ws *workspace) diffPrefs() *store.DiffPrefs {
 	return &ws.localDiff
 }
 
+// diffLayoutSignal 返回全局布局偏好的响应式来源：生产归 application，
+// headless 归本 workspace 的 localDiffSig。
+func (ws *workspace) diffLayoutSignal() *ui.Signal[int] {
+	if ws.app != nil {
+		return ws.app.diffLayoutSignal()
+	}
+	if ws.localDiffSig == nil {
+		ws.localDiffSig = ui.NewSignal(ws.localDiff.Layout)
+	}
+	return ws.localDiffSig
+}
+
+// setDiffLayout 是全局布局偏好的唯一写点：同步配置、落盘与共享信号。
+func (ws *workspace) setDiffLayout(v int) {
+	if ws.diffPrefs().Layout != v {
+		ws.diffPrefs().Layout = v
+		if ws.app != nil {
+			ws.app.saveConfig()
+		}
+	}
+	ws.diffLayoutSignal().Set(v)
+}
+
 // tabTitle 是 tab 条与窗口标题共用的展示名：用户重命名优先，否则 work
 // 态取根目录名、pick 态是入口页标题。
 func (ws *workspace) tabTitle() string {
@@ -450,7 +514,7 @@ func (ws *workspace) searchEntryView() {
 // 不重建按钮节点，动画帧由 Draw 自己请求。
 func (ws *workspace) refreshButtonView(tk tokens) {
 	iconButton(tk, "refresh", "刷新", "刷新", ws.scanningSig.Get, toolbarIconInset, func(p *ui.Painter, r ui.Rect, color s.Color) {
-		if !p.Disabled() {
+		if !p.Disabled() || p.ReduceMotion() {
 			drawRefreshIcon(p, r, color)
 			return
 		}
@@ -573,19 +637,11 @@ func (ws *workspace) leftSidebarView() {
 // leftSidebarHeader 统一左栏头行：标签/改动统计 + 三档分段控件（diff树 /
 // diff列表 / 目录）替代原两个 icon 按钮；模式变化同时驱动左栏内容分支。
 func (ws *workspace) leftSidebarHeader(tk tokens) {
-	ui.DynamicOn(func() int {
-		view := ws.leftViewSig.Get()
-		layout := ws.tree.layoutSig.Get()
-		if view == leftViewFiles {
-			return leftModeFiles
-		}
-		if layout {
-			return leftModeList
-		}
-		return leftModeTree
-	}, func(mode int) {
-		if mode == leftModeFiles {
-			panelHeader(tk, "文件", nil, func() { ws.leftViewSegment(tk, mode) })
+	// 只按文件/ diff 两个页头分支重建；diff 内树/列表切换由 leftModeSig 绑定，
+	// 不重造头行与分段控件，焦点保持在原控件。
+	ui.DynamicOn(func() bool { return ws.leftViewSig.Get() == leftViewFiles }, func(files bool) {
+		if files {
+			panelHeader(tk, "文件", nil, func() { ws.leftViewSegment(tk) })
 			return
 		}
 		// diff 视图：归属标识 + 文件数 + 行数增删（绿加/红减）+ 三档控件
@@ -608,7 +664,7 @@ func (ws *workspace) leftSidebarHeader(tk tokens) {
 				}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.StatusDel))
 			})
 			ui.Spacer()
-			ws.leftViewSegment(tk, mode)
+			ws.leftViewSegment(tk)
 		})
 	})
 }
@@ -667,9 +723,14 @@ func (ws *workspace) renderDirPane() {
 		failed := ws.dirs.fail[ws.root] != ""
 		return !failed && len(rows) > 0
 	}, func() {
-		list := treeList(&ws.dirs.list, "dir-tree", ws.dirs.rowsSig, ws.dirs.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-			sideRowView(r, sr, func() bool { return ws.isOpenFile(sr.id) }, func() { ws.toggleDir(sr.id) }, ws.rowMenu(sr), nil)
-		}, func(sr sideRow) {
+		ui.Watch(func() string { return setKeySignature(ws.dirs.expandedSet) }, func(string, string) {
+			ws.syncDirExpanded()
+		})
+		list := sideTree(&ws.dirs.list, "dir-tree", "目录", func() []*sideRow {
+			return ws.dirs.treeRootsSig.Get()
+		}, ws.dirs.expandedSet, func() []sideRow { return ws.dirs.rowsSig.Peek() }, func(sr *sideRow, tr ui.TreeRow) {
+			sideTreeRowView(tr, sr, func() bool { return ws.isOpenFile(sr.id) }, ws.rowMenu(*sr), nil)
+		}, func(sr *sideRow) {
 			if sr.branch {
 				ws.toggleDir(sr.id)
 			} else {
@@ -728,7 +789,7 @@ func (ws *workspace) renderDiffPane() {
 	}
 	ui.Show(func() bool { return ws.tree.layoutSig.Get() }, func() {
 		ui.Show(func() bool { return len(ws.tree.flatRowsSig.Get()) > 0 }, func() {
-			treeList(&ws.tree.flatList, "flat-list", ws.tree.flatRowsSig, ws.tree.flatRowsSig.Peek, func(sr sideRow, r ui.ListRow) {
+			treeList(&ws.tree.flatList, "flat-list", "改动列表", ws.tree.flatRowsSig, ws.tree.flatRowsSig.Peek, func(sr sideRow, r ui.ListRow) {
 				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() {
 					if sr.header {
 						ws.toggleGroup(sr.id)
@@ -746,15 +807,14 @@ func (ws *workspace) renderDiffPane() {
 		}, empty)
 	}, func() {
 		ui.Show(func() bool { return len(ws.tree.rowsSig.Get()) > 0 }, func() {
-			treeList(&ws.tree.list, "changes-tree", ws.tree.rowsSig, ws.tree.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-				sideRowView(r, sr, func() bool { return ws.isOpenDiff(sr.id) }, func() {
-					if sr.header {
-						ws.toggleGroup(sr.id)
-					} else {
-						ws.toggleChange(sr.id)
-					}
-				}, ws.diffRowMenu(sr), nil)
-			}, func(sr sideRow) {
+			ui.Watch(func() string { return setKeySignature(ws.tree.expanded) }, func(string, string) {
+				ws.syncChangeExpanded()
+			})
+			sideTree(&ws.tree.list, "changes-tree", "改动", func() []*sideRow {
+				return ws.tree.treeRootsSig.Get()
+			}, ws.tree.expanded, func() []sideRow { return ws.tree.rowsSig.Peek() }, func(sr *sideRow, tr ui.TreeRow) {
+				sideTreeRowView(tr, sr, func() bool { return ws.isOpenDiff(sr.id) }, ws.diffRowMenu(*sr), nil)
+			}, func(sr *sideRow) {
 				switch {
 				case sr.header:
 					ws.toggleGroup(sr.id)
@@ -818,9 +878,7 @@ func (ws *workspace) view() {
 		if v == 1 {
 			// 页面可能早已建好：切到历史页时再补一次触发；Post 让 headless
 			// 的同步加载发生在本次构建/事件之后。
-			if c := ui.Current(); c != nil {
-				c.Post(func() { ws.ensureHistoryLoaded() })
-			}
+			ui.Current().Post(func() { ws.ensureHistoryLoaded() })
 		}
 		if v == ws.mainTab {
 			return

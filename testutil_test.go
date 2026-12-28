@@ -120,6 +120,12 @@ func assertTesterClean(t *testing.T, tt *ui.Tester) {
 	if s := tt.StaticEffects(); len(s) > 0 {
 		t.Errorf("static effects: %v", s)
 	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("signal writes owned during view/binding/effect: %v", w)
+	}
+	if w := tt.StoreWrites(); len(w) > 0 {
+		t.Errorf("store writes outside Update: %v", w)
+	}
 }
 
 // assertDiffLinePainted 断言 diff 里某一行真的画出了新增行底色。布局切换

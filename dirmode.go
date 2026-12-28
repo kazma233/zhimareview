@@ -127,7 +127,11 @@ type dirPane struct {
 	rows       []sideRow
 	rowsSig    *ui.Signal[[]sideRow]
 	list       selList
-	file       *fileView
+	// treeRoots 是 TreeBase 的完整目录层级；expandedSet 与 expanded 互为镜像
+	treeRoots    []*sideRow
+	treeRootsSig *ui.Signal[[]*sideRow]
+	expandedSet  *ui.Set[string]
+	file         *fileView
 	// locate 是 diff 右键跳转文件列表的待定位状态；目标行出现并由文件视图
 	// 滚动/选中后清空（状态定义与流转见 dirlocate.go）。
 	locate dirLocate
@@ -202,8 +206,8 @@ func (ws *workspace) ensureDirView() {
 // watch/poll 与切回文件视图的刷新共用。
 func (ws *workspace) dirReloadTargets(root string) []string {
 	targets := []string{root}
-	for abs := range ws.dirs.expanded {
-		if abs == root {
+	for abs, on := range ws.dirs.expanded {
+		if !on || abs == root {
 			continue
 		}
 		if _, cached := ws.dirs.cache[abs]; cached {
@@ -241,34 +245,102 @@ func (d *dirPane) rebuildRows(root string, changes []git.Change) {
 		}
 	}
 
-	d.rows = nil
-	var walk func(abs string, depth int)
-	walk = func(abs string, depth int) {
-		for _, e := range d.cache[abs] {
-			row := sideRow{id: e.abs, label: e.name, abs: e.abs, depth: depth}
+	var build func(abs string, depth int) []*sideRow
+	build = func(abs string, depth int) []*sideRow {
+		entries := d.cache[abs]
+		nodes := make([]*sideRow, 0, len(entries))
+		for _, e := range entries {
+			row := &sideRow{id: e.abs, label: e.name, abs: e.abs, depth: depth}
 			if e.folder {
-				// 直接读值（不存在的 key 零值即 false）；不能写成 `_, open :=`
-				// ——那是存在性，收起后 key 仍在，open 恒为 true，永远收不起
 				row.branch = true
-				row.open = d.expanded[e.abs] && d.cache[e.abs] != nil
 				if a, ok := agg[e.abs]; ok {
 					row.rank, row.count = a.rank, a.count
 				}
-				d.rows = append(d.rows, row)
-				if row.open {
-					walk(e.abs, depth+1)
+				row.kids = build(e.abs, depth+1)
+				if row.kids == nil {
+					// 空目录/尚未读取的目录必须给非 nil 切片：TreeBase 据此保留展开箭头
+					row.kids = []*sideRow{}
 				}
 			} else {
 				if a, ok := agg[e.abs]; ok {
 					row.rank = a.rank
 				}
 				row.change = byAbs[e.abs]
-				d.rows = append(d.rows, row)
+			}
+			nodes = append(nodes, row)
+		}
+		return nodes
+	}
+	d.treeRoots = build(root, 0)
+	if d.treeRoots == nil {
+		d.treeRoots = []*sideRow{}
+	}
+	d.rows = nil
+	var walk func(nodes []*sideRow)
+	walk = func(nodes []*sideRow) {
+		for _, n := range nodes {
+			row := *n
+			row.kids = nil
+			if row.branch {
+				row.open = d.expanded[row.id] && d.cache[row.id] != nil
+			}
+			d.rows = append(d.rows, row)
+			if row.branch && row.open {
+				walk(n.kids)
 			}
 		}
 	}
-	walk(root, 0)
+	walk(d.treeRoots)
 	d.rowsSig.Set(slices.Clone(d.rows))
+	if d.expandedSet == nil {
+		d.expandedSet = ui.NewSet[string]()
+	}
+	keys := make([]string, 0, len(d.expanded))
+	for abs, on := range d.expanded {
+		if on {
+			keys = append(keys, abs)
+		}
+	}
+	d.expandedSet.Replace(keys...)
+	if d.treeRootsSig == nil {
+		d.treeRootsSig = ui.NewSignalFunc([]*sideRow(nil), nil)
+	}
+	d.treeRootsSig.Set(slices.Clone(d.treeRoots))
+}
+
+// syncDirExpanded 把 TreeBase 用户开合同步回 expanded 镜像；新展开的目录
+// 触发懒加载，行模型重建后 TreeBase 的 roots 信号带出子项。
+func (ws *workspace) syncDirExpanded() {
+	d := &ws.dirs
+	if d.expandedSet == nil {
+		return
+	}
+	inSet := make(map[string]bool)
+	for _, abs := range d.expandedSet.PeekKeys() {
+		inSet[abs] = true
+	}
+	changed := false
+	var toLoad []string
+	for abs, on := range d.expanded {
+		if on && !inSet[abs] {
+			d.expanded[abs] = false
+			changed = true
+		}
+	}
+	for abs := range inSet {
+		if !d.expanded[abs] {
+			d.expanded[abs] = true
+			toLoad = append(toLoad, abs)
+			changed = true
+		}
+	}
+	if changed {
+		d.rebuildRows(ws.root, ws.changes)
+		bumpSig(&d.rev)
+		for _, abs := range toLoad {
+			ws.loadDir(abs)
+		}
+	}
 }
 
 // dirAgg 是目录聚合的改动状态。

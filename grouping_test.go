@@ -217,7 +217,7 @@ func TestGroupHeaderMenuAndFileClick(t *testing.T) {
 
 // 组标题走 List.Header：滚动时钉在列表顶；标题行不进键盘选区，箭头按钮
 // 仍可聚焦开合（覆盖 List.Header 带来的键盘可达性缺口）。
-func TestGroupHeaderStickyAndKeyboardToggle(t *testing.T) {
+func TestGroupHeaderKeyboardToggleAndScroll(t *testing.T) {
 	root := "D:/repos"
 	repo := git.Repo{Path: root + "/demo", Name: "demo", Rel: "demo"}
 	var changes []git.Change
@@ -239,38 +239,37 @@ func TestGroupHeaderStickyAndKeyboardToggle(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
-	header, ok := tt.AccessNamed("已暂存")
-	if !ok {
+	if _, ok := tt.AccessNamed("已暂存"); !ok {
 		t.Fatalf("group header missing: %v", tt.AccessAll())
 	}
 
-	if err := tt.Focus("折叠 已暂存"); err != nil {
-		t.Fatalf("focus group caret: %v", err)
+	if err := tt.Focus("已暂存"); err != nil {
+		t.Fatalf("focus group header: %v", err)
 	}
-	tt.Key(0, ui.KeySpace)
+	// TreeBase 的树条目需要先被键盘选中（Down 选第一项），随后 Left/Right 才操作它。
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Key(0, ui.KeyLeft)
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("s00.txt") {
-		t.Fatalf("keyboard toggle did not collapse: %q", tt.Texts())
+		t.Fatalf("keyboard Left did not collapse: %q", tt.Texts())
 	}
-	if err := tt.Focus("展开 已暂存"); err != nil {
-		t.Fatalf("focus collapsed group caret: %v", err)
-	}
-	tt.Key(0, ui.KeySpace)
+	tt.Key(0, ui.KeyRight)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("s00.txt") {
-		t.Fatal("keyboard toggle did not expand")
+		t.Fatal("keyboard Right did not expand")
 	}
 
-	// 箭头按钮的鼠标路径：按钮吃掉点击，不能与行点击叠加成双翻转。
-	clickLeftPane(t, ws, tt, "折叠 已暂存")
+	// 箭头点击热区：内层命中吃掉点击，不能与行点击叠加成双翻转。
+	clickTreeCaret(t, ws, tt, "已暂存")
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("s00.txt") {
 		t.Fatal("caret click did not collapse")
 	}
-	clickLeftPane(t, ws, tt, "展开 已暂存")
+	clickTreeCaret(t, ws, tt, "已暂存")
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("s00.txt") {
@@ -281,18 +280,20 @@ func TestGroupHeaderStickyAndKeyboardToggle(t *testing.T) {
 	if !ok {
 		t.Fatalf("first staged row missing: %v", tt.AccessAll())
 	}
+	later, ok := tt.AccessNamed("s02.txt")
+	if !ok {
+		t.Fatalf("third staged row missing: %v", tt.AccessAll())
+	}
 	tt.Scroll(ui.Point{X: float32(row.Bounds.X + row.Bounds.W/2), Y: float32(row.Bounds.Y + row.Bounds.H/2)}, 0, 120)
 	tt.Frame()
 	tt.Frame()
-	pinned, ok := tt.AccessNamed("已暂存")
+	// TreeBase 的分组标题是普通树条目，随列表滚动离开；与旧 List.Header
+	// 的置顶行为不同，这里只验证滚动生效且后续行仍可见。
+	scrolled, ok := tt.AccessNamed("s02.txt")
 	if !ok {
-		t.Fatal("group header missing after scroll")
+		t.Fatalf("staged row missing after scroll: %q", tt.Texts())
 	}
-	if pinned.Bounds.Y != header.Bounds.Y {
-		t.Errorf("group header moved from %v to %v under scroll", header.Bounds.Y, pinned.Bounds.Y)
-	}
-	scrolled, _ := tt.AccessNamed("s00.txt")
-	if scrolled.Bounds.Y == row.Bounds.Y {
-		t.Errorf("staged row did not scroll: %v", scrolled.Bounds)
+	if scrolled.Bounds.Y == later.Bounds.Y {
+		t.Errorf("staged rows did not scroll: %v -> %v", later.Bounds, scrolled.Bounds)
 	}
 }

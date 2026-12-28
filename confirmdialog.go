@@ -1,12 +1,9 @@
 package main
 
-import (
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-)
+import "github.com/egoist/mygo/ui"
 
 // confirmPane 是 workspace 级二次确认模态的状态：不可逆/重动作在真正执行
-// 前先落到这里，确认后才调用 onConfirm。关闭（取消/Esc/点背景）只关模态、
+// 前先落到这里，确认后才调用 onConfirm。关闭（取消/Esc）只关模态、
 // 不改任何数据。字段只在 askConfirm 写入，打开期间不变，所以模态壳只随
 // 开合重挂。
 type confirmPane struct {
@@ -15,8 +12,8 @@ type confirmPane struct {
 	confirmOptions
 }
 
-// confirmOptions 是一次确认的内容：detail 逐行等宽展示（路径/命令/后果说明），
-// confirmLabel 是动作按钮文案，danger 为真用危险色。
+// confirmOptions 是一次确认的内容：title 作为警告框标题，subtitle/detail
+// 合并成消息正文，confirmLabel 是动作按钮文案，danger 为真标为破坏性操作。
 type confirmOptions struct {
 	title        string
 	subtitle     string
@@ -60,52 +57,58 @@ func (ws *workspace) confirmAccept() {
 		return
 	}
 	fn := p.onConfirm
+	p.onConfirm = nil
 	ws.closeConfirm()
 	if fn != nil {
 		fn()
 	}
 }
 
-// confirmDialog 挂载二次确认模态。
+// acceptConfirm 由警告框按钮触发：AlertDialog 点击按钮会先置 open=false
+// 再执行 OnClick，挂载层的 Watch 可能在 OnClick 之后收尾并清空 onConfirm；
+// 动作以打开时的快照为准，保证恰好执行一次且不依赖 Watch/OnClick 的先后。
+func (ws *workspace) acceptConfirm(o confirmOptions) {
+	p := &ws.confirm
+	p.onConfirm = nil
+	if p.open {
+		ws.closeConfirm()
+	}
+	if o.onConfirm != nil {
+		o.onConfirm()
+	}
+}
+
+// confirmMessage 把副标题与逐行后果说明合成警告框消息（放弃可滚动等宽
+// 详情卡，改由框架警告框统一排版）。
+func confirmMessage(o confirmOptions) string {
+	switch {
+	case o.subtitle != "" && o.detail != "":
+		return o.subtitle + "\n" + o.detail
+	case o.subtitle != "":
+		return o.subtitle
+	default:
+		return o.detail
+	}
+}
+
+// confirmDialog 挂载二次确认模态：官方 AlertDialog，破坏性操作标
+// Destructive（默认焦点与强调色落在非破坏性的取消上），外部点击不关闭。
 func confirmDialog(ws *workspace) {
 	p := &ws.confirm
 	if p.rev == nil {
 		return
 	}
 	mountModal(p.rev, func() bool { return p.open }, ws.closeConfirm, func(open *ui.Signal[bool]) {
-		tk := appTokens()
-		label := p.confirmLabel
+		o := p.confirmOptions
+		label := o.confirmLabel
 		if label == "" {
 			label = "确认"
 		}
-		tone := tk.Text
-		if p.danger {
-			tone = tk.Danger
-		}
-		showDialog(open, dialogOptions{
-			title:    p.title,
-			subtitle: p.subtitle,
-			tone:     tone,
-			width:    520,
-			body: func() {
-				// 与错误弹窗共用正文滚动卡片：长后果说明在限高框内滚动。
-				dialogCard("confirm-detail", 320, func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
-						dialogMonoLines(p.detail, tk.FontSM, tk.Text)
-					})
-				})
-			},
-			actions: func() {
-				ui.Button("取消").OnClick(func() { open.Set(false) })
-				if p.danger {
-					ui.Button(label).Style(
-						s.Background(tk.Danger), s.BorderWidth(0), s.TextColor(tk.AccentText),
-						s.Hover(s.Background(tk.Danger.Alpha(0.88))),
-					).OnClick(func() { ws.confirmAccept() })
-				} else {
-					ui.PrimaryButton(label).OnClick(func() { ws.confirmAccept() })
-				}
-			},
-		})
+		ui.AlertDialog(open, o.title, confirmMessage(o),
+			ui.AlertButton{Label: "取消"},
+			ui.AlertButton{Label: label, Destructive: o.danger, OnClick: func() {
+				ws.acceptConfirm(o)
+			}},
+		)
 	})
 }

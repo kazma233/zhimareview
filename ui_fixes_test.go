@@ -620,32 +620,29 @@ func TestSideRowFileNameStatusColor(t *testing.T) {
 		}
 		return best
 	}
-	boundsOf := func(name string) ui.Rect {
+	rowOf := func(name string) ui.Rect {
 		for _, info := range tt.AccessAll() {
-			if info.Role == ui.RoleText && info.Name == name {
+			if info.Role == ui.RoleTreeItem && info.Name == name {
 				return info.Bounds
 			}
 		}
-		t.Fatalf("text %q missing: %q", name, tt.Texts())
+		t.Fatalf("tree row %q missing: %q", name, tt.Texts())
 		return ui.Rect{}
 	}
 	cases := []struct {
-		file, letter string
-		want         [3]uint8
+		file string
+		want [3]uint8
 	}{
-		{"m.txt", "M", [3]uint8{0xf5, 0x9e, 0x0b}}, // 明黄
-		{"d.txt", "D", [3]uint8{0xef, 0x44, 0x44}}, // 删除 红
-		{"a.txt", "A", [3]uint8{0x10, 0xb9, 0x81}}, // 新增 绿
-		{"u.txt", "U", [3]uint8{0x10, 0xb9, 0x81}}, // 未跟踪 绿
-		{"r.txt", "R", [3]uint8{0x0e, 0xa5, 0xe9}}, // 改名 蓝
+		{"m.txt", [3]uint8{0xf5, 0x9e, 0x0b}}, // 明黄
+		{"d.txt", [3]uint8{0xef, 0x44, 0x44}}, // 删除 红
+		{"a.txt", [3]uint8{0x10, 0xb9, 0x81}}, // 新增 绿
+		{"u.txt", [3]uint8{0x10, 0xb9, 0x81}}, // 未跟踪 绿
+		{"r.txt", [3]uint8{0x0e, 0xa5, 0xe9}}, // 改名 蓝
 	}
 	for _, c := range cases {
-		name, letter := boundsOf(c.file), boundsOf(c.letter)
-		if minDist(name, c.want) >= 400 {
-			t.Errorf("%s file name is not status color %v: bounds=%+v", c.file, c.want, name)
-		}
-		if minDist(letter, c.want) >= 400 {
-			t.Errorf("%s status letter is not status color %v: bounds=%+v", c.file, c.want, letter)
+		row := rowOf(c.file)
+		if minDist(row, c.want) >= 400 {
+			t.Errorf("%s row is not status color %v: bounds=%+v", c.file, c.want, row)
 		}
 	}
 }

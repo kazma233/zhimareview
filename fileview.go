@@ -70,17 +70,29 @@ func (ws *workspace) fileMainView() {
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Background(tk.Surface)).Children(func() {
 				zoomImageView(v.bitmap, &v.imgZoom, &ws.dirs.fileZoomHandle, "图片预览")
 			})
+			if v.focusPending {
+				v.focusPending = false
+				if ws.dirs.fileZoomHandle.Valid() {
+					ws.dirs.fileZoomHandle.AutoFocus()
+				}
+			}
 		case v.kind == "unsupported":
+			v.focusPending = false
 			emptyState("不支持打开该文件", "二进制内容，无法作为文本或图片预览")
 		case isMd && v.kind == "text":
+			v.focusPending = false
 			markdownPreview(v.content, &ws.mdOpts, v.mdScroll)
 		default:
 			// 官方编辑器自身可聚焦（build.go 的 Box.Focusable），但 State
-			// 没有 Focus()；用 Handle 绑住它，打开请求即可把键盘送进来
-			editor.View(v.ed).Style(s.Width(s.Fill), s.Grow(1)).Ref(&ws.dirs.fileEdHandle)
+			// 没有 Focus()；用 Handle 绑住它，打开请求即可把键盘送进来。
+			// 首次显示聚焦用 AutoFocus（布局帧生效），不在构建期直接 Focus。
+			ed := editor.View(v.ed).Style(s.Width(s.Fill), s.Grow(1)).Ref(&ws.dirs.fileEdHandle)
+			if v.focusPending {
+				v.focusPending = false
+				ed.AutoFocus()
+			}
 		}
 	})
-	ws.consumeFileFocus()
 }
 
 func isMarkdownPath(path string) bool {
@@ -150,7 +162,7 @@ func (ws *workspace) openFileAt(abs string, line int) {
 	ws.closeDiff() // 主区以最后点击的为准：打开文件即让位出 diff（否则会一直显示旧 diff）
 	// 无改动 Markdown 默认预览且只有预览一档；其他文件仍是只读源码
 	ws.mdPreview = isMarkdownPath(abs)
-	// 焦点随打开请求进内容区：落地后由 applyFile 经 consumeFileFocus 消费
+	// 焦点随打开请求进内容区：落地后由 fileMainView 构建时条件 AutoFocus 消费
 	// 旧内容区元素即将被替换：清掉焦点句柄，避免 apply 抢在旧元素上消费
 	ws.dirs.fileZoomHandle = ui.Element{}
 	ws.dirs.fileEdHandle = ui.Element{}
@@ -198,7 +210,7 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	firstLoad := ws.dirs.file.loading
 	ws.dirs.file.loading = false
 	if err != nil {
-		ws.consumeFileFocus() // 请求作废：没有可聚焦的内容
+		ws.dirs.file.focusPending = false // 请求作废：没有可聚焦的内容
 		// 连接失活（已断或 SFTP 终态丢失）：失败由断线态统一呈现，轮询
 		// 重读不逐次弹窗；已有内容的会话保留上一版，首次加载保持加载态
 		// 等重连后的重读接管（fileMainView 在断线态改显示断线提示）。
@@ -233,7 +245,9 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 				ws.dirs.file.bitmap = bmp
 			}
 		}
-		ws.consumeFileFocus()
+		if ws.dirs.file.kind != "image" {
+			ws.dirs.file.focusPending = false
+		}
 		ws.bumpMain()
 		return
 	}
@@ -255,37 +269,9 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	if isMarkdownPath(abs) {
 		ws.mdOpts.LoadImage = markdown.FileImages(dirOf(abs))
 	}
-	// 文本同样把焦点送进内容区：edHandle 绑的是官方编辑器的可聚焦元素
-	ws.consumeFileFocus()
+	// 文本同样由视图构建时条件 AutoFocus 把焦点送进编辑器
 	ws.jumpToFileLine()
 	ws.bumpMain()
-}
-
-// consumeFileFocus 消费打开请求的聚焦标志：图片聚焦缩放控件，文本聚焦
-// 编辑器元素（Handle 的绑定可在本次或下一帧建立，Focus 的 pending 语义
-// 覆盖时序）。unsupported/读取失败也消费——没有可聚焦内容，请求就此作废，
-// 免得很久之后 watch 重读恰好成功时突然抢焦点。watch 同内容重读不经过
-// 这里，不抢用户的焦点。
-func (ws *workspace) consumeFileFocus() {
-	v := ws.dirs.file
-	if v == nil || !v.focusPending {
-		return
-	}
-	switch v.kind {
-	case "":
-		return // 还没读出来，等 applyFile 后再消费
-	case "image":
-		if !ws.dirs.fileZoomHandle.Valid() {
-			return
-		}
-		ws.dirs.fileZoomHandle.Focus()
-	case "text":
-		if !ws.dirs.fileEdHandle.Valid() {
-			return
-		}
-		ws.dirs.fileEdHandle.Focus()
-	}
-	v.focusPending = false
 }
 
 // jumpToFileLine 把文件视图跳到打开请求指定的行（1 起），跳到即消费：

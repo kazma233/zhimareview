@@ -62,6 +62,24 @@ func TestTabBarRendersTabs(t *testing.T) {
 	}
 }
 
+// 关闭钮对辅助技术隐藏：读屏只看得到 tab 本身（由标签命名、选中态可选），
+// 关闭通过焦点 tab 上的 Delete/Backspace 完成，不会额外暴露关闭按钮节点。
+func TestTabBarCloseButtonHiddenFromAccessibility(t *testing.T) {
+	_, tt := tabApp(t)
+	tab, ok := tt.AccessByRole(ui.RoleTab, "标签页 projA")
+	if !ok {
+		t.Fatalf("tab role/name missing: %v", tt.AccessAll())
+	}
+	if tab.Name != "标签页 projA" {
+		t.Fatalf("tab accessible name = %q, want 标签页 projA", tab.Name)
+	}
+	for _, info := range tt.AccessAll() {
+		if strings.HasPrefix(info.Name, "关闭标签页") {
+			t.Fatalf("close button exposed to assistive technology: %q", info.Name)
+		}
+	}
+}
+
 // 点 tab 切换激活项，内容区跟着换项目（顶栏路径与扫描状态来源随之变化）。
 func TestTabBarSwitchActivates(t *testing.T) {
 	a, tt := tabApp(t)
@@ -78,12 +96,15 @@ func TestTabBarSwitchActivates(t *testing.T) {
 	}
 }
 
-// × 关闭非激活 tab：集合收缩、激活项不变。
+// 焦点在非激活 tab 上按 Delete 关闭（关闭钮对读屏隐藏，键盘是规范入口）：
+// 集合收缩、激活项不变。
 func TestTabBarCloseTab(t *testing.T) {
 	a, tt := tabApp(t)
-	if err := tt.Click("关闭标签页 sandbox"); err != nil {
-		t.Fatalf("click close: %v", err)
+	if err := tt.Focus("标签页 sandbox"); err != nil {
+		t.Fatalf("focus tab: %v", err)
 	}
+	tt.Frame()
+	tt.Key(0, ui.KeyDelete)
 	tt.Frame()
 	tt.Frame()
 	if len(a.tabs) != 1 || a.tabs[0].root != "/tmp/projA" || a.active != 0 {

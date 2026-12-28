@@ -701,6 +701,13 @@ func TestServerListRemoveKeepsOthersAndClosesNothing(t *testing.T) {
 	if !tt.HasText("移除服务器") || !tt.HasText("只删除保存的服务器配置") {
 		t.Fatalf("texts = %q, want remove confirmation copy", tt.Texts())
 	}
+	dlg, ok := tt.AccessByRole(ui.RoleAlertDialog, "移除服务器")
+	if !ok || !strings.Contains(dlg.Description, "只删除保存的服务器配置") || !strings.Contains(dlg.Description, "root@a") {
+		t.Fatalf("remove alert = %+v ok=%v, want role/name/message with target", dlg, ok)
+	}
+	if cancel, ok := tt.AccessByRole(ui.RoleButton, "取消"); !ok || !cancel.Focused {
+		t.Fatalf("cancel = %+v ok=%v, want non-destructive default focused", cancel, ok)
+	}
 	// 取消不删除，回到服务器列表
 	if err := tt.Click("取消"); err != nil {
 		t.Fatal(err)

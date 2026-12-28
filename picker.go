@@ -12,8 +12,24 @@ import (
 
 // pickView 是入口选择态：选目录按钮 + 最近目录列表（有序、可搜索、超出高度滚动）。
 func (ws *workspace) pickView() {
-	// 最近目录异步读盘，视图先于结果构建；订阅 rev 让结果落地后补列表。
-	ui.DynamicOn(ws.recentRev.Get, func(int) { ws.pickBody() })
+	// 页面骨架只构建一次；最近目录区块内部用 Show/For 跟随 rev/筛选信号，
+	// 异步读盘落地不再重建搜索框（不丢焦点/选区）。
+	ws.pickBody()
+}
+
+// recentRow 是最近目录列表的一行：序号沿用筛选后的位置，键是目录本身。
+type recentRow struct {
+	dir string
+	n   int
+}
+
+func recentRows(recent []string, query string) []recentRow {
+	matches := filterRecentDirs(recent, query)
+	rows := make([]recentRow, len(matches))
+	for i, dir := range matches {
+		rows[i] = recentRow{dir: dir, n: i + 1}
+	}
+	return rows
 }
 
 func (ws *workspace) pickBody() {
@@ -32,7 +48,10 @@ func (ws *workspace) pickBody() {
 			})
 		})
 
-		if len(ws.recent) > 0 {
+		ui.Show(func() bool {
+			ws.recentRev.Get()
+			return len(ws.recent) > 0
+		}, func() {
 			// 列表区固定宽、Grow 占剩余高度：行数超出视口在 Scroll 里滚动，
 			// 上限（50 条）由 store 层保证。标题、搜索框与滚动内容共用左右
 			// 对称的 ScrollbarGutter 内边距：右侧同一段即覆盖式滚动条槽
@@ -51,17 +70,22 @@ func (ws *workspace) pickBody() {
 					})
 				})
 				ui.ScrollView().Key("recent-scroll").Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
-					// 仅列表内容跟筛选信号重建：搜索框留在树上不丢焦点。
-					ui.DynamicOn(ws.recentFilterRev.Get, func(int) {
-						matches := filterRecentDirs(ws.recent, ws.recentQuery)
-						if len(matches) == 0 {
-							ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(12, 0)).Children(func() {
-								ui.Text("没有匹配的最近目录").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-							})
-							return
-						}
+					ui.Show(func() bool {
+						ws.recentRev.Get()
+						ws.recentFilterRev.Get()
+						return len(recentRows(ws.recent, ws.recentQuery)) == 0
+					}, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(12, 0)).Children(func() {
+							ui.Text("没有匹配的最近目录").Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+						})
+					}, func() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							for i, dir := range matches {
+							ui.For(func() []recentRow {
+								ws.recentRev.Get()
+								ws.recentFilterRev.Get()
+								return recentRows(ws.recent, ws.recentQuery)
+							}, func(r recentRow) string { return r.dir }, func(r recentRow) {
+								dir := r.dir
 								hovered := ui.NewSignal(false)
 								row := ui.Row().Group().Style(
 									s.Width(s.Fill), s.Padding(5, 12), s.Gap(6),
@@ -78,7 +102,7 @@ func (ws *workspace) pickBody() {
 									sel.Children(func() {
 										// 固定宽序号组件、内容右对齐：两位数也对齐，文字贴向路径
 										ui.Row().Style(s.Width(tk.LetterW), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-											ui.Textf("%d", i+1).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
+											ui.Textf("%d", r.n).Style(s.Font(monoFont()), s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 										})
 										// 远程项与本地同款目录行：路径是主体（换行完整展示，
 										// 辅助 tooltip 给全路径），行尾徽标标连接目标
@@ -106,12 +130,12 @@ func (ws *workspace) pickBody() {
 									})
 									rm.OnClick(func() { ws.removeRecentDir(dir) })
 								})
-							}
+							})
 						})
 					})
 				})
 			})
-		}
+		})
 
 	})
 }

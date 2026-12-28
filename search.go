@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,10 @@ type searchPane struct {
 	openSig   *ui.Signal[bool]
 	focusTick *ui.Signal[int]
 	rowsSig   *ui.Signal[[]sideRow]
+	// treeRoots 是 TreeBase 的完整结果层级树；expandedSet 与 openDirs 互为镜像
+	treeRoots    []*sideRow
+	treeRootsSig *ui.Signal[[]*sideRow]
+	expandedSet  *ui.Set[string]
 	// highlight 标记结果文本里的查询词；随 active 变化重算。
 	highlight *ui.TextHighlight
 	// nameTimerCancel 是输入防抖计时器；nameCancel/contentCancel 取消
@@ -76,7 +81,11 @@ type searchHit struct {
 // onSearchQueryChanged 是输入框 Changed 回调：即时跑名字搜索，内容搜索
 // 等回车（贵，逐键触发会拖垮大仓库）。词被删空时浮层留在原地（输入框
 // 还聚焦着），结果区回到引导提示——退出浮层是 Esc / 点遮罩的事。
-func (ws *workspace) onSearchQueryChanged() {
+func (ws *workspace) onSearchQueryChanged() { ws.onSearchQueryChangedWith(nil) }
+
+// onSearchQueryChangedWith 接受调用方的窗口上下文：处理器捕获 ui.Current 后
+// 传入，供防抖计时器使用；测试直接调用时不依赖窗口上下文。
+func (ws *workspace) onSearchQueryChangedWith(c *ui.Context) {
 	// 先记住是否已有在途/待发搜索：连续键入要防抖，空闲后的首个输入
 	// 则立即出一轮结果。
 	hadWork := ws.search.nameCancel != nil || ws.search.nameTimerCancel != nil
@@ -95,7 +104,7 @@ func (ws *workspace) onSearchQueryChanged() {
 	if ws.search.active == "" {
 		return
 	}
-	ws.scheduleNameSearch(ws.search.active, !hadWork)
+	ws.scheduleNameSearch(ws.search.active, !hadWork, c)
 }
 
 // searchDebounce 是输入搜索的防抖窗口：逐键启动 git ls-files 会在仓库多时
@@ -104,21 +113,19 @@ const searchDebounce = 80 * time.Millisecond
 
 // scheduleNameSearch 在窗口内在 UI 时钟上防抖；headless 测试没有队列，
 // 保持同步立即搜，避免测试依赖计时器。
-func (ws *workspace) scheduleNameSearch(word string, leading bool) {
-	if ws.post != nil {
-		if c := ui.Current(); c != nil {
-			// 空闲后的首个输入立即跑；连续键入复用上一轮之后的防抖窗，
-			// 不每次按键都启动 git。
-			if leading {
-				ws.runNameSearch(word)
-				return
-			}
-			ws.search.nameTimerCancel = c.After(searchDebounce, func() {
-				ws.search.nameTimerCancel = nil
-				ws.runNameSearch(word)
-			})
+func (ws *workspace) scheduleNameSearch(word string, leading bool, c *ui.Context) {
+	if ws.post != nil && c != nil {
+		// 空闲后的首个输入立即跑；连续键入复用上一轮之后的防抖窗，
+		// 不每次按键都启动 git。
+		if leading {
+			ws.runNameSearch(word)
 			return
 		}
+		ws.search.nameTimerCancel = c.After(searchDebounce, func() {
+			ws.search.nameTimerCancel = nil
+			ws.runNameSearch(word)
+		})
+		return
 	}
 	ws.runNameSearch(word)
 }
@@ -330,9 +337,6 @@ func boundText(text string, start, capRunes int) string {
 func searchContentLabel(line int, text string, matchStart, matchEnd, depth int) string {
 	prefix := fmt.Sprintf("%d ", line)
 	c := ui.Current()
-	if c == nil {
-		return prefix + text
-	}
 	tk := appTokens()
 	avail := searchDialogWidthFor(c.Size().Get().Width) - 2*tk.ScrollbarGutter
 	if depth > 0 {
@@ -432,12 +436,74 @@ func (ws *workspace) refreshSearchRows() {
 	if ws.search.rowsSig == nil {
 		return
 	}
+	if ws.search.expandedSet == nil {
+		ws.search.expandedSet = ui.NewSet[string]()
+	}
+	if ws.search.treeRootsSig == nil {
+		ws.search.treeRootsSig = ui.NewSignalFunc([]*sideRow(nil), nil)
+	}
 	hits := ws.activeSearchHits()
 	if ws.search.active == "" || len(hits) == 0 {
+		ws.search.treeRoots = nil
+		ws.search.treeRootsSig.Set(nil)
+		ws.search.expandedSet.Replace()
 		ws.search.rowsSig.Set(nil)
 		return
 	}
-	ws.search.rowsSig.Set(buildSearchRows(hits, ws.search.openDirs))
+	ws.search.treeRoots = buildSearchTree(hits)
+	ws.search.treeRootsSig.Set(slices.Clone(ws.search.treeRoots))
+	var keys []string
+	collectSearchBranchIDs(ws.search.treeRoots, func(id string) {
+		open := true
+		if v, seen := ws.search.openDirs[id]; seen {
+			open = v
+		}
+		if open {
+			keys = append(keys, id)
+		}
+	})
+	ws.search.expandedSet.Replace(keys...)
+	ws.search.rowsSig.Set(flattenSearchRows(ws.search.treeRoots, ws.search.openDirs, 0))
+}
+
+// syncSearchExpanded 把 TreeBase 用户开合同步回 openDirs；模型只需更新拍平行，
+// 树结构本身未变，TreeBase 已按集合裁剪可见行。
+func (ws *workspace) syncSearchExpanded() {
+	s := &ws.search
+	if s.expandedSet == nil {
+		return
+	}
+	inSet := make(map[string]bool)
+	for _, id := range s.expandedSet.PeekKeys() {
+		inSet[id] = true
+	}
+	if s.openDirs == nil {
+		s.openDirs = map[string]bool{}
+	}
+	changed := false
+	collectSearchBranchIDs(s.treeRoots, func(id string) {
+		open := true
+		if v, seen := s.openDirs[id]; seen {
+			open = v
+		}
+		if want := inSet[id]; open != want {
+			s.openDirs[id] = want
+			changed = true
+		}
+	})
+	if changed {
+		s.rowsSig.Set(flattenSearchRows(s.treeRoots, s.openDirs, 0))
+	}
+}
+
+func collectSearchBranchIDs(nodes []*sideRow, fn func(string)) {
+	for _, n := range nodes {
+		if !n.branch {
+			continue
+		}
+		fn(n.id)
+		collectSearchBranchIDs(n.kids, fn)
+	}
 }
 
 // searchStatus 是结果区在无列表可显示时的文案；返回 show=false 表示显示列表。
@@ -593,8 +659,10 @@ func (ws *workspace) searchOverlay() {
 			}
 		})
 		ui.Dialog(dlg, func(panel ui.Element) {
+			panel.Label("全局搜索")
+			panel.OverlayShortcut(ui.Cmd|ui.Shift, ui.KeyF, func() { ws.openSearch() })
 			panel.Style(s.MaxWidth(func() float32 {
-				return dialogPanelWidth(searchDialogWidthFor(ui.Current().Size().Get().Width))
+				return dialogPanelWidthFor(searchDialogWidthFor(ui.Current().Size().Get().Width), tk.Space(5))
 			}))
 			ui.Column().Style(
 				s.Width(func() float32 {
@@ -618,7 +686,7 @@ func (ws *workspace) searchOverlay() {
 					inp.Key("global-search")
 					inp.OnChange(func() {
 						ws.search.query = query.Peek()
-						ws.onSearchQueryChanged()
+						ws.onSearchQueryChangedWith(ui.Current())
 					})
 					inp.OnSubmit(func() {
 						ws.runContentSearch()
@@ -667,11 +735,11 @@ func ensureChild(n *searchTreeNode, name, abs string, dir bool) *searchTreeNode 
 	return c
 }
 
-// buildSearchRows 把命中条目组织成目录层级树并拍平为侧栏行：命中文件的
-// 父目录链是 branch 行（默认展开，点击可折叠），文件嵌在各自目录下；
-// 文件名命中是叶子，内容命中把文件变成 branch、命中行是它的子叶子。
-// open 记录 branch 的折叠状态（缺省=展开），点击 branch 行时翻转。
-func buildSearchRows(hits []searchHit, open map[string]bool) []sideRow {
+// buildSearchTree 把命中条目组织成完整目录层级树（不按折叠态裁剪）：
+// 命中文件的父目录链是 branch 行，文件嵌在各自目录下；文件名命中是叶子，
+// 内容命中把文件变成 branch、命中行是它的子叶子。TreeBase 用展开集合裁剪
+// 可见行；buildSearchRows/flattenSearchRows 供列表语义与测试复用。
+func buildSearchTree(hits []searchHit) []*sideRow {
 	root := &searchTreeNode{children: map[string]*searchTreeNode{}}
 	for i := range hits {
 		h := &hits[i]
@@ -708,15 +776,12 @@ func buildSearchRows(hits []searchHit, open map[string]bool) []sideRow {
 		file := ensureChild(node, name, h.abs, false)
 		file.lines = append(file.lines, h)
 	}
-	var rows []sideRow
-	flattenSearchNode(root, 0, open, &rows)
-	return rows
+	return searchTreeNodes(root, 0)
 }
 
-// flattenSearchNode 深度优先拍平一层：目录在文件前，各自按名字排序。
-// 目录孩子在拍平前做单链压缩（compactDirChain）：只有一条目录孩子的纯
-// 过路段合并成一行（a/b/c），含命中文件或分叉的目录才单独 branch。
-func flattenSearchNode(n *searchTreeNode, depth int, open map[string]bool, rows *[]sideRow) {
+// searchTreeNodes 把 searchTreeNode 的一层孩子按「目录在前、文件在后，各自
+// 按名字排序」转成 sideRow 节点树；目录链压缩沿用 compactDirChain。
+func searchTreeNodes(n *searchTreeNode, depth int) []*sideRow {
 	var dirs, files []*searchTreeNode
 	for _, c := range n.children {
 		if c.dir {
@@ -727,27 +792,83 @@ func flattenSearchNode(n *searchTreeNode, depth int, open map[string]bool, rows 
 	}
 	sort.Slice(dirs, func(i, j int) bool { return dirs[i].name < dirs[j].name })
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
+	nodes := make([]*sideRow, 0, len(dirs)+len(files))
 	for _, c := range dirs {
 		if c.repo {
-			// 仓库锚：branch 行不压缩，整个仓库的子树在它下面
-			appendBranch(c.abs, c.name, depth, false, open, rows, func() {
-				flattenSearchNode(c, depth+1, open, rows)
-			})
+			node := &sideRow{id: c.abs, label: c.name, depth: depth, branch: true, kids: searchTreeNodes(c, depth+1)}
+			nodes = append(nodes, node)
 			continue
 		}
 		if c.nameHit {
-			// 目录名命中：独立成行（段名），子层照常展开
-			appendBranch(c.abs, c.name, depth, true, open, rows, func() {
-				flattenSearchNode(c, depth+1, open, rows)
-			})
+			node := &sideRow{id: c.abs, label: c.name, depth: depth, branch: true, nameHit: true, kids: searchTreeNodes(c, depth+1)}
+			nodes = append(nodes, node)
 			continue
 		}
 		label, terminal := compactDirChain(c)
-		appendDirBranch(label, terminal, depth, open, rows)
+		node := &sideRow{id: terminal.abs, label: label, depth: depth, branch: true, nameHit: terminal.nameHit, kids: searchTreeNodes(terminal, depth+1)}
+		nodes = append(nodes, node)
 	}
 	for _, c := range files {
-		appendFileNode(c, depth, open, rows)
+		h := c.leaf
+		if h == nil && len(c.lines) > 0 {
+			h = c.lines[0]
+		}
+		letter, rank := "", 0
+		if h != nil && h.code != "" {
+			letter, rank = statusRank(h.code, h.section)
+		}
+		if len(c.lines) == 0 {
+			nodes = append(nodes, &sideRow{id: c.abs, label: c.name, depth: depth, letter: letter, rank: rank})
+			continue
+		}
+		branch := &sideRow{id: c.abs, label: c.name, depth: depth, branch: true}
+		for _, hit := range c.lines {
+			line, text, ms, me, rowDepth := hit.line, hit.text, hit.matchStart, hit.matchEnd, depth+1
+			branch.kids = append(branch.kids, &sideRow{
+				id: fmt.Sprintf("%s:%d", hit.abs, line),
+				// 静态 label 是有界预览（a11y/typeahead），视觉文本由 labelLive
+				// 按当前浮层宽度排版，避免超长行在行模型与无障碍树里被整行复制。
+				label: fmt.Sprintf("%d %s", line, boundText(text, 0, searchRowLabelMaxRunes)),
+				labelLive: func(depth int) string {
+					return searchContentLabel(line, text, ms, me, depth)
+				},
+				depth: rowDepth,
+			})
+		}
+		nodes = append(nodes, branch)
 	}
+	return nodes
+}
+
+// flattenSearchRows 按折叠状态把节点树拍平为侧栏行（测试与旧列表语义复用）。
+func flattenSearchRows(nodes []*sideRow, open map[string]bool, depth int) []sideRow {
+	var rows []sideRow
+	for _, n := range nodes {
+		row := *n
+		row.depth = depth
+		row.open = false
+		if row.branch {
+			expanded := true
+			if v, seen := open[row.id]; seen {
+				expanded = v
+			}
+			row.open = expanded
+			row.kids = nil
+			rows = append(rows, row)
+			if expanded {
+				rows = append(rows, flattenSearchRows(n.kids, open, depth+1)...)
+			}
+			continue
+		}
+		row.kids = nil
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// buildSearchRows 保留原拍平接口：供测试与需要扁平行集的调用方使用。
+func buildSearchRows(hits []searchHit, open map[string]bool) []sideRow {
+	return flattenSearchRows(buildSearchTree(hits), open, 0)
 }
 
 // compactDirChain 沿纯目录单链合并名字：链上没有命中文件、没有分叉、
@@ -768,85 +889,6 @@ func compactDirChain(c *searchTreeNode) (string, *searchTreeNode) {
 		node = only
 	}
 	return label, node
-}
-
-// appendDirBranch 追加一条压缩后的目录 branch（label 如 a/b/c），展开时
-// 带出链尾的孩子：文件与下一层目录链（分叉处各自的链继续压缩）。
-func appendDirBranch(label string, terminal *searchTreeNode, depth int, open map[string]bool, rows *[]sideRow) {
-	appendBranch(terminal.abs, label, depth, terminal.nameHit, open, rows, func() {
-		var subdirs, subfiles []*searchTreeNode
-		for _, c := range terminal.children {
-			if c.dir {
-				subdirs = append(subdirs, c)
-			} else {
-				subfiles = append(subfiles, c)
-			}
-		}
-		sort.Slice(subdirs, func(i, j int) bool { return subdirs[i].name < subdirs[j].name })
-		sort.Slice(subfiles, func(i, j int) bool { return subfiles[i].name < subfiles[j].name })
-		for _, d := range subdirs {
-			if d.nameHit {
-				appendBranch(d.abs, d.name, depth+1, true, open, rows, func() {
-					flattenSearchNode(d, depth+2, open, rows)
-				})
-				continue
-			}
-			l2, t2 := compactDirChain(d)
-			appendDirBranch(l2, t2, depth+1, open, rows)
-		}
-		for _, f := range subfiles {
-			appendFileNode(f, depth+1, open, rows)
-		}
-	})
-}
-
-// appendFileNode 追加一个文件节点：名字命中是叶子；内容命中是 branch
-// （文件名），其子叶子是各命中行（行号 + 行原文）。
-func appendFileNode(f *searchTreeNode, depth int, open map[string]bool, rows *[]sideRow) {
-	// git 状态：改动文件行显示状态字母与状态色（diff列表模式的搜索结果）
-	h := f.leaf
-	if h == nil && len(f.lines) > 0 {
-		h = f.lines[0]
-	}
-	letter, rank := "", 0
-	if h != nil && h.code != "" {
-		letter, rank = statusRank(h.code, h.section)
-	}
-	if len(f.lines) == 0 {
-		*rows = append(*rows, sideRow{id: f.abs, label: f.name, depth: depth, letter: letter, rank: rank})
-		return
-	}
-	appendBranch(f.abs, f.name, depth, false, open, rows, func() {
-		for _, h := range f.lines {
-			// 内容行不按固定字数预截断：labelLive 按当前浮层实际可用宽度
-			// 排版，超出时分摊到行尾省略号并保证命中高亮留在可见范围。
-			line, text, ms, me, rowDepth := h.line, h.text, h.matchStart, h.matchEnd, depth+1
-			*rows = append(*rows, sideRow{
-				id: fmt.Sprintf("%s:%d", h.abs, line),
-				// 静态 label 是有界预览（a11y/typeahead），视觉文本由 labelLive
-				// 按当前浮层宽度排版，避免超长行在行模型与无障碍树里被整行复制。
-				label: fmt.Sprintf("%d %s", line, boundText(text, 0, searchRowLabelMaxRunes)),
-				labelLive: func() string {
-					return searchContentLabel(line, text, ms, me, rowDepth)
-				},
-				depth: rowDepth,
-			})
-		}
-	})
-	_ = letter
-	_ = rank
-}
-
-// appendBranch 追加一条 branch 行并按展开状态执行子层构建。
-func appendBranch(id, label string, depth int, nameHit bool, open map[string]bool, rows *[]sideRow, children func()) {
-	expanded := true
-	if v, seen := open[id]; seen {
-		expanded = v
-	}
-	*rows = append(*rows, sideRow{id: id, label: label, depth: depth, branch: true, nameHit: nameHit})
-	if expanded {
-		children()
-	}
 }
 
 // renderSearchResults 渲染搜索结果树（浮层的结果区）。branch 行点击折叠/
@@ -872,9 +914,17 @@ func (ws *workspace) renderSearchResults() {
 		},
 	}
 	ws.search.highlight = hl
-	list := treeList(&ws.search.selList, "search-list", ws.search.rowsSig, ws.search.rowsSig.Peek, func(sr sideRow, r ui.ListRow) {
-		sideRowView(r, sr, func() bool { return sr.id == ws.openFileID() }, func() {}, nil, hl)
-	}, func(sr sideRow) { ws.openSearchRow(sr) })
+	if ws.search.expandedSet == nil {
+		ws.search.expandedSet = ui.NewSet[string]()
+	}
+	ui.Watch(func() string { return setKeySignature(ws.search.expandedSet) }, func(string, string) {
+		ws.syncSearchExpanded()
+	})
+	list := sideTree(&ws.search.selList, "search-list", "搜索结果", func() []*sideRow {
+		return ws.search.treeRootsSig.Get()
+	}, ws.search.expandedSet, func() []sideRow { return ws.search.rowsSig.Peek() }, func(sr *sideRow, tr ui.TreeRow) {
+		sideTreeRowView(tr, sr, func() bool { return ws.isOpenFile(sr.id) }, nil, hl)
+	}, func(sr *sideRow) { ws.openSearchRow(*sr) })
 	list.Hidden(func() bool {
 		ws.search.rev.Get()
 		_, _, show := ws.searchStatus()

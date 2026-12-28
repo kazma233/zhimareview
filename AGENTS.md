@@ -1,6 +1,6 @@
 # AGENTS.md
 
-zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v1.0.0-beta.16（go.mod 固定）。
+zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v1.0.0-beta.17（go.mod 固定）。
 
 ## 通用
 
@@ -12,7 +12,7 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 
 ## 项目约束
 
-- **线程模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 signal 驱动局部重建；**帧内同步调用窗口 API（如 `SetTitle`）必然死锁**。后台 goroutine 一律经 `post`（= `win.Update`）回主线程，落地后 bump 对应视图信号；`App.Path` 线程安全。
+- **线程模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 signal 驱动局部重建；MyGo API 可从任意 goroutine 调用——主线程上直接执行，其他 goroutine 的调用会投递到主线程并同步等待结果（不要在持有主线程也要获取的锁时调用；帧内直接调用窗口 API 如 `SetTitle` 是安全的）。后台数据更新一律经 `post`（= `win.Update`）回主线程，落地后 bump 对应视图信号；`App.Path` 线程安全。
 - **挂载契约**：布局内容必须在 `Children` 闭包内创建，闭包外的元素不会挂到该父节点；`ui.Dialog`、`ToastViewportBase` 等 layer 注册 API 在 view 顶层调用，由框架 layer 承载，不属于布局挂载。
 - **有状态控件**（Tabs/Segmented/TextInput/Split/两棵树）构建前统一 `.Key(...)`；输入/选择等高频状态存 `ui.Signal`，不 bump 整页，避免丢焦点与滚动位置。
 - **editor 生命周期**：beta.11 起统一/分栏切换复用同一 `DiffState`，框架负责重挂绘制；内容变化仍换新的 `DiffState`，用来重置滚动、展开等会话状态。

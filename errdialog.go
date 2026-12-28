@@ -48,7 +48,7 @@ func (ws *workspace) recordErr(title, body string) {
 // （只在错误产生时写一次，不在弹窗重绘里重复写）并更新未读标记。
 func (ws *workspace) recordError(title, body string, open bool) {
 	id := applog.RandomID()
-	ws.err = &errInfo{title: title, body: body, id: id, at: time.Now()}
+	ws.err = &errInfo{title: title, body: body, id: id, at: ws.nowTime()}
 	ws.errOpen = open
 	ws.errSeen = !open
 	ws.syncErrOpen()
@@ -97,7 +97,7 @@ func (ws *workspace) errCopyText() string {
 	b.WriteString(ws.err.id)
 	if ws.err.at.IsZero() {
 		b.WriteString("\n时间: ")
-		b.WriteString(time.Now().Format(time.RFC3339))
+		b.WriteString(ws.nowTime().Format(time.RFC3339))
 	} else {
 		b.WriteString("\n时间: ")
 		b.WriteString(ws.err.at.Format(time.RFC3339))

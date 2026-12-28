@@ -316,10 +316,11 @@ func (ws *workspace) refreshOnDemand() {
 	if ws.conn.down() {
 		return
 	}
-	if time.Since(ws.lastRefresh) < refreshThrottle {
+	now := ws.nowTime()
+	if now.Sub(ws.lastRefresh) < refreshThrottle {
 		return
 	}
-	ws.lastRefresh = time.Now()
+	ws.lastRefresh = now
 	ws.refreshModel()
 }
 

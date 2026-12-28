@@ -210,7 +210,6 @@ type diffPane struct {
 	// 点击聚焦），打开请求借此把键盘焦点送进内容区；focusPending 标记
 	// 这次打开还没落过焦点（watch 同内容重读不重复抢）
 	zoomHandle   ui.Element
-	edEl         ui.Element
 	focusPending bool
 	// fromDir 标记是否目录列表入口打开：目录入口的 diff 在改动消失后
 	// 可回落只读查看；diff 列表入口打开的 diff 直接关闭
@@ -295,7 +294,6 @@ func (ws *workspace) openDiffAs(v git.Change, line int) {
 	// 列，文本给官方 diff 编辑器）
 	ws.diffv.focusPending = true
 	ws.diffv.zoomHandle = ui.Element{}
-	ws.diffv.edEl = ui.Element{}
 	// 主区立即切到新会话的加载态：头部与内容区先过去，加载动画居中，
 	// 不再停留在上一个文件等落地（远程 RTT 下是秒级空窗）。主区只跟
 	// mainRev 重建，这里的切换必须 bump 它
@@ -358,7 +356,7 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	// 分区决定写能力（staged 只读无还原），不能随内容比对跳过：暂存/取消
 	// 暂存或外部改变分区后两侧文本可能碰巧相同（HEAD→工作区 与 HEAD→
 	// index 同为一份内容），能力仍须跟着新分区走
-	ws.diffv.ed.HunkActions = v.Section != "staged"
+	hunkActions := v.Section != "staged"
 	// 两侧内容没变（watch 重读）：不动已建缓冲与解码结果——滚动、展开态
 	// 与图片都属于已打开的会话，重复重建会让界面持续闪烁。只对同一会话
 	// 的重读生效（身份用 fileID，含分区：同文件 staged/unstaged 并存时
@@ -366,11 +364,17 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	// loading 永不清、视图停在加载动画
 	if ws.diffv.sides != nil && !ws.diffv.loading && fileID(*ws.diffv.open) == fileID(v) &&
 		sidesContentEqual(ws.diffv.sides, sides) {
+		// 修改已挂载 DiffState 的选项后必须 Refresh 才会重排动作条；分区翻转
+		// 但两侧文本相同时仍要让只读/可还原能力生效
+		if ws.diffv.ed != nil && ws.diffv.ed.HunkActions != hunkActions {
+			ws.diffv.ed.HunkActions = hunkActions
+			ws.diffv.ed.Refresh()
+		}
 		return
 	}
 	// 内容变化换一个新的 DiffState：滚动、展开、选区都属于旧内容，
 	// 新内容从默认态展示。框架已支持换缓冲复用状态，这里是要显式重置。
-	ws.diffv.ed = &editor.DiffState{HunkActions: v.Section != "staged", ExpandUnchanged: ws.diffPrefs().Expand}
+	ws.diffv.ed = &editor.DiffState{HunkActions: hunkActions, ExpandUnchanged: ws.diffPrefs().Expand}
 	ws.diffv.sides = sides
 	ws.diffv.loading = false
 	ws.diffv.bitmapOld = nil
@@ -400,7 +404,7 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 		}
 		// 只有真的渲染出图片才有可聚焦的内容：两侧都解码失败时请求作废，
 		// 免得遗留的 pending 在之后别的会话上突然生效
-		if takeFocus {
+		if takeFocus && (ws.diffv.bitmapOld != nil || ws.diffv.bitmapNew != nil) {
 			ws.diffv.focusPending = true
 		}
 		// 主区只跟 mainRev 重建（diffv.rev 无订阅者）：二进制落地不 bump
@@ -911,7 +915,20 @@ func (ws *workspace) diffView() {
 			// 布局在渲染帧统一落值：切换偏好即帧内生效，也免去在切换
 			// 控件处逐视图回写
 			ws.diffv.ed.Layout = diffLayout(ws.diffPrefs().Layout)
-			editor.DiffView(ws.diffv.ed).Style(style.Width(style.Fill), style.Grow(1)).Ref(&ws.diffv.edEl)
+			editor.DiffView(ws.diffv.ed).Style(style.Width(style.Fill), style.Grow(1))
+			if ws.diffv.focusPending {
+				// DiffView 返回的根 Box 不可聚焦，内部两侧编辑器元素也不暴露给
+				// 应用，无法用 Element.AutoFocus 直达；用官方 DiffState.Focus 把
+				// 焦点交给活动侧编辑器，排到本帧布局完成后（与 AutoFocus 同时机），
+				// 避免构建期对尚未布局的元素调用 Element.Focus 失效。
+				ui.AfterFrame(func() {
+					if !ws.diffv.focusPending {
+						return
+					}
+					ws.diffv.focusPending = false
+					ws.diffv.ed.Focus()
+				})
+			}
 			// 搜索结果定位排在 diff 构建之后：等这一帧量好视口与行高，
 			// AfterFrame 里再按真实几何滚动一次
 			if ws.diffv.jumpLine > 0 {
@@ -923,26 +940,6 @@ func (ws *workspace) diffView() {
 			}
 		}
 	})
-	ws.consumeDiffFocus()
-}
-
-// consumeDiffFocus 在视图建好后把焦点送进内容区：图片给缩放控件，文本给
-// 活动侧编辑器。打开请求可能早于视图构建，因此延后到这里消费。
-func (ws *workspace) consumeDiffFocus() {
-	if !ws.diffv.focusPending {
-		return
-	}
-	if ws.diffv.sides != nil && ws.diffv.sides.binary {
-		if !ws.diffv.zoomHandle.Valid() {
-			return
-		}
-		ws.diffv.zoomHandle.Focus()
-	} else if ws.diffv.ed.New != nil && ws.diffv.edEl.Valid() {
-		ws.diffv.ed.Focus()
-	} else {
-		return
-	}
-	ws.diffv.focusPending = false
 }
 
 // binaryDiffView 是二进制 diff 的内容区：图片扩展名时旧/新两侧并排对比
@@ -1001,6 +998,12 @@ func (ws *workspace) binaryDiffView(tk tokens) {
 		}
 		if newOk {
 			side("新版", ws.diffv.bitmapNew, sides.binNew, newHandle)
+		}
+		// 打开请求把焦点落到实际渲染出的图片列；AutoFocus 在本帧布局后生效，
+		// watch 同内容重读已早退、不会重新请求
+		if ws.diffv.focusPending && ws.diffv.zoomHandle.Valid() {
+			ws.diffv.focusPending = false
+			ws.diffv.zoomHandle.AutoFocus()
 		}
 	})
 }
