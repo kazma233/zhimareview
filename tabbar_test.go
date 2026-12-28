@@ -133,7 +133,7 @@ func TestTabTitleAndTooltip(t *testing.T) {
 		t.Fatalf("title = %q, want projA", ws.tabTitle())
 	}
 	tip := ws.tabTooltip()
-	for _, want := range []string{"/tmp/projA", "2 个仓库", "3 处改动"} {
+	for _, want := range []string{"/tmp/projA", "2 个仓库", "3 个变更"} {
 		if !strings.Contains(tip, want) {
 			t.Fatalf("tooltip %q missing %q", tip, want)
 		}

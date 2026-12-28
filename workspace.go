@@ -227,7 +227,7 @@ func newWorkspace(app *application) *workspace {
 		},
 		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), focusTick: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList()},
 		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
-		fetchAll:     fetchAllPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false)},
+		fetchAll:     fetchAllPane{rev: ui.NewSignal(0)},
 		dirPick:      dirPicker{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), listRev: ui.NewSignal(0), navRev: ui.NewSignal(0), fs: fsx.NewLocal(), textSig: ui.NewSignal(""), sel: ui.NewSignal("")},
 		connect:      connectPane{rev: ui.NewSignal(0), openRev: ui.NewSignal(0)},
 		servers:      serverPane{rev: ui.NewSignal(0), openRev: ui.NewSignal(0), listRev: ui.NewSignal(0)},
@@ -395,7 +395,7 @@ func (ws *workspace) tabTooltip() string {
 	if ws.mode != "work" {
 		return "新标签页 · 未选择目录"
 	}
-	body := fmt.Sprintf("%s\n%d 个仓库 · %d 处改动", ws.root, len(ws.repos), len(ws.changes))
+	body := fmt.Sprintf("%s\n%d 个仓库 · %d 个变更", ws.root, len(ws.repos), len(ws.changes))
 	if ws.err != nil {
 		body += "\n错误：" + ws.err.title
 	}

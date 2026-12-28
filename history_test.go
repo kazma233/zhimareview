@@ -149,8 +149,11 @@ func TestPullRepoFailureKeepsError(t *testing.T) {
 	if len(ws.projects.busy) != 0 {
 		t.Errorf("busy = %v, want cleared", ws.projects.busy)
 	}
-	if !strings.Contains(ws.errText(), "pull 失败") {
-		t.Errorf("errText = %q, want pull failure to survive the rescan", ws.errText())
+	if got := ws.repoOpError(ws.activeRepo); !strings.Contains(got, "pull 失败") {
+		t.Errorf("repoOpError = %q, want pull failure to survive the rescan", got)
+	}
+	if ws.errOpen {
+		t.Error("pull failure must show via card error icon, not an error dialog")
 	}
 	// 分叉 pull 失败后本地工作区不被改动
 	if _, err := os.Stat(filepath.Join(work, "remote.txt")); !os.IsNotExist(err) {
@@ -238,7 +241,7 @@ func TestHistoryRemoteControls(t *testing.T) {
 	ws.hist.loading = true // 阻止渲染帧触发真实 git 读取
 
 	tt := newWorkspaceTester(ws, 1180, 800)
-	for _, label := range []string{"项目", "a", "fetch", "pull", "全部 fetch", "合并提交", "刷新", "main", "↑2 ↓3"} {
+	for _, label := range []string{"项目", "a", "fetch", "pull", "全部 fetch", "合并提交", "刷新", "main", "↓3 ↑2"} {
 		if !tt.HasText(label) {
 			t.Errorf("texts = %q, want %q", tt.Texts(), label)
 		}
@@ -452,8 +455,8 @@ func TestBranchStatusParts(t *testing.T) {
 		{git.BranchStatus{Branch: "main", Upstream: "origin/main"}, "main", ""},
 		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2}, "main", "↑2"},
 		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Behind: 3}, "main", "↓3"},
-		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3}, "main", "↑2 ↓3"},
-		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Gone: true, Ahead: 2}, "main", "上游已删除"},
+		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3}, "main", "↓3 ↑2"},
+		{git.BranchStatus{Branch: "main", Upstream: "origin/main", Gone: true, Ahead: 2}, "main", ""},
 	}
 	for _, tc := range cases {
 		branch, track := branchStatusParts(tc.st)
@@ -488,7 +491,7 @@ func TestProjectCardsShowBranchAndSelect(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	for _, want := range []string{"项目", "demo-repo", "other-repo", "third-repo",
-		"transfer_data_app_refresh", "↑1 ↓2", "main", "feature/login", "↑3", "1 处改动"} {
+		"transfer_data_app_refresh", "↓2 ↑1", "main", "feature/login", "↑3", "1 个变更"} {
 		if !tt.HasText(want) {
 			t.Errorf("texts = %q, want %q", tt.Texts(), want)
 		}

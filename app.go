@@ -456,7 +456,6 @@ func (a *application) view() {
 				}
 				k.ws.view()
 				errDialog(k.ws)
-				fetchAllDialog(k.ws)
 			})
 		})
 	})

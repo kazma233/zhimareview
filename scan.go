@@ -269,7 +269,7 @@ func firstRepoWithChanges(found []git.Repo, changes []git.Change) string {
 
 // refresh 是顶栏刷新按钮：重扫当前根目录，并让提交历史失效（在历史页
 // 立即重读，不在则等进入页面再加载）；同时重读分支状态并清空已结束的
-// 远程操作结果（失败徽标/批量 fetch 结果）。在途远程操作不取消。
+// 远程操作失败记录（项目名右侧错误图标消失）。在途远程操作不取消。
 // 断线态下刷新的语义是重新拉取 = 先重连（用户决策）：读取的前提是连接。
 func (ws *workspace) refresh() {
 	if ws.scanning {
@@ -279,7 +279,7 @@ func (ws *workspace) refresh() {
 		ws.reconnectManually()
 		return
 	}
-	ws.projects.clearResults(ws.fetchAll.running)
+	ws.projects.clearResults()
 	ws.refreshModel()
 }
 

@@ -63,29 +63,29 @@ func TestFetchAllStreamsProgress(t *testing.T) {
 	}
 }
 
-// 运行中再次点「全部 fetch」只重开模态，不重启 fetch、不重置进度。
-func TestFetchAllReopensProgressWhileRunning(t *testing.T) {
+// 全部 fetch 运行中不重入、不启动第二轮：调用直接返回，进度保持不变。
+func TestFetchAllWhileRunningIsNoop(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "/root"
 	repos := []git.Repo{{Path: "/root/a", Name: "a", Rel: "a"}}
 	ws.repos = repos
 	ws.fetchAll.start(repos)
-	ws.fetchAll.open = false
 	ws.fetchAll.done = 1
 	ws.fetchAll.items[0].state = fetchOK
 
 	ws.fetchAllRepos()
 
-	if !ws.fetchAll.open || !ws.fetchAll.running {
-		t.Fatalf("reopen = open %v running %v, want both true", ws.fetchAll.open, ws.fetchAll.running)
+	if !ws.fetchAll.running {
+		t.Fatal("running flag cleared unexpectedly")
 	}
 	if ws.fetchAll.done != 1 || len(ws.fetchAll.items) != 1 || ws.fetchAll.items[0].state != fetchOK {
-		t.Fatalf("progress reset on reopen: %+v", ws.fetchAll)
+		t.Fatalf("running fetch was reset: %+v", ws.fetchAll)
 	}
 }
 
-// 全部 fetch：进度落到模态，坏 remote 的错误留在模态里，不另开错误弹窗。
+// 全部 fetch：并发拉取、失败落到各仓库 opErr（项目名右侧图标 hover），
+// 不弹模态也不弹错误弹窗；历史照常失效重载。
 func TestFetchAllReposAggregatesErrors(t *testing.T) {
 	repos, work := fetchAllFixture(t)
 	ws := newWorkspace(nil)
@@ -100,25 +100,27 @@ func TestFetchAllReposAggregatesErrors(t *testing.T) {
 	if ws.fetchAll.running {
 		t.Error("fetchAll.running must be cleared after completion")
 	}
-	if !ws.fetchAll.open {
-		t.Error("progress modal must stay open with the result")
-	}
 	if ws.fetchAll.done != 3 || ws.fetchAll.failed != 1 {
 		t.Errorf("progress = %d done / %d failed, want 3/1", ws.fetchAll.done, ws.fetchAll.failed)
 	}
-	if ws.errOpen {
-		t.Error("fetch failures must stay in the progress modal, not open the error dialog")
-	}
-	if !ws.errSeen {
-		t.Error("failures shown in the progress modal must count as read (no red dot)")
-	}
-	if !strings.Contains(ws.errText(), "fetch 失败 1/3") || !strings.Contains(ws.errText(), "bad") {
-		t.Errorf("errText = %q, want one named failure out of three", ws.errText())
+	if ws.err != nil || ws.errOpen {
+		t.Fatalf("fetch failures must not open error dialog: err=%+v open=%v", ws.err, ws.errOpen)
 	}
 	if len(ws.hist.commits) == 0 {
 		t.Error("commits must be reloaded after fetch all")
 	}
-	// 完整 git 错误留在进度项里，供模态展开
+	bad := repos[2].Path
+	if got := ws.projects.opErr[bad]; !strings.Contains(got, "fetch 失败") || !strings.Contains(got, "missing.git") {
+		t.Errorf("bad repo opErr = %q, want fetch failure with git error", got)
+	}
+	if got := ws.repoOpError(bad); !strings.Contains(got, "missing.git") {
+		t.Errorf("repoOpError(bad) = %q, want git error", got)
+	}
+	for _, r := range repos[:2] {
+		if got := ws.projects.opErr[r.Path]; got != "" {
+			t.Errorf("ok repo %s opErr = %q, want empty (no 完成/成功提示)", r.Path, got)
+		}
+	}
 	if it := ws.fetchAll.items[2]; it.state != fetchFailed || !strings.Contains(it.err, "missing.git") {
 		t.Errorf("bad item = %+v, want failed with git error", it)
 	}
@@ -138,8 +140,8 @@ func TestFetchAllPaneTracksProgress(t *testing.T) {
 	repos := []git.Repo{{Path: "/a", Name: "a"}, {Path: "/b", Name: "b"}}
 	var f fetchAllPane
 	f.start(repos)
-	if !f.open || !f.running || f.done != 0 || len(f.items) != 2 {
-		t.Fatalf("start = %+v, want open/running with two waiting items", f)
+	if !f.running || f.done != 0 || len(f.items) != 2 {
+		t.Fatalf("start = %+v, want running with two waiting items", f)
 	}
 	f.markStart("/a")
 	if f.items[0].state != fetchRunning {
@@ -163,13 +165,10 @@ func TestFetchAllPaneTracksProgress(t *testing.T) {
 	if f.items[1].state != fetchFailed || f.items[1].err != "boom" {
 		t.Fatalf("failed item = %+v, want boom", f.items[1])
 	}
-	if got := f.errorText(); !strings.Contains(got, "b — boom") {
-		t.Fatalf("errorText = %q, want repo + full error", got)
-	}
 }
 
-// 运行中收起模态后失败：错误回落到错误弹窗；成功则清掉旧错误。
-func TestFetchAllFailureFallsBackToDialogWhenHidden(t *testing.T) {
+// 全部 fetch 失败：不弹模态；失败只记录在对应仓库 opErr，成功后清掉旧失败。
+func TestFetchAllFailureStaysInOpErr(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "/root"
@@ -177,79 +176,91 @@ func TestFetchAllFailureFallsBackToDialogWhenHidden(t *testing.T) {
 	ws.repos = repos
 
 	ws.fetchAll.start(repos)
-	ws.fetchAll.open = false // 用户运行中收起模态
 	ws.applyFetchAll("/root", []git.FetchResult{{Repo: repos[0], Err: errors.New("boom")}})
-	if !ws.errOpen {
-		t.Fatal("hidden modal + failure must open the error dialog")
+	if ws.errOpen || ws.err != nil {
+		t.Fatalf("hidden check: err=%+v open=%v, want no dialog", ws.err, ws.errOpen)
 	}
-	if !strings.Contains(ws.errText(), "boom") {
-		t.Fatalf("errText = %q, want fetch failure", ws.errText())
+	if got := ws.repoOpError("/root/a"); !strings.Contains(got, "boom") {
+		t.Fatalf("repoOpError = %q, want fetch failure", got)
 	}
 
+	ws.projects.beginFetchAll()
 	ws.fetchAll.start(repos)
-	ws.fetchAll.open = false
 	ws.applyFetchAll("/root", []git.FetchResult{{Repo: repos[0]}})
-	if ws.errOpen || ws.err != nil {
-		t.Fatalf("hidden modal + success = err %+v open %v, want cleared", ws.err, ws.errOpen)
+	if got := ws.repoOpError("/root/a"); got != "" {
+		t.Fatalf("success after failure: repoOpError = %q, want cleared", got)
 	}
 }
 
-// 模态展示逐仓库状态与完整错误，复制错误与关闭都在这一个模态里完成。
-func TestFetchAllModalShowsProgressAndErrors(t *testing.T) {
-	repos, work := fetchAllFixture(t)
-	a := workApp(work)
-	ws := a.activeTab()
+// 全部 fetch 的状态反馈落在各项目卡的 fetch 按钮：批量运行中全部禁用转圈、
+// 头部「全部 fetch」禁用、无模态/无「完成」提示；失败只在项目名右侧出现
+// 错误图标，hover 显示完整错误。
+func TestProjectCardsFetchAllSpinsButtonsAndErrorIcon(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	repos := []git.Repo{
+		{Path: "D:/repos/a", Name: "a", Rel: "a"},
+		{Path: "D:/repos/b", Name: "b", Rel: "b"},
+	}
 	ws.repos = repos
-	ws.activeRepo = work
-	ws.fetchAllRepos()
+	ws.activeRepo = repos[0].Path
+	ws.rebuildDerived()
 
-	tt := ui.NewTester(a.view, 1180, 800)
+	// 模拟批量在途：两张卡的 fetch 按钮禁用转圈
+	ws.projects.beginFetchAll()
+	ws.fetchAll.start(repos)
+	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
-
-	if !tt.HasText("全部 fetch") || !tt.HasText("拉取完成：3 个仓库，1 个失败") {
-		t.Fatalf("modal title/subtitle missing: %q", tt.Texts())
+	if info, ok := tt.AccessNamed("全部 fetch"); !ok || !info.Disabled {
+		t.Fatalf("全部 fetch = %+v ok=%v, want disabled while running", info, ok)
 	}
-	if !tt.HasText("已处理 3/3") {
-		t.Fatalf("progress summary missing: %q", tt.Texts())
+	fa, _ := tt.AccessNamed("fetch a")
+	fb, _ := tt.AccessNamed("fetch b")
+	if !buttonSpins(t, tt, fa.Bounds) || !buttonSpins(t, tt, fb.Bounds) {
+		t.Fatalf("card fetch buttons not spinning during fetch all: a=%+v b=%+v", fa.Bounds, fb.Bounds)
 	}
-	if !tt.HasText("bad") || !tt.HasText("失败") {
-		t.Fatalf("repo state missing: %q", tt.Texts())
+	for _, name := range []string{"fetch a", "fetch b", "pull a", "pull b"} {
+		if info, ok := tt.AccessNamed(name); !ok || !info.Disabled {
+			t.Errorf("%q = %+v ok=%v, want disabled while fetch all runs", name, info, ok)
+		}
 	}
-	// 失败只显示行内「失败」徽标与 tooltip，完整错误正文要用户点开箭头才展开
-	if joined := strings.Join(tt.Texts(), "\n"); strings.Contains(joined, "missing.git") {
-		t.Fatalf("error detail should be collapsed initially: %q", joined)
-	}
-	if err := tt.Click("错误详情 bad"); err != nil {
-		t.Fatalf("expand error details: %v", err)
-	}
-	tt.Frame()
-	if joined := strings.Join(tt.Texts(), "\n"); !strings.Contains(joined, "missing.git") {
-		t.Fatalf("expanded error text missing: %q", joined)
-	}
-	if ws.errOpen {
-		t.Fatal("fetch error must not open a second dialog over the modal")
+	if tt.HasText("fetch 中…") || tt.HasText("等待中") || tt.HasText("完成") || tt.HasText("失败") {
+		t.Errorf("batch fetch texts = %q, want no status badge/文案", tt.Texts())
 	}
 
-	if err := tt.Click("复制错误"); err != nil {
-		t.Fatalf("click copy: %v", err)
-	}
+	// 结束：a 成功（无完成提示）、b 失败（项目名右侧错误图标 + hover 正文）
+	ws.applyFetchAll("D:/repos", []git.FetchResult{
+		{Repo: repos[0]},
+		{Repo: repos[1], Err: errors.New("fatal: bad remote")},
+	})
 	tt.Frame()
 	tt.Frame()
-	if got := tt.Clipboard(); !strings.Contains(got, "bad — ") || !strings.Contains(got, "missing.git") {
-		t.Fatalf("clipboard = %q, want repo and full error", got)
+	fa, _ = tt.AccessNamed("fetch a")
+	tt.Advance(150 * time.Millisecond)
+	before := imageBytes(tt.Image(), fa.Bounds)
+	tt.Advance(150 * time.Millisecond)
+	if string(before) != string(imageBytes(tt.Image(), fa.Bounds)) {
+		t.Fatalf("card fetch button still spinning after fetch all")
 	}
-
-	if err := tt.Click("关闭"); err != nil {
-		t.Fatalf("click close: %v", err)
+	for _, name := range []string{"fetch a", "fetch b", "全部 fetch"} {
+		if info, ok := tt.AccessNamed(name); !ok || info.Disabled {
+			t.Errorf("%q = %+v ok=%v, want enabled after fetch all", name, info, ok)
+		}
 	}
-	tt.Frame()
-	tt.Frame()
-	if ws.fetchAll.open {
-		t.Fatal("modal still open after close")
+	if tt.HasText("完成") || tt.HasText("失败") || tt.HasText("fetch 中…") {
+		t.Errorf("after fetch all texts = %q, want no status badges/提示", tt.Texts())
 	}
-	if ws.err == nil || ws.errOpen || !ws.errSeen {
-		t.Fatalf("after close err=%+v open=%v seen=%v, want retained/read/closed",
-			ws.err, ws.errOpen, ws.errSeen)
+	icon, ok := tt.AccessNamed("项目 b")
+	if !ok || !strings.Contains(icon.Description, "fatal: bad remote") {
+		t.Fatalf("project b description = %q, want failure text", icon.Description)
+	}
+	if !rectHasColor(tt, ui.Rect{X: icon.Bounds.X, Y: icon.Bounds.Y, W: icon.Bounds.W, H: 22}, [3]uint8{0xdc, 0x26, 0x26}) {
+		t.Fatalf("failure icon not painted next to project b name")
+	}
+	okCard, _ := tt.AccessNamed("项目 a")
+	if strings.Contains(okCard.Description, "fatal") {
+		t.Fatalf("successful project a got failure description: %q", okCard.Description)
 	}
 }

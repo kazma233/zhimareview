@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,8 +80,12 @@ func TestProjectCardBusySerial(t *testing.T) {
 			t.Errorf("%q must be disabled while another remote op runs", name)
 		}
 	}
-	if !tt.HasText("fetch 中…") {
-		t.Errorf("texts = %q, want busy badge", tt.Texts())
+	if tt.HasText("fetch 中…") {
+		t.Errorf("texts = %q, want no busy text badge (spinner on button only)", tt.Texts())
+	}
+	btn, _ := tt.AccessNamed("fetch a")
+	if !buttonSpins(t, tt, btn.Bounds) {
+		t.Fatalf("busy fetch button is not spinning: %+v", btn.Bounds)
 	}
 
 	// 点击另一仓库的 fetch 不得绕过互斥
@@ -89,6 +94,21 @@ func TestProjectCardBusySerial(t *testing.T) {
 	tt.Frame()
 	if len(ws.projects.busy) != 1 || ws.projects.busy["D:/repos/a"] != "fetch" {
 		t.Errorf("busy = %v, want only the original op", ws.projects.busy)
+	}
+
+	// 单仓库 pull 在途：pull 主体禁用转圈，无「pull 中…」文字徽标
+	ws.projects.finishOp("D:/repos/a", "fetch", nil)
+	ws.projects.beginOp("D:/repos/a", "pull")
+	tt.Frame()
+	pull, ok := tt.AccessNamed("pull a")
+	if !ok || !pull.Disabled {
+		t.Fatalf("pull a = %+v ok=%v, want disabled while pulling", pull, ok)
+	}
+	if tt.HasText("pull 中…") {
+		t.Errorf("texts = %q, want no pull busy badge", tt.Texts())
+	}
+	if !buttonSpins(t, tt, pull.Bounds) {
+		t.Fatalf("pull button is not spinning: %+v", pull.Bounds)
 	}
 }
 
@@ -153,15 +173,19 @@ func TestProjectCardContentUpdatesWithoutRemake(t *testing.T) {
 	for range 3 {
 		ws.projects.beginOp("D:/repos/a", "fetch")
 		tt.Frame()
-		ws.projects.finishOp("D:/repos/a", nil)
+		ws.projects.finishOp("D:/repos/a", "fetch", nil)
 		tt.Frame()
 	}
 
 	ws.projects.beginOp("D:/repos/a", "fetch")
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("fetch 中…") {
-		t.Fatalf("busy badge not shown: %q", tt.Texts())
+	if tt.HasText("fetch 中…") {
+		t.Fatalf("busy text badge should not exist: %q", tt.Texts())
+	}
+	btn, _ := tt.AccessNamed("fetch a")
+	if !buttonSpins(t, tt, btn.Bounds) {
+		t.Fatalf("busy button is not spinning: %+v", btn.Bounds)
 	}
 	for _, name := range []string{"fetch a", "pull a"} {
 		if info, ok := tt.AccessNamed(name); !ok || !info.Disabled {
@@ -174,11 +198,15 @@ func TestProjectCardContentUpdatesWithoutRemake(t *testing.T) {
 		}
 	}
 
-	ws.projects.finishOp("D:/repos/a", nil)
+	ws.projects.finishOp("D:/repos/a", "fetch", nil)
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("fetch 中…") {
 		t.Errorf("busy badge stuck after finish: %q", tt.Texts())
+	}
+	btn, _ = tt.AccessNamed("fetch a")
+	if buttonSpins(t, tt, btn.Bounds) {
+		t.Errorf("button still spinning after finish: %+v", btn.Bounds)
 	}
 	for _, name := range []string{"fetch a", "pull a"} {
 		if info, ok := tt.AccessNamed(name); !ok || info.Disabled {
@@ -220,7 +248,7 @@ func TestProjectCardClickOnHistoryReloads(t *testing.T) {
 }
 
 // 全部 fetch 的逐仓库结果留在卡片上；手动刷新清空已结束结果。
-func TestProjectCardFetchAllResultsClearOnRefresh(t *testing.T) {
+func TestProjectCardFetchAllErrorsClearOnRefresh(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root+"/a")
 	gitInit(t, root+"/b")
@@ -230,25 +258,33 @@ func TestProjectCardFetchAllResultsClearOnRefresh(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	ws.projects.fetchAllResults = true
-	ws.fetchAll.items = []fetchRepoItem{
-		{repo: repos[0], state: fetchOK},
-		{repo: repos[1], state: fetchFailed, err: "boom"},
-	}
+	ws.projects.applyFetchAllResults([]git.FetchResult{
+		{Repo: repos[0]},
+		{Repo: repos[1], Err: errors.New("boom")},
+	})
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	if !tt.HasText("完成") || !tt.HasText("失败") {
-		t.Fatalf("texts = %q, want batch result badges", tt.Texts())
+	if tt.HasText("完成") || tt.HasText("失败") {
+		t.Fatalf("texts = %q, want no batch status badges", tt.Texts())
+	}
+	card, ok := tt.AccessNamed("项目 b")
+	if !ok || !strings.Contains(card.Description, "boom") {
+		t.Fatalf("project b error description = %q, want failure info", card.Description)
+	}
+	// 项目名行右侧实画红色错误图标
+	if !rectHasColor(tt, ui.Rect{X: card.Bounds.X, Y: card.Bounds.Y, W: card.Bounds.W, H: 22}, [3]uint8{0xdc, 0x26, 0x26}) {
+		t.Fatalf("failure icon is not painted next to project name")
 	}
 
 	ws.refresh()
 	tt.Frame()
-	if ws.projects.fetchAllResults {
-		t.Error("manual refresh must clear finished batch results")
+	tt.Frame()
+	if len(ws.projects.opErr) != 0 {
+		t.Errorf("opErr = %v, want cleared by refresh", ws.projects.opErr)
 	}
-	if tt.HasText("完成") || tt.HasText("失败") {
-		t.Errorf("texts = %q, want batch badges cleared", tt.Texts())
+	if card, ok := tt.AccessNamed("项目 b"); !ok || strings.Contains(card.Description, "boom") {
+		t.Errorf("failure info still shown after refresh: %+v", card)
 	}
 }
 
@@ -362,17 +398,33 @@ func TestProjectCardFailureBadgeLifecycle(t *testing.T) {
 	ws.activeRepo = "D:/repos/a"
 	ws.rebuildDerived()
 	ws.projects.beginOp(ws.activeRepo, "fetch")
-	ws.projects.finishOp(ws.activeRepo, errors.New("boom"))
+	ws.projects.finishOp(ws.activeRepo, "fetch", errors.New("boom"))
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	if !tt.HasText("失败") {
-		t.Fatalf("texts = %q, want failure badge", tt.Texts())
-	}
-	ws.projects.clearResults(false)
-	tt.Frame()
 	if tt.HasText("失败") {
-		t.Errorf("texts = %q, want failure badge cleared", tt.Texts())
+		t.Fatalf("texts = %q, want no failure text badge (icon + hover only)", tt.Texts())
+	}
+	card, ok := tt.AccessNamed("项目 a")
+	if !ok || !strings.Contains(card.Description, "fetch 失败：boom") {
+		t.Fatalf("card description = %q, want fetch failure", card.Description)
+	}
+	iconRect := ui.Rect{X: card.Bounds.X, Y: card.Bounds.Y, W: card.Bounds.W, H: 22}
+	if !rectHasColor(tt, iconRect, [3]uint8{0xdc, 0x26, 0x26}) {
+		t.Fatalf("failure icon is not painted next to project name")
+	}
+	// 悬停错误图标展示完整失败正文
+	pt := firstColorPoint(tt, iconRect, [3]uint8{0xdc, 0x26, 0x26})
+	tt.MoveTo(pt)
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if joined := strings.Join(tt.Texts(), "\n"); !strings.Contains(joined, "fetch 失败：boom") {
+		t.Fatalf("failure icon hover tooltip missing: %q", joined)
+	}
+	ws.projects.clearResults()
+	tt.Frame()
+	if card, ok := tt.AccessNamed("项目 a"); !ok || strings.Contains(card.Description, "boom") {
+		t.Errorf("failure info still shown after clear: %+v", card)
 	}
 }
 
@@ -398,25 +450,24 @@ func TestProjectCardsEmptyState(t *testing.T) {
 }
 
 // 全部 fetch 运行中按钮保持可点：只重开进度模态，不重复发起。
-func TestProjectCardFetchAllReopensProgress(t *testing.T) {
+func TestProjectCardFetchAllDisabledWhileRunning(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "D:/repos"
 	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
 	ws.activeRepo = "D:/repos/a"
 	ws.rebuildDerived()
-	ws.fetchAll.running = true
-	ws.fetchAll.open = false
+	ws.projects.beginFetchAll()
+	ws.fetchAll.start(ws.repos)
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	info, ok := tt.AccessNamed("全部 fetch")
-	if !ok || info.Disabled {
-		t.Fatalf("全部 fetch = %+v ok=%v, want enabled while running", info, ok)
+	if !ok || !info.Disabled {
+		t.Fatalf("全部 fetch = %+v ok=%v, want disabled while running", info, ok)
 	}
-	clickAccess(t, tt, "全部 fetch")
-	if !ws.fetchAll.open {
-		t.Error("click while running must reopen the progress dialog")
+	if !ws.fetchAll.running || len(ws.fetchAll.items) != 1 {
+		t.Fatalf("fetch state = %+v, want running", ws.fetchAll)
 	}
 }
 
@@ -518,13 +569,13 @@ func TestBranchViewStates(t *testing.T) {
 		{"no branch", map[string]repoBranch{repo: {ok: true}}, "无分支", "", true, false},
 		{"gone", map[string]repoBranch{repo: {ok: true, st: git.BranchStatus{
 			Branch: "main", Upstream: "origin/main", Gone: true,
-		}}}, "main", "上游已删除", true, true},
+		}}}, "main", "", true, true},
 		{"no upstream", map[string]repoBranch{repo: {ok: true, st: git.BranchStatus{
 			Branch: "main",
 		}}}, "main", "", true, false},
 		{"ahead behind", map[string]repoBranch{repo: {ok: true, st: git.BranchStatus{
 			Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3,
-		}}}, "main", "↑2 ↓3", false, false},
+		}}}, "main", "↓3 ↑2", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -536,12 +587,15 @@ func TestBranchViewStates(t *testing.T) {
 			if v.pullDisabled != tc.wantDisabled || v.gone != tc.wantGone {
 				t.Errorf("disabled=%v gone=%v, want %v/%v", v.pullDisabled, v.gone, tc.wantDisabled, tc.wantGone)
 			}
+			if tc.wantGone && (!strings.Contains(v.tip, "上游已删除：") || !strings.Contains(v.tip, "pull 已禁用")) {
+				t.Errorf("gone tip = %q, want upstream deleted explanation", v.tip)
+			}
 		})
 	}
 }
 
 // 操作徽标占用 upstream 位，改动总数常显；结果清空后 track 恢复。
-func TestProjectCardBadgeKeepsChangeCount(t *testing.T) {
+func TestProjectCardTrackAndChangeCountBothShown(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "D:/repos"
@@ -555,22 +609,14 @@ func TestProjectCardBadgeKeepsChangeCount(t *testing.T) {
 	ws.projects.status = map[string]repoBranch{
 		"D:/repos/a": {ok: true, st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 1}},
 	}
-	ws.projects.fetchAllResults = true
-	ws.fetchAll.items = []fetchRepoItem{{repo: ws.repos[0], state: fetchOK}}
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-	if !tt.HasText("完成") || !tt.HasText("2 处改动") {
-		t.Fatalf("texts = %q, want badge and change count together", tt.Texts())
+	if !tt.HasText("↑1") || !tt.HasText("2 个变更") {
+		t.Fatalf("texts = %q, want track and change count both shown", tt.Texts())
 	}
-	if tt.HasText("↑1") {
-		t.Errorf("texts = %q, badge must occupy the upstream slot", tt.Texts())
-	}
-
-	ws.projects.clearResults(false)
-	tt.Frame()
-	if tt.HasText("完成") || !tt.HasText("↑1") {
-		t.Errorf("texts = %q, want badge cleared and track restored", tt.Texts())
+	if tt.HasText("完成") || tt.HasText("fetch 中…") {
+		t.Errorf("texts = %q, want no operation status badge", tt.Texts())
 	}
 }
 
@@ -650,19 +696,149 @@ func TestScanSwitchesActiveRepoWhenGone(t *testing.T) {
 }
 
 // 手动刷新清理已结束结果，但在途的全部 fetch 结果必须保留。
-func TestClearResultsKeepsRunningBatch(t *testing.T) {
+func TestClearResultsClearsOpErr(t *testing.T) {
 	p := repoPane{
-		fetchAllResults: true,
-		opErr:           map[string]string{"r": "boom"},
-		hideBatch:       map[string]bool{"r": true},
+		opErr: map[string]string{"r": "fetch 失败：boom"},
 	}
-	p.clearResults(true)
-	if !p.fetchAllResults || p.opErr != nil || p.hideBatch != nil {
-		t.Errorf("keepBatch: results=%v opErr=%v hideBatch=%v, want batch kept and per-repo cleared",
-			p.fetchAllResults, p.opErr, p.hideBatch)
+	p.clearResults()
+	if p.opErr != nil {
+		t.Errorf("opErr = %v, want cleared", p.opErr)
 	}
-	p.clearResults(false)
-	if p.fetchAllResults {
-		t.Error("finished refresh must clear batch results")
+}
+
+// buttonSpins 断言按钮区域在时间推进后会变化（Spinner 动画帧在动），
+// 用来验证禁用态确实在转圈而不是静态灰按钮。
+func buttonSpins(t *testing.T, tt *ui.Tester, r ui.Rect) bool {
+	t.Helper()
+	if r.W <= 0 || r.H <= 0 {
+		return false
+	}
+	before := imageBytes(tt.Image(), r)
+	tt.Advance(150 * time.Millisecond)
+	after := imageBytes(tt.Image(), r)
+	if len(before) != len(after) {
+		t.Fatalf("image region size changed")
+	}
+	changed := 0
+	for i := range before {
+		if before[i] != after[i] {
+			changed++
+		}
+	}
+	return changed > 8
+}
+
+func imageBytes(img *image.RGBA, r ui.Rect) []byte {
+	out := make([]byte, 0, int(r.W*r.H)*4)
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			c := img.RGBAAt(x, y)
+			out = append(out, c.R, c.G, c.B, c.A)
+		}
+	}
+	return out
+}
+
+// rectHasColor 判断区域内是否画出了目标色的像素（小图标抗锯齿留阈值）。
+func rectHasColor(tt *ui.Tester, r ui.Rect, want [3]uint8) bool {
+	img := tt.Image()
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			c := img.RGBAAt(x, y)
+			dr, dg, db := int(c.R)-int(want[0]), int(c.G)-int(want[1]), int(c.B)-int(want[2])
+			if dr*dr+dg*dg+db*db < 400 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func firstColorPoint(tt *ui.Tester, r ui.Rect, want [3]uint8) ui.Point {
+	img := tt.Image()
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			c := img.RGBAAt(x, y)
+			dr, dg, db := int(c.R)-int(want[0]), int(c.G)-int(want[1]), int(c.B)-int(want[2])
+			if dr*dr+dg*dg+db*db < 400 {
+				return ui.Point{X: float32(x) + 0.5, Y: float32(y) + 0.5}
+			}
+		}
+	}
+	return ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+}
+
+// 上游已删除：不显示「上游已删除」文字，分支名本身标红，tooltip 补充说明。
+func TestGoneUpstreamBranchNameRed(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
+	ws.activeRepo = "D:/repos/a"
+	ws.rebuildDerived()
+	ws.projects.status = map[string]repoBranch{
+		"D:/repos/a": {ok: true, st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Gone: true}},
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("上游已删除") {
+		t.Fatalf("texts = %q, gone upstream should only be in tooltip/red branch", tt.Texts())
+	}
+	card, ok := tt.AccessNamed("项目 a")
+	if !ok {
+		t.Fatalf("card missing: %v", tt.AccessAll())
+	}
+	if !rectHasColor(tt, card.Bounds, [3]uint8{0xdc, 0x26, 0x26}) {
+		t.Fatalf("gone branch name is not red: %+v", card.Bounds)
+	}
+	if v := ws.projects.branchView("D:/repos/a"); !strings.Contains(v.tip, "上游已删除：") || !strings.Contains(v.tip, "pull 已禁用") {
+		t.Fatalf("gone tooltip = %q, want explanation", v.tip)
+	}
+}
+
+// 分支行各元素（分支图标、分支名、待拉取/待push 计数、变更数）的可见墨迹
+// 垂直中心落在同一条水平中线上：图标自身的光学偏移用 MarginTop 校正。
+func TestProjectCardBranchLineCentered(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "D:/repos"
+	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
+	ws.activeRepo = "D:/repos/a"
+	ws.changes = []git.Change{
+		{RepoPath: "D:/repos/a", Section: groupUnstaged},
+		{RepoPath: "D:/repos/a", Section: sectionUntracked},
+	}
+	ws.rebuildDerived()
+	ws.projects.status = map[string]repoBranch{
+		"D:/repos/a": {ok: true, st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3}},
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	img := tt.Image()
+	dark := func(r8, g8, b8 uint8) bool { return int(r8)+int(g8)+int(b8) < 480 }
+	center := func(r ui.Rect) float32 { return inkCenterY(img, r, dark) }
+
+	name, ok := tt.Find("main")
+	if !ok {
+		t.Fatalf("branch name missing: %q", tt.Texts())
+	}
+	track, ok := tt.Find("↓3 ↑2")
+	if !ok {
+		t.Fatalf("pull/push counts missing: %q", tt.Texts())
+	}
+	count, ok := tt.Find("2 个变更")
+	if !ok {
+		t.Fatalf("change count missing: %q", tt.Texts())
+	}
+	icon := ui.Rect{X: name.X - 16, Y: name.Y, W: 12, H: name.H}
+	ys := []float32{center(icon), center(name), center(track), center(count)}
+	want := ys[1]
+	for i, y := range ys {
+		if abs32(y-want) > 0.75 {
+			t.Errorf("branch line element %d ink center Y = %.1f, want %.1f (all on one horizontal midline); rects: icon=%+v name=%+v track=%+v count=%+v",
+				i, y, want, icon, name, track, count)
+		}
 	}
 }

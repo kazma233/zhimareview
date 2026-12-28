@@ -225,7 +225,7 @@ And 点击「复制」剪贴板含标题、正文、诊断 ID、运行 ID 与日
 
 #### Scenario: recordErr 同样记一次 ui.error
 ```gherkin
-Given fetch 进度模态内失败走 recordErr
+Given recordErr 记录一条不自动弹窗的错误
 Then 日志有一条 ui.error，err_id 写入 errInfo，弹窗不自动打开
 ```
 

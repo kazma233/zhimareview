@@ -38,8 +38,8 @@ func (ws *workspace) setErr(title, body string) {
 	ws.recordError(title, body, true)
 }
 
-// recordErr 记录错误但不弹窗、不点未读红点：错误已由产生它的界面（fetch
-// 进度模态）展示，关闭模态即视为已读；内容仍留给 tab 悬停提示。
+// recordErr 记录错误但不弹窗、不点未读红点：错误已由产生它的界面展示时
+// 使用；内容仍留给 tab 悬停提示。
 func (ws *workspace) recordErr(title, body string) {
 	ws.recordError(title, body, false)
 }

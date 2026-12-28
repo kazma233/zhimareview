@@ -78,6 +78,23 @@
 > `go build -tags e2e`、`CGO_ENABLED=0 go test ./...` 通过。窗口内渲染与
 > 交互需人工冒烟。
 
+2026-12-28（项目卡分支行）：分支行顺序调整为分支图标 + 分支名 + 待拉取数
+（behind ↓）+ 待 push 数（ahead ↑）+ `N 个变更`（原「N 处改动」，零为
+「无变更」；项目区头行与 tab tooltip 同步改「个变更」）；上游已删除不再
+显示文字，分支名（含图标）标红，说明放进现有 tooltip。分支行全部跟在分支
+名后、不再右对齐贴行尾；长分支名收缩截断，计数保持可见。
+
+2026-12-28（远程操作反馈）：项目卡 fetch/pull（含全部 fetch）的反馈重新
+落点——全部 fetch 不再开进度模态，头行按钮运行中禁用，各项目卡 fetch 按钮
+在整个批量期间禁用转圈；批量结束不显示「完成」。单仓库 fetch/pull 在途时
+对应按钮（fetch 或 pull 主体）禁用转圈，不显示「fetch 中…」徽标；全局串行
+互斥保留。失败信息不再弹错误弹窗，也不显示文字徽标：写入 `projects.opErr`，
+在项目名右侧显示错误图标，hover 展示完整失败正文（卡片选中区 tooltip 同步
+携带以便读屏）；手动刷新/下一次成功操作清空。全部 fetch 的 `fetchAllPane`
+只保留批量状态与进度结果（无 openSig/open/modal 壳），`fetchAllDialog` 与
+逐项进度 UI 删除。该修订取代二十一次决策中「全部 fetch 进度模态/失败回落
+错误弹窗」及后续「运行中重开进度模态」条目。
+
 2026-12-28（提交历史范围）：`internal/git/history.go` 的 `LogCommits` 由
 `git log --all` 改为 `git log HEAD`——提交历史页与提交搜索只覆盖当前检出
 分支（HEAD 可达）的提交，其它分支未合并的独有提交不进入列表；detached HEAD

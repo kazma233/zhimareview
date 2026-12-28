@@ -234,7 +234,7 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	if ws.tree.layout {
 		t.Fatalf("layout = %v, want tree by default", ws.tree.layout)
 	}
-	// 面板头行：归属标识 + 改动数（1 处改动）
+	// 面板头行：归属标识 + 变更数（1 个变更）
 	assertPanelStat(t, tt, "diff", "1")
 	assertLeftViewMode(t, tt, "diff树")
 

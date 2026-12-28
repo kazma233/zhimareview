@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"zhimareview/internal/git"
 )
@@ -29,9 +28,9 @@ func (s repoChangeStat) total() int { return s.staged + s.unstaged + s.untracked
 
 func (s repoChangeStat) label() string {
 	if s.total() == 0 {
-		return "无改动"
+		return "无变更"
 	}
-	return fmt.Sprintf("%d 处改动", s.total())
+	return fmt.Sprintf("%d 个变更", s.total())
 }
 
 func (s repoChangeStat) breakdown() string {
@@ -70,12 +69,10 @@ type repoPane struct {
 	// busy 是单仓库远程操作在途（路径 → fetch/pull）：全局串行，任何一项
 	// 非空时所有卡片动作禁用
 	busy map[string]string
-	// opErr 是单仓库操作失败正文（保留到该仓库下一次成功操作或手动刷新）
+	// opErr 是仓库最近一次 fetch/pull 失败正文（含「fetch/pull 失败：」前缀，
+	// 保留到该仓库下一次成功操作或手动刷新）；卡片在项目名右侧显示错误图标，
+	// hover 展示正文。
 	opErr map[string]string
-	// hideBatch 标记该仓库的单仓库操作接管了展示，隐藏批量 fetch 的旧结果；
-	// fetchAllResults 标记批量结果是否在卡片上展示（手动刷新清除）
-	hideBatch       map[string]bool
-	fetchAllResults bool
 	// stats 是各仓库的改动分区计数（rebuild 从 changes 重建）
 	stats map[string]repoChangeStat
 	// names 是各仓库的卡片展示名（rebuild 预计算；重名回退完整路径）
@@ -120,7 +117,6 @@ func (p *repoPane) rebuild(ws *workspace) {
 	pruneGone(p.status, keep)
 	pruneGone(p.busy, keep)
 	pruneGone(p.opErr, keep)
-	pruneGone(p.hideBatch, keep)
 	if ws.activeRepo == "" || !keep[ws.activeRepo] {
 		p.reveal = false
 	}
@@ -158,22 +154,20 @@ func (p *repoPane) ensureStatuses(ws *workspace) {
 // anyBusy 是否有单仓库远程操作在途（全部 fetch 另看 fetchAll.running）。
 func (p *repoPane) anyBusy() bool { return len(p.busy) > 0 }
 
-// beginOp 登记单仓库操作：清掉旧失败、隐藏该仓库的批量结果、标在途。
+// beginOp 登记单仓库操作：清掉旧失败、标在途（卡片按钮转圈/禁用）。
 func (p *repoPane) beginOp(repo, op string) {
 	if p.busy == nil {
 		p.busy = map[string]string{}
 	}
 	delete(p.opErr, repo)
-	p.takeOverBatch(repo)
 	p.busy[repo] = op
 	bumpSig(&p.rev)
 }
 
-// finishOp 落地单仓库操作结果：失败留痕，成功清旧失败；两种都把该仓库的
-// 批量结果标记为隐藏（单仓库操作接管展示）。
-func (p *repoPane) finishOp(repo string, err error) {
+// finishOp 落地单仓库操作结果：失败在 opErr 留痕（图标 hover 展示），成功
+// 清旧失败；在途标记两种情况都清掉。
+func (p *repoPane) finishOp(repo, op string, err error) {
 	delete(p.busy, repo)
-	p.takeOverBatch(repo)
 	if err == nil {
 		delete(p.opErr, repo)
 		bumpSig(&p.rev)
@@ -182,34 +176,35 @@ func (p *repoPane) finishOp(repo string, err error) {
 	if p.opErr == nil {
 		p.opErr = map[string]string{}
 	}
-	p.opErr[repo] = err.Error()
+	p.opErr[repo] = op + " 失败：" + err.Error()
 	bumpSig(&p.rev)
 }
 
-// takeOverBatch 标记该仓库的展示归单仓库操作，隐藏旧的批量 fetch 结果。
-func (p *repoPane) takeOverBatch(repo string) {
-	if p.hideBatch == nil {
-		p.hideBatch = map[string]bool{}
-	}
-	p.hideBatch[repo] = true
-}
-
-// beginFetchAll 开始一轮全部 fetch：旧失败/隐藏/批量结果整体让位。
+// beginFetchAll 开始一轮全部 fetch：清空旧失败（图标让位给新结果）。
 func (p *repoPane) beginFetchAll() {
 	p.opErr = nil
-	p.hideBatch = nil
-	p.fetchAllResults = true
 	bumpSig(&p.rev)
 }
 
-// clearResults 清空已结束的远程操作结果（手动刷新）；在途的批量 fetch 由
-// 调用方 keepBatch 保留，不能把仍在跑的进度抹掉。
-func (p *repoPane) clearResults(keepBatch bool) {
-	p.opErr = nil
-	p.hideBatch = nil
-	if !keepBatch {
-		p.fetchAllResults = false
+// applyFetchAllResults 落地全部 fetch 的最终结果：成功仓库清掉旧失败，失败
+// 仓库写入 opErr 供项目名右侧图标 hover 展示（不再弹错误弹窗）。
+func (p *repoPane) applyFetchAllResults(results []git.FetchResult) {
+	if p.opErr == nil {
+		p.opErr = map[string]string{}
 	}
+	for _, r := range results {
+		if r.Err != nil {
+			p.opErr[r.Repo.Path] = "fetch 失败：" + r.Err.Error()
+		} else {
+			delete(p.opErr, r.Repo.Path)
+		}
+	}
+	bumpSig(&p.rev)
+}
+
+// clearResults 清空已结束的远程操作失败记录（手动刷新）。
+func (p *repoPane) clearResults() {
+	p.opErr = nil
 	bumpSig(&p.rev)
 }
 
@@ -285,49 +280,12 @@ func (p *repoPane) branchView(repo string) branchView {
 		v.tip += "\n上游：" + r.st.Upstream
 	}
 	if r.st.Gone {
-		v.tip += "\n上游已删除"
+		v.tip += "\n上游已删除：远端跟踪分支已不存在（可能已在远程删除），pull 已禁用；可在终端重新设置上游分支，或删除本地分支"
 	} else if r.st.Upstream == "" {
 		v.tip += "\n没有上游"
 	}
 	v.pullDisabled = r.st.Upstream == "" || r.st.Gone
 	return v
-}
-
-// opView 是卡片第二行尾部的操作状态徽标：单仓库在途/失败优先，其次是
-// 全部 fetch 的逐仓库结果；都没有时返回空 label。
-type opView struct {
-	label string
-	tip   string
-	color style.Color
-}
-
-func (p *repoPane) opView(ws *workspace, tk tokens, repo string) opView {
-	if op := p.busy[repo]; op != "" {
-		return opView{label: op + " 中…", color: tk.Accent}
-	}
-	if err := p.opErr[repo]; err != "" {
-		return opView{label: "失败", tip: firstLine(err), color: tk.Danger}
-	}
-	if !p.fetchAllResults || p.hideBatch[repo] {
-		return opView{}
-	}
-	for i := range ws.fetchAll.items {
-		it := &ws.fetchAll.items[i]
-		if it.repo.Path != repo {
-			continue
-		}
-		switch it.state {
-		case fetchWaiting:
-			return opView{label: "等待中", color: tk.Muted}
-		case fetchRunning:
-			return opView{label: "fetch 中…", color: tk.Accent}
-		case fetchOK:
-			return opView{label: "完成", color: tk.StatusAdd}
-		case fetchFailed:
-			return opView{label: "失败", tip: firstLine(it.err), color: tk.Danger}
-		}
-	}
-	return opView{}
 }
 
 // cardNames 预计算卡片展示名：正常与 repoDisplayName 一致；与另一仓库重名
@@ -414,20 +372,23 @@ func (ws *workspace) loadRepoStatus(repo string) {
 }
 
 // branchStatusParts 把当前分支拆成名称与跟踪标记：ahead/behind 计数单独
-// 渲染，长分支名收缩截断时计数仍可见。上游已删除时标记代替计数。
+// 渲染，长分支名收缩截断时计数仍可见。上游已删除时不显示跟踪标记（分支名
+// 由视图标红，说明在 tooltip）。
 func branchStatusParts(st git.BranchStatus) (branch, track string) {
 	if st.Branch == "" {
 		return "", ""
 	}
 	if st.Gone {
-		return st.Branch, "上游已删除"
+		// 上游已删除不再占跟踪计数位：分支名本身标红，说明放 tooltip。
+		return st.Branch, ""
 	}
+	// 跟在分支名后的顺序：待拉取数（behind ↓）在前，待 push 数（ahead ↑）在后。
 	var parts []string
-	if st.Ahead > 0 {
-		parts = append(parts, fmt.Sprintf("↑%d", st.Ahead))
-	}
 	if st.Behind > 0 {
 		parts = append(parts, fmt.Sprintf("↓%d", st.Behind))
+	}
+	if st.Ahead > 0 {
+		parts = append(parts, fmt.Sprintf("↑%d", st.Ahead))
 	}
 	return st.Branch, strings.Join(parts, " ")
 }

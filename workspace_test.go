@@ -45,7 +45,7 @@ func TestWorkView(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	// 面板头行：diff 栏带改动数，项目栏带仓库数与改动数（根目录不存在，默认 diff 不读目录）
 	assertPanelStat(t, tt, "diff", "2")
-	assertPanelStat(t, tt, "项目", "1 个 · 2 处改动")
+	assertPanelStat(t, tt, "项目", "1 个 · 2 个变更")
 	if ws.leftView != leftViewDiff {
 		t.Fatalf("leftView = %q, want default diff", ws.leftView)
 	}
@@ -148,7 +148,7 @@ func TestPanelStatsScanning(t *testing.T) {
 
 	tt := newWorkspaceTester(ws, 1180, 800)
 	assertPanelStat(t, tt, "diff", "2")
-	assertPanelStat(t, tt, "项目", "1 个 · 2 处改动")
+	assertPanelStat(t, tt, "项目", "1 个 · 2 个变更")
 
 	// 首次扫描（尚无仓库）：项目区不显示「扫描中…」，扫描态归顶栏刷新按钮
 	first := newWorkspace(nil)
@@ -184,7 +184,7 @@ func TestPanelStatsLeaveScanning(t *testing.T) {
 		t.Fatalf("header still scanning, texts=%v", tt.Texts())
 	}
 	assertPanelStat(t, tt, "diff", "0")
-	assertPanelStat(t, tt, "项目", "0 个 · 0 处改动")
+	assertPanelStat(t, tt, "项目", "0 个 · 0 个变更")
 	if !tt.HasText("没有找到 git 仓库") {
 		t.Fatalf("texts = %q, want empty state after scan", tt.Texts())
 	}
