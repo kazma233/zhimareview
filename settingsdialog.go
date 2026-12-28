@@ -10,11 +10,10 @@ import (
 )
 
 // settingsPane 是应用级「设置」模态的状态；日志配置本体在
-// application.cfg.Logging，模态只保存开关/导出在途与错误提示（成功的
-// 打开文件夹/复制/导出不显示动作反馈，系统自身行为已足够）。
+// application.cfg.Logging，模态只保存开合与导出在途状态（成功的打开
+// 文件夹/复制/导出不显示动作反馈，失败走通知浮层）。
 type settingsPane struct {
 	open       bool
-	err        string
 	exportBusy bool
 	// openRev 驱动模态壳挂载/卸载（只在开合时 bump）；stateRev 驱动壳内
 	// 绑定（导出忙碌态等）刷新，不重挂弹窗。
@@ -49,27 +48,15 @@ func (p *settingsPane) bumpState() {
 	}
 }
 
-// setErr 记录最近一次操作错误并把失败走应用内通知浮层（常驻手动关闭）。
+// setSettingsErr 把设置项操作失败走应用内通知浮层（常驻手动关闭）。
 // 设置项操作失败不阻断继续操作，不由模态内联文案承担（避免弹窗高度跳动）。
 func (a *application) setSettingsErr(title, detail string) {
-	p := &a.settings
-	if detail == "" {
-		p.err = title
-	} else {
-		p.err = title + "：" + detail
-	}
 	notifyError("settings:err", title, detail)
-	p.bumpState()
 }
 
-// clearSettingsErr 清掉设置错误并收起对应错误通知。
+// clearSettingsErr 收起对应的错误通知。
 func (a *application) clearSettingsErr() {
-	p := &a.settings
-	if p.err != "" {
-		p.err = ""
-		dismissNotice("settings:err")
-		p.bumpState()
-	}
+	dismissNotice("settings:err")
 }
 
 // openSettingsDialog 打开应用级设置模态（不随切 tab 消失）。
@@ -79,7 +66,6 @@ func (a *application) openSettingsDialog() {
 	}
 	a.ensureSignals()
 	a.settings.open = true
-	a.settings.err = ""
 	dismissNotice("settings:err")
 	bumpSig(&a.settings.openRev)
 }
@@ -125,7 +111,7 @@ func (a *application) setLoggingLevel(level string) {
 	logInfo("settings", "logging.level.changed", "日志级别已更新", "log_level", norm)
 }
 
-// openLogFolder 打开日志目录（系统文件管理器）；路径缺失/失败在模态内提示。
+// openLogFolder 打开日志目录（系统文件管理器）；路径缺失/失败走通知浮层。
 func (a *application) openLogFolder() {
 	if a.logDir == "" {
 		a.setSettingsErr("日志目录不可用", "")

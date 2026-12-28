@@ -14,6 +14,38 @@ import (
 	"zhimareview/internal/store"
 )
 
+// 连接成功进入目录选择器后，连接弹窗壳必须卸载；取消选择器不能再露出
+// 旧连接弹窗盖住页面。
+func TestConnectSuccessUnmountsConnectDialog(t *testing.T) {
+	ws := newWorkspace(nil)
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {}}}
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return f, nil }
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	ws.openConnect()
+	tt.Frame()
+	if err := tt.Focus("目标"); err != nil {
+		t.Fatalf("focus target: %v", err)
+	}
+	tt.Type("u@h")
+	if err := tt.Click("连接"); err != nil {
+		t.Fatalf("click connect: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !ws.dirPick.open {
+		t.Fatal("picker should open after successful connect")
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("cancel picker: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.AccessNamed("目标"); ok {
+		t.Fatalf("stale connect dialog still mounted after success: %v", tt.AccessAll())
+	}
+}
+
 // 连接在途：主按钮禁用并显示 spinner + 连接中…，表单输入禁用；取消仍可点，
 // 关闭模态后迟到成功被世代守卫作废并关闭连接。
 func TestConnectBusyShowsProgressAndLocksForm(t *testing.T) {
@@ -75,7 +107,7 @@ func TestAppNotificationsPersistentErrorAndTransientCopy(t *testing.T) {
 	openLogDir = func(string) error { return errors.New("boom") }
 	t.Cleanup(func() { openLogDir = oldOpen })
 
-	a, tt := settingsTestApp(t, dir, store.LoggingPrefs{})
+	_, tt := settingsTestApp(t, dir, store.LoggingPrefs{})
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +138,6 @@ func TestAppNotificationsPersistentErrorAndTransientCopy(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("打开日志文件夹失败") {
 		t.Fatalf("notice still shown after close: %q", tt.Texts())
-	}
-	if a.settings.err == "" {
-		t.Fatal("settings.err should keep the last error for diagnosis")
 	}
 
 	// 复制路径成功：1 秒兜底通知，到时自动消失
@@ -266,6 +295,18 @@ func TestSearchReopenRefocusesInput(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "/tmp/projA"
+	repo := git.Repo{Path: "/tmp/projA", Name: "projA", Rel: "projA"}
+	ws.repos = []git.Repo{repo}
+	ws.activeRepo = repo.Path
+	ws.search.query = "keep"
+	ws.search.active = "keep"
+	ws.search.nameDone = true
+	ws.search.hits = []searchHit{{
+		repoPath: repo.Path,
+		path:     "keep.txt",
+		abs:      repo.Path + "/keep.txt",
+	}}
+	ws.refreshSearchRows()
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	ws.openSearch()
@@ -273,21 +314,53 @@ func TestSearchReopenRefocusesInput(t *testing.T) {
 	tt.Frame()
 	// 让焦点离开输入框：点击遮罩外的页面无法（被模态拦截），用 Tab 把焦点
 	// 移到面板内其它可聚焦元素后再唤出。
+	const searchLabel = "全局搜索 搜索文件 / 目录，回车搜内容"
+	if !tt.Focused(searchLabel) {
+		t.Fatalf("search input not focused on open: %v", tt.AccessAll())
+	}
 	tt.Key(0, ui.KeyTab)
 	tt.Frame()
 	tt.Frame()
-	if tt.Focused("全局搜索 搜索文件 / 目录，回车搜内容") {
-		// Tab 如果只循环到输入自身则跳过前置断言，仅验证再次唤出后仍聚焦
+	if tt.Focused(searchLabel) {
+		t.Fatalf("focus stayed on search input after Tab: %v", tt.AccessAll())
 	}
 	ws.openSearch()
 	tt.Frame()
 	tt.Frame()
-	if !tt.Focused("全局搜索 搜索文件 / 目录，回车搜内容") {
+	if !tt.Focused(searchLabel) {
 		t.Fatalf("search input not focused after reopen: %v", tt.AccessAll())
 	}
 }
 
-// 未读错误红点与顶栏连接徽标都占固定槽位：状态变化不让相邻元素移位。
+// 顶栏连接徽标固定 124 宽槽位：重连状态出现不让左侧根路径移位。
+func TestRemoteConnectionBadgeKeepsPathStable(t *testing.T) {
+	a := restoreApplication(testSession(0, "/tmp/projA"))
+	ws := a.tabs[0]
+	ws.remote = &fsx.Remote{User: "u", Host: "h", Port: 22}
+	tt := ui.NewTester(a.view, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	before, ok := tt.Find("/tmp/projA")
+	if !ok {
+		t.Fatalf("root path missing: %q", tt.Texts())
+	}
+	ws.conn = connReconnecting
+	ws.bumpConnState()
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("重连中…") {
+		t.Fatalf("reconnect badge missing: %q", tt.Texts())
+	}
+	after, ok := tt.Find("/tmp/projA")
+	if !ok {
+		t.Fatalf("root path missing after badge: %q", tt.Texts())
+	}
+	if abs32(before.X-after.X) > 0.5 || abs32(before.W-after.W) > 0.5 {
+		t.Fatalf("root path shifted by connection badge: %+v -> %+v", before, after)
+	}
+}
+
+// 未读错误红点占用固定槽位：状态变化不让相邻 tab 移位。
 func TestStatusSlotsDoNotShiftNeighbors(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
 	tt := ui.NewTester(a.view, 1180, 800)

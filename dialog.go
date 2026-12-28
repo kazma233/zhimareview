@@ -12,14 +12,13 @@ import (
 type dialogOptions struct {
 	title    string
 	subtitle string
-	// titleLive/subtitleLive 非空时以绑定求值，弹窗打开期间内容变化只更新
-	// 文本而不重建弹窗壳（入场动画与滚动位置不动）。
-	titleLive    func() string
-	subtitleLive func() string
-	tone         s.Color // 标题色；调用方显式传 Text / Danger
-	width        float32 // 0=默认 640
-	body         func()
-	actions      func()
+	// titleLive 非空时以绑定求值，弹窗打开期间内容变化只更新文本而不重建
+	// 弹窗壳（入场动画与滚动位置不动）。
+	titleLive func() string
+	tone      s.Color // 标题色；调用方显式传 Text / Danger
+	width     float32 // 0=默认 640
+	body      func()
+	actions   func()
 }
 
 // dialogPanelPad 是 MyGo Dialog 面板的内边距（ui.dialogStyle 的 Padding(20)）。
@@ -50,9 +49,7 @@ func showDialog(open *ui.Signal[bool], o dialogOptions) {
 				} else {
 					ui.Text(o.title).Style(s.FontWeight(s.Bold), s.FontSize(tk.FontLG), s.TextColor(o.tone))
 				}
-				if o.subtitleLive != nil {
-					ui.Text(o.subtitleLive).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
-				} else if o.subtitle != "" {
+				if o.subtitle != "" {
 					ui.Text(o.subtitle).Style(s.FontSize(tk.FontSM), s.TextColor(tk.Muted))
 				}
 			})

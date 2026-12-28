@@ -1822,8 +1822,9 @@ func TestRemoteReconnectingStateVisible(t *testing.T) {
 	if ws.conn != connReconnecting {
 		t.Fatalf("conn = %v, want reconnecting while the dial is in flight", ws.conn)
 	}
+	// 内容区空态只留 spinner，文字由顶栏徽标唯一承担
 	if !tt.HasText("重连中…") {
-		t.Error("reconnecting state should be visible in the content area")
+		t.Error("top bar badge should show 重连中… while reconnecting")
 	}
 	// 轮询短路：重连中不发起任何读取（后端起一次重读会让读计数增长）
 	dirsBefore, filesBefore := oldConn.dirReads, oldConn.fileReads
@@ -1908,7 +1909,7 @@ func TestFirstFileOpenFailureClosesSession(t *testing.T) {
 }
 
 // 断线中首次打开失败：保持加载态（等重连后的重读接管），不弹窗；主区
-// 显示断线提示而非无限加载。
+// 保持加载态不弹错，顶栏徽标显示重连中。
 func TestFirstFileOpenFailureDuringDisconnect(t *testing.T) {
 	ws, _, _, _ := remoteWorkFixture(t)
 	ws.dirs.file = &fileView{abs: "ssh://u@h:2222/srv/proj/a.txt", loading: true, focusPending: true}
@@ -1925,6 +1926,6 @@ func TestFirstFileOpenFailureDuringDisconnect(t *testing.T) {
 	ws.bumpMain()
 	tt.Frame()
 	if !tt.HasText("重连中…") {
-		t.Error("main area should show the reconnect hint instead of a stuck spinner")
+		t.Error("top bar badge should show 重连中… instead of a stuck spinner")
 	}
 }

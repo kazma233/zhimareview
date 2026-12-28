@@ -27,8 +27,8 @@
   「设置…」（`CmdOrCtrl+,`）；打开应用级模态，不随切 tab 消失。
 - **设置模态**：
   - 「记录日志」开关，默认开启；显式切换立即生效并写入 `config.json`
-    （`logging.enabled`），切换失败（目录不可写/无法打开文件）在模态内显示
-    错误且不改配置/开关状态。
+    （`logging.enabled`），切换失败（目录不可写/无法打开文件）走应用内通知
+    浮层的常驻错误通知（手动关闭），开关回到原位且不改配置/开关状态。
   - 日志级别四选一（调试/信息/警告/错误），默认「信息」；显式切换立即改变
     动态级别并写入 `config.json`（`logging.level`），非法值读取时收敛为
     `info`。
@@ -38,27 +38,32 @@
   - 按钮：复制路径、打开日志文件夹、导出诊断包…；日志目录不可用时显示
     「日志目录不可用」并禁用写操作，不崩溃。成功动作（打开文件夹/复制路径/
     导出）只发生实际动作，不在模态内显示「已打开/已复制/已导出」等反馈文案；
-    仅失败/不可用错误显示在模态内。
+    失败/不可用走应用内常驻错误通知（`notification.go` 右下角浮层，手动关闭），
+    不在模态内插入错误行或撑高弹窗。
   - 导出诊断包：调系统保存对话框选择目标（默认名
-    `zhimareview-diag-YYYYMMDD-HHMMSS.zip`）；完成后仅生成文件、按钮恢复
-    可用，失败才在模态内显示错误。
+    `zhimareview-diag-YYYYMMDD-HHMMSS.zip`）；在途时按钮禁用并显示 spinner +
+    「导出中…」（最小宽度 112 保留宽度），完成后仅生成文件、按钮恢复可用、
+    不显示「已导出」成功反馈；失败走常驻错误通知。
     归档包含当前 `zhimareview.log`、最近 2 个轮转备份（如有）、`crash.log`
     （如有）、`summary.txt`；**不含** `config.json`、`session.json`、
     `recent.json`、known_hosts 或任何凭据/文件内容。导出只写本地文件，
     不上传。
-- **错误弹窗**：`setErr`/`recordErr` 汇聚点为每条用户可见错误生成 8 位十六进制
-  `err_id`，同一 ID 写入日志（`ui.error`，只写一次）并在弹窗正文显示
-  「诊断 ID: …」；「复制」写入标题、正文与诊断信息（诊断 ID、运行 ID、
-  版本摘要、时间、日志目录）。弹窗重绘不重复写日志。成功清错不删历史日志。
+- **错误弹窗**：`setErr`/`recordErr` 汇聚点为走弹窗/未读红点的用户可见错误
+  生成 8 位十六进制 `err_id`，同一 ID 写入日志（`ui.error`，只写一次）并在
+  弹窗正文显示「诊断 ID: …」；「复制」写入标题、正文与诊断信息（诊断 ID、
+  运行 ID、版本摘要、时间、日志目录）。弹窗重绘不重复写日志。成功清错不删
+  历史日志。项目卡 fetch/pull 失败属于内联错误图标反馈（不走弹窗/红点），
+  不生成 `err_id`，按关键事件记 `remote.op.fail`。
 - **日志内容**：
   - 一行一条 JSON（`slog.JSONHandler`），基础字段 `time`/`level`/`msg`/
     `component`/`event`/`run_id`，按事件附加 `op_id`/`err_id`/`err_kind`/
     `host_id`/`repo_id`/`duration_ms` 等；启动 `app_start` 带应用/Go/MyGo
     版本、os/arch、pid、日志级别。
   - 关键事件：启动/退出、日志开关与级别变更、SSH 连接成功/失败/主机密钥
-    事件/恢复失败/重试、写操作完成、全部 fetch 汇总、远程轮询启动/停止与
-    失败恢复、扫描仓库失败恢复、轮询重读 diff/目录失败恢复、用户可见错误、
-    诊断包导出、打开日志文件夹。
+    事件/恢复失败/重试、写操作完成、全部 fetch 汇总、单仓库 fetch/pull
+    失败（`remote.op.fail`，含 `op`/`repo_id`/`err_kind`/脱敏 `detail`，
+    仍不弹错误弹窗）、远程轮询启动/停止与失败恢复、扫描仓库失败恢复、
+    轮询重读 diff/目录失败恢复、用户可见错误、诊断包导出、打开日志文件夹。
   - 持续失败（轮询/扫描/目录重读）采用「首次 Warn + 冷却 5 分钟期间最多
     一条 + 恢复 Info」，不逐轮写；成功轮询、逐帧渲染、逐条文件事件不记。
   - `debug` 级别额外记录轮询 tick 等高频事件；默认 `info` 不产生。
@@ -184,7 +189,7 @@ And 记录一条 debug 事件落入文件
 ```gherkin
 Given application.logDir 为空（无法取得日志目录）
 When 打开设置模态或点导出
-Then 显示「日志目录不可用」，导出给出错误提示，不崩溃
+Then 模态显示「日志目录不可用」且导出操作走常驻错误通知（手动关闭），不崩溃
 ```
 
 #### Scenario: 打开日志文件夹
@@ -193,6 +198,7 @@ Given 设置模态已打开且日志目录有效
 When 点击「打开日志文件夹」
 Then 调用系统打开目录入口并传入日志目录路径
 And 模态内不出现「已打开日志文件夹」之类的成功动作反馈
+And 失败时出现常驻错误通知（手动关闭）而不是模态内错误行
 ```
 
 #### Scenario: 导出诊断包只含白名单文件
@@ -209,7 +215,8 @@ And summary.txt 含版本/日志级别/导出时间与「已脱敏」说明
 Given 设置模态已打开，保存对话框注入返回临时 zip 路径
 When 点击「导出诊断包…」
 Then zip 文件生成，按钮恢复可用
-And 模态内不出现「已导出」「正在导出」之类的动作反馈提示（失败才在模态内显示错误）
+And 在途按钮禁用并显示「导出中…」（保留宽度，不撑高模态）
+And 完成后不出现「已导出」之类成功反馈，模态内不插入错误行；失败走常驻错误通知
 ```
 
 ### Feature: 错误诊断 ID 与关键事件
@@ -305,5 +312,8 @@ And 小文件保持原有内容不被截断
 | 失败冷却/恢复 | `TestFailureTrackerCooldownAndRecovery` |
 | 轮询/扫描接入 | `TestApplyReloadFailuresLogTransition` / `TestScanRepoFailureLogsTransition` |
 | 写操作/全部 fetch 汇总 | `TestWriteAndFetchAllLogs` |
+| 应用内通知错误/兜底 | `TestAppNotificationsPersistentErrorAndTransientCopy` |
+| 设置导出忙碌态 | `TestSettingsExportBusyButton` |
+| 单仓库 fetch/pull 失败日志 | `TestRemoteOpFailureLogs` |
 | 崩溃日志权限/截断 | `TestSetupCrashOutputPermissionsAndTruncate` |
 | 既有回归 | 既有全部本地/远程用例，日志默认丢弃不污染测试环境 |

@@ -10,14 +10,9 @@ import (
 // 不改任何数据。字段只在 askConfirm 写入，打开期间不变，所以模态壳只随
 // 开合重挂。
 type confirmPane struct {
-	open         bool
-	rev          *ui.Signal[int]
-	title        string
-	subtitle     string
-	detail       string
-	confirmLabel string
-	danger       bool
-	onConfirm    func()
+	open bool
+	rev  *ui.Signal[int]
+	confirmOptions
 }
 
 // confirmOptions 是一次确认的内容：detail 逐行等宽展示（路径/命令/后果说明），
@@ -35,12 +30,7 @@ type confirmOptions struct {
 func (ws *workspace) askConfirm(o confirmOptions) {
 	p := &ws.confirm
 	p.open = true
-	p.title = o.title
-	p.subtitle = o.subtitle
-	p.detail = o.detail
-	p.confirmLabel = o.confirmLabel
-	p.danger = o.danger
-	p.onConfirm = o.onConfirm
+	p.confirmOptions = o
 	ws.modals.push(modalConfirm)
 	bumpSig(&p.rev)
 }
@@ -98,8 +88,11 @@ func confirmDialog(ws *workspace) {
 			tone:     tone,
 			width:    520,
 			body: func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
-					dialogMonoLines(p.detail, tk.FontSM, tk.Text)
+				// 与错误弹窗共用正文滚动卡片：长后果说明在限高框内滚动。
+				dialogCard("confirm-detail", 320, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1))).Children(func() {
+						dialogMonoLines(p.detail, tk.FontSM, tk.Text)
+					})
 				})
 			},
 			actions: func() {

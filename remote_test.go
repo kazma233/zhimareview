@@ -52,9 +52,18 @@ func TestFetchAllStreamsProgress(t *testing.T) {
 	}, 5*time.Second, "fetch progress not applied")
 	q.drain()
 
-	if ws.fetchAll.done != len(repos) || ws.fetchAll.failed != 1 {
-		t.Fatalf("progress = %d done / %d failed, want %d/1",
-			ws.fetchAll.done, ws.fetchAll.failed, len(repos))
+	failedItems := 0
+	for _, it := range ws.fetchAll.items {
+		switch it.state {
+		case fetchFailed:
+			failedItems++
+		case fetchOK:
+		default:
+			t.Fatalf("fetch item not settled: %+v", it)
+		}
+	}
+	if failedItems != 1 {
+		t.Fatalf("failed items = %d, want 1 (all %d settled)", failedItems, len(repos))
 	}
 	// 每个仓库 start+done 各一次，外加最终结果投递（reloadCommits 还会投递，
 	// 只作下限断言）
@@ -71,7 +80,6 @@ func TestFetchAllWhileRunningIsNoop(t *testing.T) {
 	repos := []git.Repo{{Path: "/root/a", Name: "a", Rel: "a"}}
 	ws.repos = repos
 	ws.fetchAll.start(repos)
-	ws.fetchAll.done = 1
 	ws.fetchAll.items[0].state = fetchOK
 
 	ws.fetchAllRepos()
@@ -79,7 +87,7 @@ func TestFetchAllWhileRunningIsNoop(t *testing.T) {
 	if !ws.fetchAll.running {
 		t.Fatal("running flag cleared unexpectedly")
 	}
-	if ws.fetchAll.done != 1 || len(ws.fetchAll.items) != 1 || ws.fetchAll.items[0].state != fetchOK {
+	if len(ws.fetchAll.items) != 1 || ws.fetchAll.items[0].state != fetchOK {
 		t.Fatalf("running fetch was reset: %+v", ws.fetchAll)
 	}
 }
@@ -100,8 +108,14 @@ func TestFetchAllReposAggregatesErrors(t *testing.T) {
 	if ws.fetchAll.running {
 		t.Error("fetchAll.running must be cleared after completion")
 	}
-	if ws.fetchAll.done != 3 || ws.fetchAll.failed != 1 {
-		t.Errorf("progress = %d done / %d failed, want 3/1", ws.fetchAll.done, ws.fetchAll.failed)
+	failedItems := 0
+	for _, it := range ws.fetchAll.items {
+		if it.state == fetchFailed {
+			failedItems++
+		}
+	}
+	if failedItems != 1 {
+		t.Errorf("failed items = %d, want 1", failedItems)
 	}
 	if ws.err != nil || ws.errOpen {
 		t.Fatalf("fetch failures must not open error dialog: err=%+v open=%v", ws.err, ws.errOpen)
@@ -134,13 +148,13 @@ func TestFetchAllReposAggregatesErrors(t *testing.T) {
 	}
 }
 
-// 进度状态机：开始/完成/重复回调/最终校准都只计一次（零值面板起步，
-// bump 的惰性 rev 建立在此路径上）。
+// 进度状态机：开始/完成/重复回调/最终校准（零值面板起步，bump 的惰性
+// rev 建立在此路径上）。
 func TestFetchAllPaneTracksProgress(t *testing.T) {
 	repos := []git.Repo{{Path: "/a", Name: "a"}, {Path: "/b", Name: "b"}}
 	var f fetchAllPane
 	f.start(repos)
-	if !f.running || f.done != 0 || len(f.items) != 2 {
+	if !f.running || len(f.items) != 2 || f.items[0].state != fetchWaiting || f.items[1].state != fetchWaiting {
 		t.Fatalf("start = %+v, want running with two waiting items", f)
 	}
 	f.markStart("/a")
@@ -148,22 +162,22 @@ func TestFetchAllPaneTracksProgress(t *testing.T) {
 		t.Fatalf("state after start = %v, want running", f.items[0].state)
 	}
 	f.markDone(git.FetchResult{Repo: repos[0]})
-	if f.items[0].state != fetchOK || f.done != 1 || f.failed != 0 {
-		t.Fatalf("after done = %+v, want 1 ok / 0 failed", f)
+	if f.items[0].state != fetchOK || f.items[1].state != fetchWaiting {
+		t.Fatalf("after done = %+v, want a ok and b still waiting", f)
 	}
 	f.markDone(git.FetchResult{Repo: repos[0]}) // 迟到/重复回调
-	if f.done != 1 {
-		t.Fatalf("done = %d after duplicate callback, want 1", f.done)
+	if f.items[0].state != fetchOK {
+		t.Fatalf("duplicate callback changed item 0: %+v", f.items[0])
 	}
 	f.applyResults([]git.FetchResult{
 		{Repo: repos[0]},
 		{Repo: repos[1], Err: errors.New("boom")},
 	})
-	if f.running || f.done != 2 || f.failed != 1 {
-		t.Fatalf("applyResults = %+v, want finished with 2 done / 1 failed", f)
+	if f.running {
+		t.Fatalf("applyResults = %+v, want finished", f)
 	}
-	if f.items[1].state != fetchFailed || f.items[1].err != "boom" {
-		t.Fatalf("failed item = %+v, want boom", f.items[1])
+	if f.items[0].state != fetchOK || f.items[1].state != fetchFailed || f.items[1].err != "boom" {
+		t.Fatalf("applyResults items = %+v, want a ok / b failed", f.items)
 	}
 }
 

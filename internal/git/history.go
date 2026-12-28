@@ -37,10 +37,14 @@ func LogCommits(repoPath string, skip, limit int) ([]CommitRow, error) {
 	out, err := Run(repoPath, args...)
 	if err != nil {
 		// 空仓库/尚未产生首个提交的 unborn 分支：HEAD 无提交，git log 非零
-		// 退出；这是空历史而不是读取失败，返回 0 条让历史页展示「没有提交」。
+		// 退出；rev-parse --verify --quiet HEAD 以退出码 1 报告缺失（非 git
+		// 目录/损坏仓库是 128 等其它码）。只有前者是空历史，返回 0 条让历史
+		// 页展示「没有提交」，其余错误照常上抛。
 		if commandExited(err) {
-			if _, revErr := Run(repoPath, "rev-parse", "--verify", "--quiet", "HEAD"); revErr != nil && commandExited(revErr) {
-				return nil, nil
+			if _, revErr := Run(repoPath, "rev-parse", "--verify", "--quiet", "HEAD"); revErr != nil {
+				if code, ok := commandExitCode(revErr); ok && code == 1 {
+					return nil, nil
+				}
 			}
 		}
 		return nil, err

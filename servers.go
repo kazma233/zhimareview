@@ -336,6 +336,15 @@ func serverRemoveDialog(ws *workspace) {
 	})
 }
 
+// serverRowState 是服务器行右侧状态区的三种呈现。
+type serverRowState int
+
+const (
+	serverRowIdle serverRowState = iota
+	serverRowConnecting
+	serverRowDisabled
+)
+
 // serverRow 是一条紧凑服务器卡片：认证图标在最前，后面是目标文本；
 // 编辑/移除按钮只在行 hover 或键盘焦点在行内时显示并接收输入（静止时
 // 点击穿透到行连接区）。自动建连在途时该行右侧换成 spinner + 连接中…，
@@ -368,24 +377,24 @@ func serverRow(ws *workspace, tk tokens, sv store.SSHServer) {
 		})
 		sel.OnClick(func() { ws.selectServer(sv) })
 		// 右侧状态区：在途显示连接状态，空闲显示 hover/焦点浮动的编辑与移除。
-		ui.DynamicOn(func() string {
+		ui.DynamicOn(func() serverRowState {
 			p.rev.Get()
 			switch {
 			case p.busy && p.connecting == target:
-				return "connecting"
+				return serverRowConnecting
 			case p.busy:
-				return "disabled"
+				return serverRowDisabled
 			default:
-				return "idle"
+				return serverRowIdle
 			}
-		}, func(state string) {
+		}, func(state serverRowState) {
 			switch state {
-			case "connecting":
+			case serverRowConnecting:
 				ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					ui.Spinner().Style(s.Width(12), s.Height(12), s.TextColor(tk.Accent))
 					ui.Text("连接中…").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
 				})
-			case "idle":
+			case serverRowIdle:
 				// 浮动操作只在行 hover/焦点在行内时显示：编辑/移除不触发连接。
 				edit := hoverAction(tk, "编辑 "+target, "编辑连接配置", icEdit, hovered.Get, row.FocusWithin)
 				edit.OnClick(func() { ws.openEditServer(sv) })

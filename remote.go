@@ -35,8 +35,6 @@ type fetchAllPane struct {
 	// started 是本次批量 fetch 的开始时间（汇总日志耗时用）
 	started time.Time
 	items   []fetchRepoItem
-	done    int
-	failed  int
 }
 
 // bump 让卡片/头部绑定刷新（零值起步时惰性建 rev）。
@@ -50,8 +48,6 @@ func (f *fetchAllPane) bump() {
 func (f *fetchAllPane) start(repos []git.Repo) {
 	f.running = true
 	f.started = time.Now()
-	f.done = 0
-	f.failed = 0
 	f.items = make([]fetchRepoItem, len(repos))
 	for i, repo := range repos {
 		f.items[i] = fetchRepoItem{repo: repo}
@@ -84,9 +80,7 @@ func (f *fetchAllPane) markDone(res git.FetchResult) {
 		if res.Err != nil {
 			it.state = fetchFailed
 			it.err = res.Err.Error()
-			f.failed++
 		}
-		f.done++
 		f.bump()
 		return
 	}
@@ -95,8 +89,6 @@ func (f *fetchAllPane) markDone(res git.FetchResult) {
 // applyResults 用最终结果校准整张结果表：进度回调可能因队列时序缺失，
 // 完成时以 FetchRepos 的返回值作为权威结果。
 func (f *fetchAllPane) applyResults(results []git.FetchResult) {
-	f.done = 0
-	f.failed = 0
 	for i := range f.items {
 		f.items[i].state = fetchWaiting
 		f.items[i].err = ""
@@ -216,13 +208,16 @@ func (ws *workspace) pullRepo(repo string, rebase bool) {
 		func(err error) { ws.applyRemoteOp(root, repo, "pull", err) })
 }
 
-// applyRemoteOp 收尾远程操作：清除在途标记与卡片失败状态并反馈错误。
-// pull 无论成败都重扫工作区（冲突或变基中断也要反映真实现场），错误在
-// 重扫应用之后再落，避免 applyScanState 清空错误条把 pull 失败信息冲掉；
-// fetch 不碰工作区。期间换了根目录或回选择态则跳过后续刷新。
+// applyRemoteOp 收尾远程操作：先落地在途标记与卡片失败状态（不依赖重扫），
+// 失败另记 remote.op.fail；pull 无论成败都重扫工作区（冲突或变基中断也要
+// 反映真实现场），fetch 不碰工作区。期间换了根目录或回选择态则跳过后续刷新。
 func (ws *workspace) applyRemoteOp(root, repo, op string, err error) {
 	// 失败留痕与在途标记先落地：卡片状态不依赖重扫是否完成
 	ws.projects.finishOp(repo, op, err)
+	if err != nil {
+		logError("remote", "remote.op.fail", "远程操作失败",
+			"op", op, "repo_id", applog.HashID(repo), "err_kind", errKind(err), "detail", redactForLog(err.Error()))
+	}
 	// 期间已换根或回选择态：结果作废
 	if ws.root != root || ws.mode != "work" {
 		return

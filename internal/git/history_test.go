@@ -184,3 +184,11 @@ func TestLogCommitsUnbornRepoEmpty(t *testing.T) {
 		t.Fatalf("unborn commits = %+v, want empty", commits)
 	}
 }
+
+// 非 git 目录/损坏仓库是读取失败，不能当 unborn 静默成空历史。
+func TestLogCommitsOutsideRepoReturnsError(t *testing.T) {
+	dir := filepathToSlash(t.TempDir())
+	if commits, err := LogCommits(dir, 0, 0); err == nil {
+		t.Fatalf("LogCommits(non-git) = %+v, nil; want read error", commits)
+	}
+}

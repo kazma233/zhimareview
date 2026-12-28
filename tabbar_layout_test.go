@@ -104,6 +104,80 @@ func TestTabBarControlsScaleWithTitleBar(t *testing.T) {
 	}
 }
 
+// 双击进入重命名后输入框宽度要与原 tab 等宽，后续 tab 不得被横推（含
+// 未读错误红点常驻槽与 20×20 关闭钮）；有/无未读错误都不跳。
+func TestTabBarRenameKeepsNeighborTabStable(t *testing.T) {
+	for _, withErr := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unread-error=%v", withErr), func(t *testing.T) {
+			a, tt := tabApp(t)
+			if withErr {
+				ws := a.tabs[0]
+				ws.err = &errInfo{title: "x", body: "y", id: "12345678"}
+				ws.errSeen = false
+				ws.bumpErr()
+				tt.Frame()
+				tt.Frame()
+			}
+			before, ok := tt.Find("sandbox")
+			if !ok {
+				t.Fatalf("neighbor tab missing: %q", tt.Texts())
+			}
+			doubleClickTab(t, tt, "projA")
+			tt.Frame()
+			tt.Frame()
+			if !a.tabs[0].tabMeta.renaming {
+				t.Fatal("rename did not start")
+			}
+			after, ok := tt.Find("sandbox")
+			if !ok {
+				t.Fatalf("neighbor tab missing during rename: %q", tt.Texts())
+			}
+			if abs32(before.X-after.X) > 0.5 {
+				t.Fatalf("neighbor tab shifted on rename: %.1f -> %.1f", before.X, after.X)
+			}
+		})
+	}
+}
+
+// 未溢出时滚动箭头槽位仍占位：溢出状态切换时滚动区宽度不跳。
+func TestTabBarArrowSlotsKeepLayoutStable(t *testing.T) {
+	tabScrollBounds := func(tt *ui.Tester) ui.Rect {
+		for _, info := range tt.AccessAll() {
+			if info.Role == ui.RoleScroll && info.Bounds.Y < 40 && info.Bounds.H <= 32 {
+				return info.Bounds
+			}
+		}
+		t.Fatalf("tab scroll viewport missing: %v", tt.AccessAll())
+		return ui.Rect{}
+	}
+	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
+	tt := ui.NewTester(a.view, 930, 600)
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
+	tt.Frame()
+	tt.Frame()
+	before := tabScrollBounds(tt)
+	if _, ok := tt.Find("向左滚动标签页"); ok {
+		t.Fatal("overflow arrow should not be exposed when tabs fit")
+	}
+	for i := 0; i < 20; i++ {
+		ws := a.newTabWorkspace()
+		ws.root = fmt.Sprintf("/tmp/overflow-%02d", i)
+		ws.setMode("work")
+		a.tabs = append(a.tabs, ws)
+	}
+	a.bump()
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("向左滚动标签页"); !ok {
+		t.Fatal("overflow arrow missing after tabs overflow")
+	}
+	after := tabScrollBounds(tt)
+	if abs32(before.W-after.W) > 0.5 || abs32(before.X-after.X) > 0.5 {
+		t.Fatalf("tab scroll viewport shifted when arrows appeared: before=%+v after=%+v", before, after)
+	}
+}
+
 // tab 多到超出窗口宽度：滚动区收纳内容，＋ 固定在右端不被挤出窗口。
 // 根目录唯一（/tmp/projects 的 N 个子目录），避免误配「标签页 X」精确名。
 func TestTabBarOverflowScrolls(t *testing.T) {

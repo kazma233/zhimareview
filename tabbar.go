@@ -118,9 +118,9 @@ const tabScrollStep float32 = 200
 // tab 的首击被吞。延迟只影响提交时机，不影响输入与 Esc/Enter。
 const tabRenameBlurDelay = 80 * time.Millisecond
 
-// tabArrow 渲染单个实心三角滚动箭头（dir -1 左 / +1 右）。恒在：没溢出
-// （MaxX 是上一帧布局写入的滚动余量）或已滚到对应尽头时置灰禁用。
-// 点击平滑滚一个步长（Spring）。
+// tabArrow 渲染固定 16×20 槽位内的滚动箭头（dir -1 左 / +1 右，随标题栏
+// 等比缩放）。标签页没溢出时槽位留空、不挂按钮；溢出时恒在，到对应尽头
+// 一侧置灰禁用。点击平滑滚一个步长（Spring）。
 func tabArrow(a *application, dir int, barH float32) {
 	tk := appTokens()
 	k := tabBarScale(barH)
@@ -135,20 +135,23 @@ func tabArrow(a *application, dir int, barH float32) {
 		label = "向右滚动标签页"
 	}
 	// 宽比高窄（基准 16×20，随标题栏等比缩放）：三角天然窄高比，缩宽省横向空间。
-	// 标签页没溢出时整对隐去（Hidden 保留占位，布局不跳动）；溢出时常驻、
-	// 到尽头的一侧置灰禁用。
-	noOverflow := func() bool { return a.tabScroll.MaxX() <= 0 }
-	btn := ui.ButtonBase().Label(label).Disabled(atEnd).Hidden(noOverflow).
-		Style(s.Width(16*k), s.Height(20*k), s.Radius(tk.RowRadius), s.NoShrink(true),
-			s.Background(tk.Text.Alpha(0.12)), s.Hover(s.Background(tk.Text.Alpha(0.2))))
-	// 内容必须在 Children 闭包内创建（挂载契约，见 docs 坑记录）
-	btn.Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
-			drawSolidArrow(p, r, dir > 0, tk.Text)
+	// 槽位恒占：标签页没溢出时 Show 不挂按钮（不暴露无障碍/输入），槽位仍
+	// 保留使溢出出现时滚动区与相邻控件不横向跳动；溢出时常驻、到尽头一侧禁用。
+	ui.Box().Style(s.Width(16*k), s.Height(20*k), s.NoShrink(true)).Children(func() {
+		ui.Show(func() bool { return a.tabScroll.MaxX() > 0 }, func() {
+			btn := ui.ButtonBase().Label(label).Disabled(atEnd).
+				Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(tk.RowRadius), s.NoShrink(true),
+					s.Background(tk.Text.Alpha(0.12)), s.Hover(s.Background(tk.Text.Alpha(0.2))))
+			// 内容必须在 Children 闭包内创建（挂载契约，见 docs 坑记录）
+			btn.Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+					drawSolidArrow(p, r, dir > 0, tk.Text)
+				})
+			})
+			btn.OnClick(func() {
+				a.tabScroll.ScrollTo(a.tabScroll.X()+float32(dir)*tabScrollStep, 0, ui.Smooth)
+			})
 		})
-	})
-	btn.OnClick(func() {
-		a.tabScroll.ScrollTo(a.tabScroll.X()+float32(dir)*tabScrollStep, 0, ui.Smooth)
 	})
 }
 
@@ -262,7 +265,7 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 				inp.Focus()
 				inp.SetTextSelection(0, utf8.RuneCountInString(ws.tabMeta.draft))
 			}
-			inp.Style(s.Width(ws.renameInputWidth()), s.Height(barH-12), s.Padding(0, 4), s.Radius(tk.BadgeRadius),
+			inp.Style(s.Width(ws.renameInputWidth(closeSize)), s.Height(barH-12), s.Padding(0, 4), s.Radius(tk.BadgeRadius),
 				s.FontSize(tk.FontSM), s.Background(tk.Background), s.BorderWidth(1),
 				s.BorderColor(tk.Border), s.NoShrink(true)).Key(ws)
 		} else {
@@ -334,19 +337,16 @@ func tabView(a *application, tabs *ui.TabsParts, i int, barH float32) {
 	})
 }
 
-// renameInputWidth 让编辑框与原 tab 内容近似同宽：扣掉左右 padding、与
-// 关闭钮的 gap 和关闭钮本身，未读错误点占据的 10px 也扣掉；未知宽度或
-// 过窄时兜底，保证输入可用。
-func (ws *workspace) renameInputWidth() float32 {
+// renameInputWidth 让编辑框与原 tab 内容同宽：从点击时记录的 tab 宽度扣掉
+// 左右 padding、两处 child gap、恒占的 6px 未读红点槽和关闭钮（按标题栏
+// 等比缩放），未知宽度或过窄时兜底，保证输入可用。
+func (ws *workspace) renameInputWidth(closeSize float32) float32 {
 	w := ws.tabMeta.width
 	if w <= 0 {
 		return 140
 	}
-	w -= 16 + 4 + 14
-	if ws.err != nil && !ws.errSeen {
-		w -= 10
-	}
-	return min(max(w, 40), 320)
+	w -= 16 + 8 + 6 + closeSize
+	return min(max(w, 24), 320)
 }
 
 // startTabRename 进入内联编辑：草稿从当前展示名开始，重建后的输入框

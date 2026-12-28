@@ -461,10 +461,9 @@ func commitFileName(fp editor.FilePatch) string {
 	return name
 }
 
-// revertCommit 撤销一个提交（列表行右键）。合并提交由菜单禁用，
-// 这里不再重复判定——CommitRow.Merge 是列表加载时算好的权威值。
 // askRevertCommit 是列表行右键 revert 的确认入口：会生成反向提交并改动
-// 工作区/index（可能冲突），不可从界面撤销，先交代后果。
+// 工作区/index（可能冲突），不可从界面撤销，先交代后果。合并提交由菜单
+// 禁用，这里不再重复判定——CommitRow.Merge 是列表加载时算好的权威值。
 func (ws *workspace) askRevertCommit(row git.CommitRow) {
 	ws.askConfirm(confirmOptions{
 		title:        "revert 提交",
@@ -476,6 +475,7 @@ func (ws *workspace) askRevertCommit(row git.CommitRow) {
 	})
 }
 
+// revertCommit 撤销一个提交（确认通过后执行）。
 func (ws *workspace) revertCommit(row git.CommitRow) {
 	ws.runWrite(func() error {
 		return git.RevertCommit(ws.activeRepo, row.Hash)

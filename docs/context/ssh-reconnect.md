@@ -34,9 +34,9 @@
 workspace 状态（唯一写点 transport.go；`enterLocalRoot` 同步收尾）：
 
 - `conn connState`：连接可用性三态——`connIdle` / `connReconnecting`（自动
-  重连在途，轮询短路、读失败静默、界面「重连中…」）/ `connDisconnected`
-  （放弃自动重连或密码档案断线，空态给重连入口）。`down()` 是「连接不可用」
-  的唯一谓词。三态取代两个 bool：组合里那个非法态被消掉。
+  重连在途，轮询短路、读失败静默、顶栏徽标「重连中…」、内容区空态 spinner） /
+  `connDisconnected`（放弃自动重连或密码档案断线，空态给重连入口）。`down()`
+  是「连接不可用」的唯一谓词。三态取代两个 bool：组合里那个非法态被消掉。
 - `connRev`：连接状态变化信号。断线提示（主区/diff 列表/目录列表/顶栏）都
   订阅它，不借项目卡/扫描的 rev 顺带刷新。
 - `reconnectGen`：重连世代。手动重连、换根与重连落地（`resumeRemoteRoot`）
@@ -82,10 +82,11 @@ workspace 状态（唯一写点 transport.go；`enterLocalRoot` 同步收尾）�
   首次打开文件就失败的会话：断线态保持加载态、主区改显示断线提示，重连
   落地后由重读接管；非断线的失败关掉会话回空态再弹错（不留 kind 为空、
   ed 为 nil 的会话，避免重挂主区撞上空编辑器状态）。
-- 空态优先显示断线：主区 landing、diff 列表、目录列表统一
-  「重连中…」（spinner）或「连接已断开 + 重新连接」；顶栏路径旁有徽标
-  （打开着 diff/文件时也可见）。文案常量 `connDownTitle`/`connReconnectLabel`
-  与动作 `reconnectManually` 在顶栏与空态共用一份。
+- 空态优先显示断线：主区 landing、diff 列表、目录列表的重连态只显示 spinner
+  （「重连中…」文字由顶栏徽标唯一承担），放弃自动重连后显示「连接已断开 +
+  重新连接」；顶栏路径旁有徽标（打开着 diff/文件时也可见）。断线文案常量
+  `connDownTitle`/`connReconnectLabel` 与动作 `reconnectManually` 在顶栏与
+  空态共用一份。
 - `errKind` 增加 `connection_lost`（"connection lost" / "EOF" /
   "use of closed network connection"），日志可区分断链与普通命令失败。
 

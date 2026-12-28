@@ -248,6 +248,8 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 	// 连接模态自身已收尾：只摘栈记录（不走 closeConnectState，避免清掉
 	// 下面的 pendingRoot/世代），再关闭可能压在下面的服务器列表。
 	ws.modals.leave(modalConnect)
+	// openRev 驱动弹窗壳卸载：只 bump rev 会留下旧层，选择器取消后重新露出。
+	bumpSig(&p.openRev)
 	bumpSig(&p.rev)
 	ws.closeServers()
 	// 重连/最近密码根路径：连接成功直接进入目标根（同一目标才有效，模态里

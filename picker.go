@@ -74,7 +74,7 @@ func (ws *workspace) pickBody() {
 									// 兄弟节点（不嵌套可点控件），各自有独立无障碍名；路径
 									// 换行完整展示。
 									sel := ui.ButtonBase().Label("打开 "+dir).
-										Style(s.Grow(1), s.Justify(s.Start), s.NoShrink(false), s.Gap(6), s.Height(20))
+										Style(s.Grow(1), s.Justify(s.Start), s.NoShrink(false), s.Gap(6), s.MinHeight(20))
 									sel.Children(func() {
 										// 固定宽序号组件、内容右对齐：两位数也对齐，文字贴向路径
 										ui.Row().Style(s.Width(tk.LetterW), s.Justify(s.End), s.NoShrink(true)).Children(func() {

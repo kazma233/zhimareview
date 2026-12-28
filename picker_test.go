@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -367,6 +368,35 @@ func TestPickerRecentRowsStayCompact(t *testing.T) {
 	p10, _ := tt2.Find(dirs[9])
 	if abs32(p9.X-p10.X) > 1 {
 		t.Errorf("path left edge 9=%v 10=%v, want aligned", p9.X, p10.X)
+	}
+}
+
+// 长路径换行后整块路径文字都在「打开」按钮命中区内，点首行也能进入目录。
+func TestPickerLongPathButtonCoversWrappedText(t *testing.T) {
+	longDir := "/tmp/work/" + strings.Repeat("very-long-segment-", 8)
+	ws := newWorkspace(nil)
+	ws.recent = []string{longDir}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+
+	textRect, ok := tt.Find(longDir)
+	if !ok {
+		t.Fatalf("long path text missing: %q", tt.Texts())
+	}
+	if textRect.H <= 24 {
+		t.Fatalf("fixture path did not wrap: text rect = %+v", textRect)
+	}
+	sel, ok := tt.AccessNamed("打开 " + longDir)
+	if !ok {
+		t.Fatalf("open button missing: %v", tt.AccessAll())
+	}
+	if sel.Bounds.Y > textRect.Y+0.5 || sel.Bounds.Y+sel.Bounds.H < textRect.Y+textRect.H-0.5 {
+		t.Fatalf("open button %+v does not cover wrapped path text %+v", sel.Bounds, textRect)
+	}
+	tt.ClickAt(ui.Point{X: textRect.X + 10, Y: textRect.Y + 4})
+	tt.Frame()
+	if ws.mode != "work" || ws.root != longDir {
+		t.Fatalf("click on first wrapped line did not open dir: mode=%q root=%q", ws.mode, ws.root)
 	}
 }
 

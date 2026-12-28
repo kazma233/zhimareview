@@ -13,7 +13,7 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 ## 项目约束
 
 - **线程模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 signal 驱动局部重建；**帧内同步调用窗口 API（如 `SetTitle`）必然死锁**。后台 goroutine 一律经 `post`（= `win.Update`）回主线程，落地后 bump 对应视图信号；`App.Path` 线程安全。
-- **挂载契约**：内容必须在 `Children` 闭包内创建，闭包外的元素不会挂载。
+- **挂载契约**：布局内容必须在 `Children` 闭包内创建，闭包外的元素不会挂到该父节点；`ui.Dialog`、`ToastViewportBase` 等 layer 注册 API 在 view 顶层调用，由框架 layer 承载，不属于布局挂载。
 - **有状态控件**（Tabs/Segmented/TextInput/Split/两棵树）构建前统一 `.Key(...)`；输入/选择等高频状态存 `ui.Signal`，不 bump 整页，避免丢焦点与滚动位置。
 - **editor 生命周期**：beta.11 起统一/分栏切换复用同一 `DiffState`，框架负责重挂绘制；内容变化仍换新的 `DiffState`，用来重置滚动、展开等会话状态。
 - **剩余高度**用 Grow 不用 Fill（Fill=父容器 100%，叠加其他行后基数超限）。

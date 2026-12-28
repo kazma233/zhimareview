@@ -223,8 +223,8 @@ func TestSettingsOpenLogFolder(t *testing.T) {
 	if !a.settings.open {
 		t.Fatal("settings modal closed unexpectedly")
 	}
-	if a.settings.err != "" {
-		t.Fatalf("open folder err = %q, want none", a.settings.err)
+	if _, ok := tt.AccessNamed("关闭通知"); ok {
+		t.Fatalf("unexpected error notice after successful open: %v", tt.AccessAll())
 	}
 	if tt.HasText("已打开日志文件夹") {
 		t.Errorf("modal texts = %v, want no success action feedback", tt.Texts())
@@ -242,8 +242,8 @@ func TestSettingsWithoutLogDir(t *testing.T) {
 		t.Fatalf("texts = %v, want unavailable log dir hint", tt.Texts())
 	}
 	a.exportDiagnosticsInteract()
-	if a.settings.err != "日志目录不可用" {
-		t.Fatalf("export err = %q, want 日志目录不可用", a.settings.err)
+	if !a.settings.open {
+		t.Fatalf("export guard should not close settings modal")
 	}
 }
 
@@ -329,8 +329,8 @@ func TestSettingsExportDiagnostics(t *testing.T) {
 	if _, err := os.Stat(dest); err != nil {
 		t.Fatalf("exported zip missing: %v", err)
 	}
-	if a.settings.exportBusy || a.settings.err != "" {
-		t.Fatalf("export state busy=%v err=%q, want idle no error", a.settings.exportBusy, a.settings.err)
+	if a.settings.exportBusy {
+		t.Fatal("export should be idle after finish")
 	}
 	if tt.HasText("已导出") || tt.HasText("正在导出") {
 		t.Errorf("modal texts = %v, want no success/progress action feedback", tt.Texts())
@@ -593,6 +593,37 @@ func TestWriteAndFetchAllLogs(t *testing.T) {
 	}
 	if _, ok := fetches[0]["duration_ms"]; !ok {
 		t.Errorf("fetch_all.done missing duration_ms: %v", fetches[0])
+	}
+}
+
+// 单仓库 fetch/pull 失败记 remote.op.fail（含 op/repo_id/err_kind/脱敏 detail），
+// 仍然只走卡片错误图标、不弹错误弹窗。
+func TestRemoteOpFailureLogs(t *testing.T) {
+	dir := t.TempDir()
+	startTestLogging(t, dir, store.LoggingPrefs{})
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = root
+	repos := git.FindRepos(root)
+	ws.applyScanState(root, repos, git.CollectChanges(repos))
+
+	ws.applyRemoteOp(root, repos[0].Path, "fetch", errors.New("fatal: boom"))
+	evs := readLogEvents(t, appLog.LogPath())
+	fails := eventsNamed(evs, "remote.op.fail")
+	if len(fails) != 1 {
+		t.Fatalf("remote.op.fail = %v, want one", fails)
+	}
+	ev := fails[0]
+	if ev["op"] != "fetch" || ev["repo_id"] != applog.HashID(repos[0].Path) || ev["err_kind"] != "command_failed" {
+		t.Errorf("remote.op.fail = %v, want op=fetch repo_id=%s err_kind=command_failed", ev, applog.HashID(repos[0].Path))
+	}
+	if detail, _ := ev["detail"].(string); !strings.Contains(detail, "fatal: boom") {
+		t.Errorf("remote.op.fail detail = %q, want redacted error summary", detail)
+	}
+	if ws.errOpen || ws.err != nil {
+		t.Fatalf("fetch failure must not record tab error dialog: err=%+v open=%v", ws.err, ws.errOpen)
 	}
 }
 

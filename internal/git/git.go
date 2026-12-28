@@ -115,11 +115,21 @@ func (e *commandExitError) Error() string { return e.msg }
 // ExitCode 与 *exec.ExitError 同名，供 commandExited 统一识别本地与远程。
 func (e *commandExitError) ExitCode() int { return e.code }
 
+// commandExitCode 返回 git 命令非零退出的退出码（本地包装与远程
+// ExitStatus 共用 ExitCode 方法）；连接/启动/超时等执行失败返回 false。
+func commandExitCode(err error) (int, bool) {
+	var ec interface{ ExitCode() int }
+	if !errors.As(err, &ec) {
+		return 0, false
+	}
+	return ec.ExitCode(), true
+}
+
 // commandExited 报告 err 是否是 git 命令以非零退出码结束（而不是连接/
 // 执行失败）。
 func commandExited(err error) bool {
-	var ec interface{ ExitCode() int }
-	return errors.As(err, &ec)
+	_, ok := commandExitCode(err)
+	return ok
 }
 
 // ShowObject 读取 git 对象内容（rev 如 HEAD、:0=index）。
