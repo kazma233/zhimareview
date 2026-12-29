@@ -594,6 +594,7 @@ func dirPickDialogBody(ws *workspace, open *ui.Signal[bool]) {
 		body: func() {
 			ui.DynamicOn(p.rev.Get, func(int) {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(2))).Children(func() {
+					var pathEl ui.Element
 					ui.Row().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 						// 上级与磁盘下拉跟随当前目录变化：单独跟 navRev 重建，
 						// 不与输入框共用一层（重建输入框会丢焦点）
@@ -665,6 +666,7 @@ func dirPickDialogBody(ws *workspace, open *ui.Signal[bool]) {
 							return true
 						})
 						inp.Style(s.Height(28), s.Font(monoFont()), s.FontSize(tk.FontSM), s.Grow(1)).Key("dir-pick-path")
+						pathEl = inp.Element
 						// 选区清空时同步清除 ActiveDescendant，避免指向已取消选中的行。
 						ui.Effect(func() {
 							if p.sel.Get() == "" {
@@ -676,9 +678,9 @@ func dirPickDialogBody(ws *workspace, open *ui.Signal[bool]) {
 							p.focus = false
 							inp.Focus()
 						}
-						ui.DynamicOn(p.listRev.Get, func(int) {
-							dirPickList(ws, tk, inp.Element)
-						})
+					})
+					ui.DynamicOn(p.listRev.Get, func(int) {
+						dirPickList(ws, tk, pathEl)
 					})
 				})
 			})

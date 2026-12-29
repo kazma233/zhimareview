@@ -835,6 +835,21 @@ README、docs/architecture.md 与本文件的显式偏差列表同步。
     不变；焦点回来则取消挂起的提交。拖拽/菜单等改变 tab 宽度的收尾同样要
     避开「按下与释放之间」的窗口。
 
+21. **跨平台图标/文字中线不要用像素墨迹验证，也不要手调固定 `MarginTop`**
+    （2026-12-29，「macOS 写完 Windows 坏、Windows 修完 macOS 又坏」的根因）：
+    `Row Align(Center)` / `AlignSelf(Center)` 已经让图标与文字的布局盒中心精确
+    对齐；不同平台等宽字体的字形墨迹在行框内高低差 1–2.5 DIP，`tt.Image()`
+    取墨迹中心断言会随字体度量在 macOS/Windows 之间来回失败。按平台补
+    `MarginTop` 只是把失败挪到另一平台，且主题字号缩放后固定偏移还会继续
+    偏。规则：垂直中线按布局盒中心断言（文本元素 `Y+H/2` 相等）；只有 SVG
+    图标（跨平台光栅一致）才可与行盒中心做小容差墨迹比较；禁止为校字写
+    固定垂直 `MarginTop`，需要视觉微调时从运行时字体度量/基线或官方
+    `Align(Center)`、`Baseline` 派生，不给平台硬编码偏移。实现写法：同排
+    图标+文字用 `Row` 显式 `s.Align(s.Center)`（必要时子项
+    `s.AlignSelf(s.Center)`）让盒中心一致；整组在容器内水平居中时给 `Row`
+    加 `s.Justify(s.Center)`（或父容器 `s.Align(s.Center)`）——横排主轴用
+    `Justify`、交叉轴用 `Align`；横向顺序断言图标在文字左侧且间距符合 Gap。
+
 ## 组件库（widgets.go）
 
 真机验证后沉淀的复用模式，新界面前先看这里：

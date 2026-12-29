@@ -129,6 +129,34 @@ func openPicker(t *testing.T, ws *workspace, tt *ui.Tester) {
 	tt.Frame()
 }
 
+// 对话框布局：路径框独占上方整行，目录列表卡片在下方垂直排列，不挤在同一行。
+func TestDirPickerLayoutStacksPathAboveList(t *testing.T) {
+	f := &fakeFS{
+		roots: []string{"/"},
+		home:  "/home/u",
+		dirs: map[string][]fsx.Entry{
+			"/home/u": {fdir("alpha"), fdir("beta")},
+		},
+	}
+	ws, tt := pickTester(t, f)
+	openPicker(t, ws, tt)
+	tt.Frame()
+	inp, ok := tt.AccessNamed("路径与筛选")
+	if !ok {
+		t.Fatalf("path input missing: %v", tt.AccessAll())
+	}
+	card, ok := tt.AccessNamed("目录列表卡片")
+	if !ok {
+		t.Fatalf("list card missing: %v", tt.AccessAll())
+	}
+	if inp.Bounds.W < 300 {
+		t.Errorf("path input width = %v, want full row (>300); layout squeezed by sibling list", inp.Bounds.W)
+	}
+	if card.Bounds.Y < inp.Bounds.Y+inp.Bounds.H {
+		t.Errorf("list card at Y=%v overlaps path row end Y=%v; must stack below", card.Bounds.Y, inp.Bounds.Y+inp.Bounds.H)
+	}
+}
+
 // 打开选择器：应用内模态而非系统对话框，起始在主目录，只列可见目录。
 func TestDirPickerOpensAtHome(t *testing.T) {
 	f := &fakeFS{

@@ -797,8 +797,9 @@ func TestGoneUpstreamBranchNameRed(t *testing.T) {
 	}
 }
 
-// 分支行各元素（分支图标、分支名、待拉取/待push 计数、变更数）的可见墨迹
-// 垂直中心落在同一条水平中线上。
+// 分支行各元素（分支图标、分支名、待拉取/待push 计数、变更数）垂直对齐：
+// 文本按布局盒中心比较（不依赖平台字体墨迹）；图标是平台无关的 SVG，
+// 其墨迹中心只与行盒中心（=文本盒中心）比较。
 func TestProjectCardBranchLineCentered(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
@@ -832,13 +833,18 @@ func TestProjectCardBranchLineCentered(t *testing.T) {
 	if !ok {
 		t.Fatalf("change count missing: %q", tt.Texts())
 	}
-	icon := ui.Rect{X: name.X - 16, Y: name.Y, W: 12, H: name.H}
-	ys := []float32{center(icon), center(name), center(track), center(count)}
-	want := ys[1]
-	for i, y := range ys {
-		if abs32(y-want) > 0.75 {
-			t.Errorf("branch line element %d ink center Y = %.1f, want %.1f (all on one horizontal midline); rects: icon=%+v name=%+v track=%+v count=%+v",
-				i, y, want, icon, name, track, count)
+	boxCenter := func(r ui.Rect) float32 { return r.Y + r.H/2 }
+	want := boxCenter(name)
+	for i, r := range []ui.Rect{track, count} {
+		if got := boxCenter(r); abs32(got-want) > 0.75 {
+			t.Errorf("branch line text %d box center Y = %.1f, want %.1f; rects: name=%+v track=%+v count=%+v",
+				i, got, want, name, track, count)
 		}
+	}
+	// 图标不可访问（装饰），用其绘制区域墨迹中心对照行盒中心；SVG 光栅
+	// 跨平台一致，不受文本字体度量影响。
+	icon := ui.Rect{X: name.X - 16, Y: name.Y, W: 12, H: name.H}
+	if got := center(icon); abs32(got-want) > 1.5 {
+		t.Errorf("branch icon ink center Y = %.1f, want row box center %.1f; rects: icon=%+v name=%+v", got, want, icon, name)
 	}
 }
