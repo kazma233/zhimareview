@@ -144,7 +144,10 @@ func sideTree[V ui.ListValue[*sideRow]](l *selList, key, label string, roots V, 
 		}
 		return false
 	})
-	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, tk.ScrollbarGutter))
+	// TreeBase 无外观，不像 ui.List 自带滚动容器的 Overflow(Scroll)：
+	// 必须由调用方补上，否则虚拟列表不裁剪（滚动后的行会画到容器外），
+	// 滚动条也不绘制。
+	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Scroll), s.Padding(0, tk.ScrollbarGutter))
 	lst.Key(key).Label(label)
 	return lst
 }
@@ -515,7 +518,9 @@ func drawCaretDown(p *ui.Painter, r ui.Rect, color s.Color) {
 // 让它在受限容器里收缩出省略号，而不是用 min-content 把兄弟挤出去。
 func badge(text string) ui.Element {
 	tk := appTokens()
-	return ui.Badge(text).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Background(tk.Surface), s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.SingleLine(true), s.Overflow(s.ClipX))
+	// ui.Badge 自带 NoShrink(true)；不显式放开收缩会在行宽不足时
+	// 把相邻的 message/作者列挤出重叠，必须 Shrink 让内容按比例让位。
+	return ui.Badge(text).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Background(tk.Surface), s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.SingleLine(true), s.Overflow(s.ClipX), s.Shrink(1))
 }
 
 // 内容模式三档：主区头部统一的「统一 / 分栏 / 预览」分段控件。下标与

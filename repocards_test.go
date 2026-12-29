@@ -798,7 +798,7 @@ func TestGoneUpstreamBranchNameRed(t *testing.T) {
 }
 
 // 分支行各元素（分支图标、分支名、待拉取/待push 计数、变更数）的可见墨迹
-// 垂直中心落在同一条水平中线上：图标自身的光学偏移用 MarginTop 校正。
+// 垂直中心落在同一条水平中线上。
 func TestProjectCardBranchLineCentered(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")

@@ -180,10 +180,9 @@ func serverAuthIcon(tk tokens, auth string) ui.Element {
 		color = tk.StatusMod
 		icon = icLock
 	}
-	// 等宽 12px 的字形视觉中心比行框中心低约 2 DIP：AlignSelf 居中后
-	// 用 MarginTop 把图标盒下移一半的边距，使图标中线与右侧文字中线对齐
-	// （不改图标内容，不做绘制位移）。
-	el := ui.Icon(icon).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.AlignSelf(s.Center), s.MarginTop(4), s.TextColor(color))
+	// 与右侧文字同一垂直中线：图标自身的字形已在框内居中，不再用
+	// MarginTop 手工偏移（字号随主题缩放时固定偏移会偏斜）。
+	el := ui.Icon(icon).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.AlignSelf(s.Center), s.TextColor(color))
 	return el.Label(serverAuthLabel(auth)).Tooltip(serverAuthLabel(auth))
 }
 

@@ -203,7 +203,7 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Height(16), s.Gap(4), s.Align(s.Center)).Children(func() {
 					// 分支图标（lucide git-branch）紧跟分支名，颜色随分支态
-					ui.Icon(icBranch).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.MarginTop(1),
+					ui.Icon(icBranch).Style(s.Width(12), s.Height(12), s.NoShrink(true),
 						s.TextColor(tk.Muted),
 						s.When(func() bool { return branch().gone }, s.TextColor(tk.Danger))).AccessHidden(true)
 					branchText := ui.Text(func() string { return branch().text }).
