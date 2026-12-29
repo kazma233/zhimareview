@@ -7,7 +7,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 	_ "golang.org/x/image/bmp"  // ui.DecodeBitmap 解码 BMP
 	_ "golang.org/x/image/webp" // ui.DecodeBitmap 解码 WebP
 	"zhimareview/internal/fsx"
@@ -23,7 +22,10 @@ type fileView struct {
 	content string
 	// line 是打开请求要跳到的行（1 起，0 = 不跳）：搜索内容命中的点击带
 	// 行号；跳到即清零，之后的 watch 重载不再重复跳
-	line   int
+	line int
+	// anchor 是 Markdown 预览要定位到的锚点（链接带 #片段 打开时带）：
+	// 首次预览落地滚动后清掉，watch 重载不再重复跳
+	anchor string
 	bitmap *ui.Bitmap
 	// imgZoom 是图片预览的缩放/平移状态；内容变化时在 applyFile 归位
 	imgZoom imageZoom
@@ -35,6 +37,8 @@ type fileView struct {
 	// mdScroll 是 Markdown 预览的滚动位置，跨内容重载保留（v 本身按打开
 	// 会话新建，换文件自然从顶部开始）
 	mdScroll *ui.ScrollState
+	// md 是本次预览会话的图片加载状态（Options 与传输快照），换文件/重连时重建
+	md *mdSession
 }
 
 // fileMainView 是打开中的工作区文件：头部（路径居左，按钮全部靠右）+ 内容。
@@ -48,8 +52,8 @@ func (ws *workspace) fileMainView() {
 		// 路径中间截断让位，按钮组不收缩
 		ui.Row().Style(s.Width(s.Fill), s.Height(48), s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(ws.relPath(v.abs)).Style(s.Font(monoFont()), s.FontSize(tk.FontMD), s.Grow(1), s.SingleLine(true), s.Overflow(s.ClipX)).TruncateMiddle().Tooltip(v.abs)
-			// 统一/分栏/预览始终显示：只读文件没有 diff（统一/分栏禁用），
-			// Markdown 默认且只开放预览，其余文件三档全禁用
+			// 源码/预览只属于 Markdown 文本：只读文件没有 diff，不显示统一/分栏；
+			// 非 Markdown 不显示内容切换控件
 			ws.fileContentModeSwitch(isMd)
 		})
 		ui.Divider()
@@ -79,9 +83,9 @@ func (ws *workspace) fileMainView() {
 		case v.kind == "unsupported":
 			v.focusPending = false
 			emptyState("不支持打开该文件", "二进制内容，无法作为文本或图片预览")
-		case isMd && v.kind == "text":
+		case isMd && v.kind == "text" && ws.mdPreview:
 			v.focusPending = false
-			markdownPreview(v.content, &ws.mdOpts, v.mdScroll)
+			markdownPreview(v.content, v.md, v.mdScroll)
 		default:
 			// 官方编辑器自身可聚焦（build.go 的 Box.Focusable），但 State
 			// 没有 Focus()；用 Handle 绑住它，打开请求即可把键盘送进来。
@@ -99,17 +103,9 @@ func isMarkdownPath(path string) bool {
 	return strings.HasSuffix(strings.ToLower(path), ".md") || strings.HasSuffix(strings.ToLower(path), ".markdown")
 }
 
-func dirOf(abs string) string {
-	idx := strings.LastIndex(abs, "/")
-	if idx <= 0 {
-		return abs
-	}
-	return abs[:idx]
-}
-
-// openFile 打开一个工作区文件：带改动时直接展示 diff（目录入口），否则
-// 只读查看原内容（Markdown 默认预览）；文件属于某仓库时同步当前仓库。
-// 展开态/布局是全局偏好。
+// 打开一个工作区文件：带改动时直接展示 diff（目录入口），否则只读查看
+// 原内容（Markdown 默认源码，可在头部切到预览）；文件属于某仓库时同步
+// 当前仓库。展开态/布局是全局偏好。
 func (ws *workspace) openFile(abs string) {
 	ws.openFileAt(abs, 0)
 }
@@ -150,23 +146,34 @@ func (ws *workspace) reloadOpenFile() {
 // openFileAt 是 openFile 的带跳转版本：打开后跳到 line 行（1 起，0 = 从头
 // 显示），搜索结果的内容命中靠它定位。
 func (ws *workspace) openFileAt(abs string, line int) {
+	ws.openFileAs(abs, line, false, "")
+}
+
+// openFileAs 是打开请求的统一落点：preview 强制进入 Markdown 预览（链接
+// 带锚点跳转时用），anchor 是预览要滚动到的锚点（跨文件链接带过来的；
+// 同文件 #锚点由框架在预览内直接滚动）。
+func (ws *workspace) openFileAs(abs string, line int, preview bool, anchor string) {
 	if repo := ws.repoForAbs(abs); repo != "" {
 		ws.switchActiveRepo(repo)
 	}
-	// 带改动的文件一律从 diff 进入（三档控件的统一/分栏/预览都在 diff
-	// 头部），只读文件查看留给无改动文件
+	// 带改动的文件一律从 diff 进入（diff 布局与源码/预览控件都在 diff
+	// 头部），只读文件查看留给无改动文件；带锚点的 Markdown 链接与只读
+	// 文件同口径直接进预览并滚动定位
 	if ch := ws.changeForAbs(abs); ch != nil {
-		ws.openDiffFromDirAt(*ch, line)
+		ws.openDiffFromDirAtAnchor(*ch, line, anchor)
 		return
 	}
 	ws.closeDiff() // 主区以最后点击的为准：打开文件即让位出 diff（否则会一直显示旧 diff）
-	// 无改动 Markdown 默认预览且只有预览一档；其他文件仍是只读源码
-	ws.mdPreview = isMarkdownPath(abs)
+	// 打开文件默认源码；带锚点的 Markdown 链接直接进预览才能定位到标题
+	if anchor != "" && isMarkdownPath(abs) {
+		preview = true
+	}
+	ws.mdPreview = preview
 	// 焦点随打开请求进内容区：落地后由 fileMainView 构建时条件 AutoFocus 消费
 	// 旧内容区元素即将被替换：清掉焦点句柄，避免 apply 抢在旧元素上消费
 	ws.dirs.fileZoomHandle = ui.Element{}
 	ws.dirs.fileEdHandle = ui.Element{}
-	ws.dirs.file = &fileView{abs: abs, loading: true, line: line, focusPending: true, mdScroll: ui.NewScrollState()}
+	ws.dirs.file = &fileView{abs: abs, loading: true, line: line, anchor: anchor, focusPending: true, mdScroll: ui.NewScrollState()}
 	bumpSig(&ws.dirs.rev)
 	ws.bumpMain()
 	fs := ws.fs
@@ -181,6 +188,85 @@ func (ws *workspace) openFileAt(abs string, line int) {
 		}
 		ws.applyFile(abs, r.content, r.err)
 	})
+}
+
+// linkTargetState 是链接目标存在性检查的结果（远程 stat 在后台段执行）。
+type linkTargetState struct {
+	isDir bool
+	err   error
+}
+
+// openLinkTarget 是 Markdown 链接的打开落点：指向当前文件的链接留在当前
+// 视图（带锚点时切到预览并定位）；缺失/目录目标走通知浮层不弹模态；普通
+// 文件走应用内打开，带 #锚点的 Markdown 目标直接进预览并滚动。
+func (ws *workspace) openLinkTarget(abs, anchor string) {
+	if ws.isCurrentTarget(abs) {
+		if anchor != "" && isMarkdownPath(abs) {
+			ws.openAnchorInPlace(anchor)
+		}
+		return
+	}
+	fs, readPath := ws.fs, ws.fsPath(abs)
+	gen := ws.transportGen
+	loadAsyncView(ws, func() linkTargetState {
+		fi, err := fs.Stat(readPath)
+		if err != nil {
+			return linkTargetState{err: err}
+		}
+		return linkTargetState{isDir: fi.IsDir()}
+	}, func(st linkTargetState) {
+		if ws.transportGen != gen {
+			return
+		}
+		if st.err != nil {
+			if ws.noteTransportFailure(st.err) {
+				return
+			}
+			notifyWarning("md-link", "链接目标不存在", ws.relPath(abs))
+			return
+		}
+		if st.isDir {
+			notifyWarning("md-link", "链接目标是目录", ws.relPath(abs))
+			return
+		}
+		a := ""
+		if anchor != "" && isMarkdownPath(abs) {
+			a = anchor
+		}
+		ws.openFileAs(abs, 0, a != "", a)
+	})
+}
+
+// isCurrentTarget 判断 abs 是否就是主区当前打开的文件（只读查看或 diff）。
+func (ws *workspace) isCurrentTarget(abs string) bool {
+	if f := ws.dirs.file; f != nil && f.abs == abs {
+		return true
+	}
+	return ws.diffv.open != nil && ws.diffv.target() == abs
+}
+
+// openAnchorInPlace 在当前 Markdown 会话内定位锚点：切到预览并把锚点交给
+// 会话，首帧后由 markdownPreview 滚动。
+func (ws *workspace) openAnchorInPlace(anchor string) {
+	if v := ws.dirs.file; v != nil {
+		v.md = ws.sessionFor(v.md, v.abs)
+		v.md.setAnchor(anchor)
+		ws.mdPreview = true
+		ws.bumpMain()
+		return
+	}
+	if ws.diffv.open != nil {
+		if ws.diffv.sides != nil && ws.diffv.sides.binary {
+			return
+		}
+		if ws.diffv.md != nil {
+			ws.diffv.md.setAnchor(anchor)
+		} else {
+			ws.diffv.anchor = anchor
+		}
+		ws.mdPreview = true
+		ws.bumpMain()
+	}
 }
 
 // fileResult 是文件读取管线的加载结果。
@@ -256,7 +342,6 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	}
 	ws.dirs.file.kind = "text"
 	ws.dirs.file.bitmap = nil
-	ws.mdPreview = isMarkdownPath(abs)
 	// 官方编辑器只读查看：按文件名选语言做语法高亮，未知扩展名为纯文本
 	st := &editor.State{
 		Buffer:          editor.NewBuffer(string(content)),
@@ -267,7 +352,16 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	st.Buffer.SetLanguage(editor.LanguageFor(abs))
 	ws.dirs.file.ed = st
 	if isMarkdownPath(abs) {
-		ws.mdOpts.LoadImage = markdown.FileImages(dirOf(abs))
+		// 同会话内容重载复用 Options（已解码图片不重拉）；换文件/换连接才重建
+		v := ws.dirs.file
+		v.md = ws.sessionFor(v.md, abs)
+		// 跨文件链接带来的锚点：交给预览 Options 在首帧后定位并消费
+		if v.anchor != "" {
+			v.md.setAnchor(v.anchor)
+			v.anchor = ""
+		}
+	} else {
+		ws.dirs.file.md = nil
 	}
 	// 文本同样由视图构建时条件 AutoFocus 把焦点送进编辑器
 	ws.jumpToFileLine()

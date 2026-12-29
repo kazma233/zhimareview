@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 	"zhimareview/internal/applog"
 	"zhimareview/internal/git"
 )
@@ -224,6 +223,12 @@ type diffPane struct {
 	// mdScroll 是 Markdown 预览的滚动位置，跨内容重载保留；打开新会话时
 	// 换新状态从顶部开始（见 openDiffAs）
 	mdScroll *ui.ScrollState
+	// md 是 Markdown 预览会话的图片加载状态（Options 与传输快照），换 diff/
+	// 重连时重建
+	md *mdSession
+	// anchor 是跨文件链接带来的锚点：applyDiffState 建好会话后转入 mdSession，
+	// 首帧后由 markdownPreview 滚动并清空
+	anchor string
 }
 
 // target 返回当前打开 diff 的文件绝对路径；未打开返回空串（调用方必须
@@ -262,7 +267,7 @@ func (d *diffPane) adopt(v git.Change) {
 // 无需 Invalidate。
 func (ws *workspace) openDiff(v git.Change) {
 	ws.diffv.fromDir = false
-	ws.openDiffAs(v, 0)
+	ws.openDiffAs(v, 0, "")
 }
 
 // openDiffFromDir 是目录列表入口：带改动的文件从文件列表打开时直接展示
@@ -274,18 +279,27 @@ func (ws *workspace) openDiffFromDir(v git.Change) {
 // openDiffFromDirAt 是 openDiffFromDir 的带定位版本：打开后滚到新侧第
 // line 行（1 起，0 = 从头），搜索结果的内容命中靠它定位。
 func (ws *workspace) openDiffFromDirAt(v git.Change, line int) {
-	ws.diffv.fromDir = true
-	ws.openDiffAs(v, line)
+	ws.openDiffFromDirAtAnchor(v, line, "")
 }
 
-func (ws *workspace) openDiffAs(v git.Change, line int) {
+// openDiffFromDirAtAnchor 同 openDiffFromDirAt，并带上 Markdown 链接的
+// 锚点（跨文件链接指向有改动的 Markdown 时直接进预览并定位）。
+func (ws *workspace) openDiffFromDirAtAnchor(v git.Change, line int, anchor string) {
+	ws.diffv.fromDir = true
+	ws.openDiffAs(v, line, anchor)
+}
+
+func (ws *workspace) openDiffAs(v git.Change, line int, anchor string) {
 	ws.dirs.file = nil // 主区以最后点击的为准：打开 diff 即让位出文件查看
-	// 预览模式不记忆：每次打开都是差异视图，用户手动切预览
-	ws.mdPreview = false
+	// 预览模式不记忆：每次打开都是差异视图（源码），用户手动切预览；
+	// 带锚点的 Markdown 链接例外，直接进预览才能定位到标题
+	ws.mdPreview = anchor != "" && isMarkdownPath(v.Path)
+	ws.diffv.anchor = anchor
 	ws.diffv.open = &v
 	ws.diffv.seq++
 	seq := ws.diffv.seq
 	ws.diffv.mdScroll = ui.NewScrollState()
+	ws.diffv.md = nil
 	// 展开未修改是全局偏好：打开只读配置，不写盘
 	ws.diffv.loading = true
 	ws.diffv.sides = nil
@@ -381,8 +395,18 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	ws.diffv.bitmapNew = nil
 	// 内容变化即归位图片缩放：缩放属于旧内容，新内容从适配态重新看
 	ws.diffv.imgZoom.reset()
-	// Markdown 预览的本地图片按文件所在目录解析
-	ws.mdOpts.LoadImage = markdown.FileImages(dirOf(changeAbs(v)))
+	// Markdown 预览的本地/远程图片按文件所在目录解析（会话内 Options 独立，
+	// 不同文件/目录不共享图片缓存）
+	if isMarkdownPath(v.Path) && !sides.binary {
+		ws.diffv.md = ws.sessionFor(ws.diffv.md, changeAbs(v))
+		if ws.diffv.anchor != "" {
+			ws.diffv.md.setAnchor(ws.diffv.anchor)
+			ws.diffv.anchor = ""
+		}
+	} else {
+		ws.diffv.md = nil
+		ws.diffv.anchor = ""
+	}
 	// 焦点随打开请求进内容区，落地时一次性消费（Focus 的 pending 语义
 	// 覆盖控件还没 build 的时序）；watch 重读早退时不动它
 	takeFocus := ws.diffv.focusPending
@@ -434,8 +458,8 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 }
 
 // diffLayout 把分段选择换算成官方布局：0=统一，1=分栏。
-func diffLayout(seg int) editor.DiffLayout {
-	if seg == 1 {
+func diffLayout(seg layoutMode) editor.DiffLayout {
+	if seg == layoutSplit {
 		return editor.DiffSplit
 	}
 	return editor.DiffUnified
@@ -526,13 +550,14 @@ func (ws *workspace) renderSeparator(sep ui.Element, s *editor.DiffSeparator) {
 // （点击全展开），展开态上下尖角相向（点击收起全部），方向即语义，无
 // 文字文案；悬停提示只保可发现性，不占版面。初始展开态取全局偏好，图标
 // 与文案由 DiffState.Expanded() 绑定真实展开态（含分隔条分步展开）。
-func (ws *workspace) expandToggle(expanded bool) {
+// disabled 用于 Markdown 预览态：保留槽位但禁用，切回源码不移位。
+func (ws *workspace) expandToggle(expanded, disabled bool) {
 	tk := appTokens()
 	tip := "展开未修改"
 	if expanded {
 		tip = "收起未修改"
 	}
-	b := ui.ButtonBase().Label(tip).Style(style.Width(24), style.Height(24), style.Radius(tk.RowRadius), style.NoShrink(true),
+	b := ui.ButtonBase().Label(tip).Disabled(disabled).Style(style.Width(24), style.Height(24), style.Radius(tk.RowRadius), style.NoShrink(true),
 		style.Hover(style.Background(tk.SurfaceHover))).Key("expand-unchanged").Tooltip(tip)
 	// 尖角画法沿用官方分隔条的 ExpandAll 图标（跨度 d=3.5、描边 1.5）：
 	// 收起态尖点朝内停在与展开态开口相同的位置（cy∓2），开口端外移到
@@ -554,6 +579,9 @@ func (ws *workspace) expandToggle(expanded bool) {
 		p.StrokePath(&path, 1.5, c)
 	})
 	b.OnClick(func() {
+		if disabled {
+			return
+		}
 		expanded := ws.diffv.ed.Expanded()
 		// 展开未修改是全局偏好：显式切换即写内存并落盘
 		ws.diffPrefs().Expand = !expanded
@@ -571,6 +599,7 @@ func (ws *workspace) closeDiff() {
 	ws.diffv.open = nil
 	ws.diffv.sides = nil
 	ws.diffv.jumpLine = 0
+	ws.diffv.anchor = ""
 	ws.bumpMain()
 }
 
@@ -877,18 +906,21 @@ func (ws *workspace) diffView() {
 					ui.Text(sectionLabel(v.Section)).Style(style.FontSize(tk.FontSM), style.TextColor(tk.Muted))
 				})
 			})
-			// 统一的三档内容控件：文本 diff 可用统一/分栏，Markdown 另外
-			// 开放预览；二进制与加载中不可用。展开未修改是文本 diff 的
-			// 内容范围开关，紧邻内容模式组，不另加竖线分隔
+			// 两组内容控件：统一/分栏（diff 布局，全局偏好）与 Markdown 的
+			// 源码/预览（会话态）。展开未修改是文本 diff 的内容范围开关，
+			// 紧邻内容组，不另加竖线分隔
 			ws.diffContentModeSwitch(isMD)
 			// 展开开关的槽位恒定占 24×24（加载中/二进制时留空）：文本 diff
-			// 落地时三档控件与开关都不移位，布局不跳动。
+			// 落地时内容控件与开关都不移位，布局不跳动；Markdown 预览态
+			// 保留槽位但禁用。
 			ui.Box().Style(style.Width(24), style.Height(24), style.NoShrink(true)).Children(func() {
 				if ws.diffv.sides != nil && !ws.diffv.sides.binary {
 					// 展开未修改的图标开关：收起态上下尖角外扩=点击全展开，
 					// 展开态尖角相向=点击收起；打开时的初始态取全局偏好，
 					// 切换即写回并落盘
-					ui.DynamicOn(func() bool { return ws.diffv.ed.Expanded() }, func(expanded bool) { ws.expandToggle(expanded) })
+					ui.DynamicOn(func() bool { return ws.diffv.ed.Expanded() }, func(expanded bool) {
+						ws.expandToggle(expanded, isMD && ws.mdPreview)
+					})
 				}
 			})
 		})
@@ -906,15 +938,15 @@ func (ws *workspace) diffView() {
 		case ws.diffv.sides != nil && ws.diffv.sides.binary:
 			// 二进制：图片旧/新两侧并排对比（新增/删除单侧占满），非图片维持空态
 			ws.binaryDiffView(tk)
-		case ws.mdPreview && ws.diffv.sides != nil:
+		case ws.mdPreview && ws.diffv.sides != nil && !ws.diffv.sides.binary:
 			// Markdown 预览：渲染工作区（新侧）内容
-			markdownPreview(ws.diffv.sides.newValue, &ws.mdOpts, ws.diffv.mdScroll)
+			markdownPreview(ws.diffv.sides.newValue, ws.diffv.md, ws.diffv.mdScroll)
 		case ws.diffv.sides != nil && ws.diffv.sides.oldValue == ws.diffv.sides.newValue:
 			emptyState("两侧内容一致", "")
 		case ws.diffv.sides != nil:
 			// 布局在渲染帧统一落值：切换偏好即帧内生效，也免去在切换
 			// 控件处逐视图回写
-			ws.diffv.ed.Layout = diffLayout(ws.diffPrefs().Layout)
+			ws.diffv.ed.Layout = diffLayout(layoutMode(ws.diffPrefs().Layout))
 			editor.DiffView(ws.diffv.ed).Style(style.Width(style.Fill), style.Grow(1))
 			if ws.diffv.focusPending {
 				// DiffView 返回的根 Box 不可聚焦，内部两侧编辑器元素也不暴露给

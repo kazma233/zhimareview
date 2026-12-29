@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,8 +12,8 @@ import (
 	"zhimareview/internal/git"
 )
 
-// Markdown 内容模式走统一的「统一 / 分栏 / 预览」分段控件：无改动 Markdown
-// 默认渲染预览，只开放预览一档；旧源码开关与「查看 diff」勾选已移除。
+// Markdown 预览走独立的「源码 / 预览」分段控件：无改动 Markdown 默认源码，
+// 可切到预览再切回；旧「查看 diff」勾选已移除。
 
 func mdPreviewWorkspace(t *testing.T) (*workspace, *ui.Tester) {
 	t.Helper()
@@ -31,39 +32,54 @@ func mdPreviewWorkspace(t *testing.T) (*workspace, *ui.Tester) {
 	return ws, tt
 }
 
+// clickPreview 把当前 Markdown 会话切到预览态。
+func clickPreview(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("预览"); err != nil {
+		t.Fatalf("click 预览: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+}
+
 func TestMarkdownFileDefaultsToPreview(t *testing.T) {
 	ws, tt := mdPreviewWorkspace(t)
 
-	// 无改动 Markdown 默认渲染预览，不走源码编辑器
-	if !ws.mdPreview {
-		t.Fatal("mdPreview = false, want rendered preview by default for unchanged markdown")
+	// 无改动 Markdown 默认源码；源码/预览两档都可用，不显示统一/分栏
+	if ws.mdPreview {
+		t.Fatal("mdPreview = true, want source view by default for unchanged markdown")
 	}
-	if !tt.HasText("正文") {
-		t.Fatalf("markdown content not rendered: %q", tt.Texts())
+	assertContentModeChoice(t, tt, "源码", false, true)
+	assertContentModeChoice(t, tt, "预览", false, false)
+	for _, label := range []string{"统一", "分栏"} {
+		if info, ok := tt.AccessNamed(label); ok {
+			t.Errorf("read-only markdown should not show %q: %+v", label, info)
+		}
 	}
-	if tt.HasText("源码") || tt.HasText("查看 diff") {
+	if tt.HasText("查看 diff") {
 		t.Fatalf("retired controls still present: %q", tt.Texts())
 	}
-	// 三档始终显示，仅预览启用并选中；统一/分栏禁用
-	for _, label := range []string{"统一", "分栏", "预览"} {
-		info, ok := tt.AccessNamed(label)
-		if !ok {
-			t.Fatalf("content mode choice %q missing: %q", label, tt.Texts())
-		}
-		if label == "预览" {
-			if info.Disabled || !info.Checked {
-				t.Errorf("预览 = disabled:%v checked:%v, want enabled and chosen", info.Disabled, info.Checked)
-			}
-			continue
-		}
-		if !info.Disabled {
-			t.Errorf("%s should be disabled for an unchanged file", label)
-		}
+	if ws.dirs.file.ed == nil || !strings.Contains(ws.dirs.file.ed.Buffer.String(), "# 标题") {
+		t.Fatal("unchanged markdown source view should show read-only editor with content")
 	}
+
+	// 切预览：渲染 Markdown，再切回源码
+	clickPreview(t, tt)
+	if !ws.mdPreview || !tt.HasText("正文") {
+		t.Fatalf("markdown preview not rendered: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
+	}
+	if err := tt.Click("源码"); err != nil {
+		t.Fatalf("click 源码: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if ws.mdPreview {
+		t.Fatal("clicking 源码 should return to source view")
+	}
+	assertContentModeChoice(t, tt, "源码", false, true)
 }
 
-// 打开另一个 Markdown 文件同样默认预览（无改动文件只有预览一档），不会
-// 落到源码视图。
+// 打开另一个 Markdown 文件同样默认源码，可各自切到预览。
 func TestMarkdownPreviewDefaultOnOpenAnother(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	for _, name := range []string{"a.md", "b.md"} {
@@ -79,6 +95,10 @@ func TestMarkdownPreviewDefaultOnOpenAnother(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
+	if ws.mdPreview {
+		t.Fatal("first markdown file should default to source view")
+	}
+	clickPreview(t, tt)
 	if !ws.mdPreview || !tt.HasText("标题 a.md") {
 		t.Fatalf("first markdown file not previewed: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
 	}
@@ -87,6 +107,10 @@ func TestMarkdownPreviewDefaultOnOpenAnother(t *testing.T) {
 	waitFileLoaded(t, ws)
 	tt.Frame()
 	tt.Frame()
+	if ws.mdPreview {
+		t.Fatal("next markdown file should default to source view")
+	}
+	clickPreview(t, tt)
 	if !ws.mdPreview || !tt.HasText("标题 b.md") {
 		t.Fatalf("next markdown file not previewed: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
 	}
@@ -108,6 +132,7 @@ func TestMarkdownPreviewScrollsToBottomInsideWindow(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
+	clickPreview(t, tt)
 	scrollPreviewToEnd(tt)
 	end, ok := tt.Find("END")
 	if !ok {
@@ -153,6 +178,7 @@ func TestMarkdownPreviewKeepsScrollOnFileReload(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
+	clickPreview(t, tt)
 	scrollPreviewToEnd(tt)
 	before, ok := tt.Find("END-ANCHOR")
 	if !ok || before.Y < 0 || before.Y+before.H > 800 {

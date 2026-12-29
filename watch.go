@@ -153,6 +153,9 @@ func (ws *workspace) startWatch() {
 					if ws.structureChanged(found) {
 						ws.rescan(ws.root)
 					}
+					// 根目录外（../ 等）的 Markdown 图片收不到本根 watch 提示，
+					// 借兜底扫描做全量 stat 刷新，与远程轮询同口径
+					ws.refreshMDImages(nil)
 				})
 			}
 		}
@@ -241,6 +244,9 @@ func (ws *workspace) handleFsEvents(root string, paths []string) {
 	if ws.dirs.file != nil && hintHitAny(root, paths, ws.dirs.file.abs, true) {
 		ws.reloadOpenFile()
 	}
+	// 当前预览已加载过的图片变化（本地 watch 提示按 hint 过滤；Markdown
+	// 内容没变时框架缓存会一直显示旧图，需清掉对应条目后重建）
+	ws.refreshMDImages(paths)
 	// 文件列表视图显示时才重读目录：隐藏期间跳过（可复用缓存保留），
 	// 切回文件视图时由 ensureDirView 统一刷新根与已展开目录。
 	if ws.dirViewVisible() {
@@ -435,6 +441,8 @@ func (ws *workspace) pollRefresh(root string) {
 	if ws.dirs.file != nil {
 		ws.reloadOpenFile()
 	}
+	// 远程轮询没有提示路径：检查当前预览已加载过的全部图片是否变化
+	ws.refreshMDImages(nil)
 	if ws.dirViewVisible() {
 		ws.reloadDirs(ws.dirReloadTargets(root))
 	}

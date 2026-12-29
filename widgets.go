@@ -523,25 +523,31 @@ func badge(text string) ui.Element {
 	return ui.Badge(text).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Background(tk.Surface), s.Padding(2, 6), s.Radius(tk.BadgeRadius), s.SingleLine(true), s.Overflow(s.ClipX), s.Shrink(1))
 }
 
-// 内容模式三档：主区头部统一的「统一 / 分栏 / 预览」分段控件。下标与
-// 标签顺序绑定；统一/分栏沿用全局布局偏好（写入 config.json），预览是
-// Markdown 专属的会话模式。
+// layoutMode 是 diff 布局两档：统一 / 分栏（全局偏好，写入 config.json）。
+type layoutMode int
+
 const (
-	contentModeUnified = iota
-	contentModeSplit
-	contentModePreview
+	layoutUnified layoutMode = iota
+	layoutSplit
 )
 
-// contentModeSwitch 是主区头部统一的内容模式切换控件：三档始终显示，
-// 按文件能力禁用不可用档位（mode=-1 表示全禁用、无选中）；显式选择走
-// onSelect。用分段控件而非改文案的按钮，选项宽度与位置不随状态跳变。
-func (ws *workspace) contentModeSwitch(mode int, allowUnified, allowSplit, allowPreview bool, onSelect func(int), onLayout func(int)) {
-	seg := ui.NewSignal(mode)
-	ch := ui.Segmented(seg, "统一", "分栏", "预览")
-	ch.Choice(contentModeUnified).Disabled(!allowUnified)
-	ch.Choice(contentModeSplit).Disabled(!allowSplit)
-	ch.Choice(contentModePreview).Disabled(!allowPreview)
-	ch.Key("content-mode").Label("内容视图")
+// sourcePreviewMode 是 Markdown 的源码 / 预览两档（会话态，不写配置）。
+type sourcePreviewMode int
+
+const (
+	sourcePreviewSource sourcePreviewMode = iota
+	sourcePreviewPreview
+)
+
+// layoutSwitch 是 diff 头部（含历史详情）的「统一 / 分栏」分段控件：
+// 两档始终显示，按能力禁用；显式选择走 onSelect，其他 tab/入口改全局
+// 布局偏好时经 onLayout 跟随重建。
+func (ws *workspace) layoutSwitch(mode layoutMode, allowUnified, allowSplit bool, onSelect func(layoutMode), onLayout func(layoutMode)) {
+	seg := ui.NewSignal(int(mode))
+	ch := ui.Segmented(seg, "统一", "分栏")
+	ch.Choice(int(layoutUnified)).Disabled(!allowUnified)
+	ch.Choice(int(layoutSplit)).Disabled(!allowSplit)
+	ch.Key("diff-layout").Label("diff 布局")
 	first := true
 	syncing := false
 	ui.Watch(seg.Get, func(v, _ int) {
@@ -553,10 +559,10 @@ func (ws *workspace) contentModeSwitch(mode int, allowUnified, allowSplit, allow
 			syncing = false
 			return
 		}
-		if v == mode {
+		if layoutMode(v) == mode {
 			return
 		}
-		onSelect(v)
+		onSelect(layoutMode(v))
 	})
 	if onLayout != nil {
 		firstLayout := true
@@ -565,80 +571,111 @@ func (ws *workspace) contentModeSwitch(mode int, allowUnified, allowSplit, allow
 				firstLayout = false
 				return
 			}
-			if seg.Peek() < 0 || seg.Peek() == contentModePreview || seg.Peek() == v || syncing {
+			if seg.Peek() == v || syncing {
 				return
 			}
 			// 其他 tab/入口改了全局布局：当前视图跟随并重建（本地选择时 seg
 			// 已先变为目标值，因此不会和 onSelect 重复重建）。
 			syncing = true
 			seg.Set(v)
-			onLayout(v)
+			onLayout(layoutMode(v))
 		})
 	}
 }
 
-// fileContentModeSwitch 是只读文件查看头部的三档控件：无改动文件没有
-// diff，统一/分栏始终禁用；Markdown 文本只开放预览（并默认就是预览），
-// 不支持预览的文本/图片/二进制全禁用。打开/重载时由 openFileAt/applyFile
-// 把 ws.mdPreview 置为 Markdown 扩展名（默认预览）。
-func (ws *workspace) fileContentModeSwitch(isMD bool) {
-	v := ws.dirs.file
-	canPreview := isMD && v != nil && v.kind == "text"
-	mode := -1
-	if canPreview {
-		mode = contentModePreview
-	}
-	ws.contentModeSwitch(mode, false, false, canPreview, func(v int) {
-		if v == contentModePreview {
-			if ws.mdPreview {
-				return
-			}
-			ws.mdPreview = true
-			ws.bumpMain()
+// sourcePreviewSwitch 是 Markdown 的「源码 / 预览」分段控件：两档始终显示，
+// 按能力禁用；只影响当前会话，不改全局布局偏好。
+func (ws *workspace) sourcePreviewSwitch(mode sourcePreviewMode, enabled bool, onSelect func(sourcePreviewMode)) {
+	seg := ui.NewSignal(int(mode))
+	ch := ui.Segmented(seg, "源码", "预览")
+	ch.Choice(int(sourcePreviewSource)).Disabled(!enabled)
+	ch.Choice(int(sourcePreviewPreview)).Disabled(!enabled)
+	ch.Key("source-preview").Label("内容视图")
+	first := true
+	ui.Watch(seg.Get, func(v, _ int) {
+		if first {
+			first = false
+			return
 		}
-	}, nil)
-}
-
-// diffContentModeSwitch 是 diff 头部的三档控件：文本 diff 开放统一/分栏；
-// Markdown 文本额外开放预览（当前预览态由 ws.mdPreview 表示，否则选中
-// 全局布局偏好）。二进制 diff 与加载中三档全禁用。选统一/分栏同时写全局
-// 布局偏好并落盘；选预览只切本会话，不改布局偏好。
-func (ws *workspace) diffContentModeSwitch(isMD bool) {
-	loadedText := ws.diffv.sides != nil && !ws.diffv.loading && !ws.diffv.sides.binary
-	canPreview := loadedText && isMD
-	mode := -1
-	if loadedText {
-		if isMD && ws.mdPreview {
-			mode = contentModePreview
-		} else {
-			mode = ws.diffPrefs().Layout
+		if sourcePreviewMode(v) == mode {
+			return
 		}
-	}
-	ws.contentModeSwitch(mode, loadedText, loadedText, canPreview, func(v int) {
-		switch v {
-		case contentModePreview:
-			if !canPreview || ws.mdPreview {
-				return
-			}
-			ws.mdPreview = true
-			ws.bumpMain()
-		case contentModeUnified, contentModeSplit:
-			ws.setDiffLayout(v)
-			ws.mdPreview = false
-			ws.bumpMain()
-		}
-	}, func(int) {
-		if !ws.mdPreview {
-			ws.bumpMain()
+		if onSelect != nil {
+			onSelect(sourcePreviewMode(v))
 		}
 	})
 }
 
-// historyContentModeSwitch 是历史详情头部的三档控件：与主 diff 共用全局
-// 布局偏好，统一/分栏开放、预览禁用；显式切换即写内存并落盘，所有视图/
-// 所有 tab 随即生效。
+// toggleMDPreview 切换 Markdown 源码/预览会话态（源码/预览控件共用）。
+func (ws *workspace) toggleMDPreview(v sourcePreviewMode) {
+	preview := v == sourcePreviewPreview
+	if ws.mdPreview == preview {
+		return
+	}
+	ws.mdPreview = preview
+	ws.bumpMain()
+}
+
+// fileContentModeSwitch 是只读文件查看头部的 Markdown「源码 / 预览」控件：
+// 非 Markdown 不显示任何内容切换；Markdown 文本默认源码，两档可用；
+// 加载中显示但禁用；图片/二进制不显示。只读文件没有 diff，不显示统一/分栏。
+func (ws *workspace) fileContentModeSwitch(isMD bool) {
+	if !isMD {
+		return
+	}
+	v := ws.dirs.file
+	if v == nil || v.loading {
+		ws.sourcePreviewSwitch(sourcePreviewSource, false, nil)
+		return
+	}
+	if v.kind != "text" {
+		return
+	}
+	mode := sourcePreviewSource
+	if ws.mdPreview {
+		mode = sourcePreviewPreview
+	}
+	ws.sourcePreviewSwitch(mode, true, ws.toggleMDPreview)
+}
+
+// diffContentModeSwitch 是 diff 头部的两组控件：
+//   - 统一/分栏：文本 diff（含加载中占位）显示，加载中/二进制/预览态禁用；
+//     Markdown 默认源码，预览态下禁用但保留位置，切回源码不移位；
+//   - 源码/预览：仅 Markdown 显示，加载中禁用，默认源码；预览态只切本会话，
+//     不改全局布局偏好。
+func (ws *workspace) diffContentModeSwitch(isMD bool) {
+	loadedText := ws.diffv.sides != nil && !ws.diffv.loading && !ws.diffv.sides.binary
+	loading := ws.diffv.loading
+	binary := ws.diffv.sides != nil && ws.diffv.sides.binary
+	if loading || loadedText {
+		allow := loadedText && !(isMD && ws.mdPreview)
+		ws.layoutSwitch(layoutMode(ws.diffPrefs().Layout), allow, allow, func(v layoutMode) {
+			if layoutMode(ws.diffPrefs().Layout) == v {
+				return
+			}
+			ws.setDiffLayout(int(v))
+			ws.bumpMain()
+		}, func(layoutMode) {
+			if !ws.mdPreview {
+				ws.bumpMain()
+			}
+		})
+	}
+	if !isMD || binary {
+		return
+	}
+	mode := sourcePreviewSource
+	if ws.mdPreview {
+		mode = sourcePreviewPreview
+	}
+	ws.sourcePreviewSwitch(mode, loadedText, ws.toggleMDPreview)
+}
+
+// historyContentModeSwitch 是历史详情头部的「统一 / 分栏」控件：与主 diff
+// 共用全局布局偏好；历史详情不提供 Markdown 源码/预览切换。显式切换即写
+// 内存并落盘，所有视图/所有 tab 随即生效。
 func (ws *workspace) historyContentModeSwitch() {
-	applyLayout := func(v int) {
+	applyLayout := func(v layoutMode) {
 		// 详情里每个 DiffView 都会随 detailRev 重挂；框架负责同一
 		// DiffState 的重挂绘制，这里只落布局。
 		for i := range ws.hist.diffs {
@@ -646,13 +683,13 @@ func (ws *workspace) historyContentModeSwitch() {
 		}
 		ws.bumpHistDetail()
 	}
-	ws.contentModeSwitch(ws.diffPrefs().Layout, true, true, false, func(v int) {
-		if v == contentModePreview || ws.diffPrefs().Layout == v {
+	ws.layoutSwitch(layoutMode(ws.diffPrefs().Layout), true, true, func(v layoutMode) {
+		if layoutMode(ws.diffPrefs().Layout) == v {
 			return
 		}
-		ws.setDiffLayout(v)
+		ws.setDiffLayout(int(v))
 		applyLayout(v)
-	}, func(v int) {
+	}, func(v layoutMode) {
 		applyLayout(v)
 	})
 }
@@ -660,15 +697,34 @@ func (ws *workspace) historyContentModeSwitch() {
 // markdownPreview 是 Markdown 预览的统一容器（diff 预览与文件查看共用）：
 // 内边距给正文留白，贴边滚动的长文没法读；水平 24 同时包住滚动条轨道宽。
 // scroll 归已打开会话所有：重载换新内容重建 ScrollView 时，TrackScroll 把
-// 滚动位置还原到上一帧（新内容更短则贴底），不把预览甩回顶部。
-func markdownPreview(src string, opts *markdown.Options, scroll *ui.ScrollState) {
+// 滚动位置还原到上一帧（新内容更短则贴底），不把预览甩回顶部。会话带
+// 跨文件链接锚点时，首帧布局后滚到对应标题/HTML 锚点。
+func markdownPreview(src string, sess *mdSession, scroll *ui.ScrollState) {
 	sv := ui.ScrollView()
 	if scroll != nil {
 		sv = sv.TrackScroll(scroll)
 	}
+	var view *markdown.ViewElement
 	sv.Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 24)).Children(func() {
-		markdown.View(src, opts)
+		// 按住 Ctrl/Cmd 悬停链接时立即出提示：动态主题把 TooltipDelay 置负
+		c := ui.Current()
+		ui.Themed(func() *ui.Theme {
+			th := *c.Theme()
+			if c.Modifiers()&(ui.Cmd|ui.Ctrl) != 0 {
+				th.TooltipDelay = -1
+			}
+			return &th
+		}).Style(s.Width(s.Fill), s.Background(s.Transparent)).Children(func() {
+			view = markdown.View(src, sess.opts)
+		})
 	})
+	if anchor := sess.consumeAnchor(); anchor != "" {
+		ui.AfterFrame(func() {
+			if view != nil {
+				view.ScrollToAnchor(anchor)
+			}
+		})
+	}
 }
 
 // emptyState 是居中的空态提示：一行主文案 + 一行可选副文案。

@@ -300,7 +300,7 @@ func TestApplyDiffStateSession(t *testing.T) {
 	}
 }
 
-// diff 头部的展开/收起图标开关：紧邻三档内容控件、无竖线分割；diff 列表
+// diff 头部的展开/收起图标开关：紧邻内容控件、无竖线分割；diff 列表
 // 打开默认收起（标签「展开未修改」），点击全展开（ExpandUnchanged 置位，
 // 标签变「收起未修改」），再点收起还原。切换左栏到文件列表不影响它。
 func TestDiffExpandToggle(t *testing.T) {
@@ -327,9 +327,12 @@ func TestDiffExpandToggle(t *testing.T) {
 	if !ok {
 		t.Fatalf("expand toggle missing from diff header: %q", tt.Texts())
 	}
-	preview, ok := tt.AccessNamed("预览")
+	preview, ok := tt.AccessNamed("分栏")
 	if !ok {
-		t.Fatal("content mode switch missing")
+		t.Fatal("diff layout switch missing")
+	}
+	if tt.HasText("源码") || tt.HasText("预览") {
+		t.Errorf("non-markdown diff should not show source/preview switch: %q", tt.Texts())
 	}
 	if expand.Bounds.X < 300 {
 		t.Errorf("expand toggle X = %.1f, want inside main diff header (not left sidebar)", expand.Bounds.X)
@@ -608,9 +611,11 @@ func TestDiffImageSidesRender(t *testing.T) {
 		if tt.HasText("二进制文件") {
 			t.Errorf("texts = %q, binary empty state must be gone", tt.Texts())
 		}
-		// 统一的三档控件始终显示，图片 diff 三档全禁用
-		for _, label := range []string{"统一", "分栏", "预览"} {
-			assertContentModeChoice(t, tt, label, true, false)
+		// 图片 diff 没有文本内容控件：统一/分栏与源码/预览都不显示
+		for _, label := range []string{"统一", "分栏", "源码", "预览"} {
+			if info, ok := tt.AccessNamed(label); ok {
+				t.Errorf("image diff should not show %q, got %+v", label, info)
+			}
 		}
 		// 展开未修改开关只在文本 diff 时出现在 diff 头部，图片 diff 不显示
 		if info, ok := tt.AccessNamed("展开未修改"); ok {

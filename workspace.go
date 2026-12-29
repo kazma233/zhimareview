@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 	"zhimareview/internal/fsx"
 	"zhimareview/internal/git"
 	"zhimareview/internal/store"
@@ -122,8 +121,7 @@ type workspace struct {
 	// 横切路由与开关
 	mainTab int // 0=工作区 1=提交历史（全页切换）
 
-	mdPreview bool             // Markdown 预览激活（无改动文件默认预览；diff 会话由三档控件切换）
-	mdOpts    markdown.Options // Markdown 预览配置（LoadImage 随打开的文件更新）
+	mdPreview bool // Markdown 预览激活（默认源码；只读文件与 diff 会话由源码/预览控件切换）
 	// localDiff 是 headless（无 application）时的全局 diff 偏好落点；
 	// 生产环境读写 application.cfg.Diff（见 diffPrefs）
 	localDiff    store.DiffPrefs

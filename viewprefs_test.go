@@ -183,7 +183,12 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 	if got := ws.hist.diffs[0].Layout; got != editor.DiffUnified {
 		t.Fatalf("initial history layout = %v, want unified", got)
 	}
-	assertContentModeChoice(t, tt, "预览", true, false)
+	// 历史详情只提供统一/分栏，不提供 Markdown 源码/预览
+	for _, label := range []string{"源码", "预览"} {
+		if info, ok := tt.AccessNamed(label); ok {
+			t.Errorf("history detail should not show %q: %+v", label, info)
+		}
+	}
 	assertDiffLinePainted(t, tt, "changed")
 	assertTesterClean(t, tt)
 

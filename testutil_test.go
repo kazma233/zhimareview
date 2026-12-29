@@ -70,7 +70,8 @@ func waitFileLoaded(t *testing.T, ws *workspace) {
 		5*time.Second, "file not loaded")
 }
 
-// assertContentModeChoice 断言统一/分栏/预览三档里某一档的可用与选中态。
+// assertContentModeChoice 断言内容切换控件里某一档的可用与选中态
+// （统一/分栏 与 源码/预览 两组共用同一断言）。
 func assertContentModeChoice(t *testing.T, tt *ui.Tester, label string, disabled, checked bool) {
 	t.Helper()
 	info, ok := tt.AccessNamed(label)

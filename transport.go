@@ -134,6 +134,7 @@ func (ws *workspace) enterLocalRoot(path string) {
 	ws.conn = connIdle
 	ws.reconnectGen++
 	ws.transportGen++
+	ws.resetMDSessions()
 	ws.root = path
 	ws.setMode("work")
 	ws.clearErr()
@@ -447,6 +448,9 @@ func (ws *workspace) resumeRemoteRoot(remote *fsx.Remote, path string, conn fsx.
 	ws.conn = connIdle
 	ws.reconnectGen++
 	ws.transportGen++
+	// 预览图片的传输快照绑定旧连接：重建会话 Options 让新连接重新加载
+	// （失败重试、断线期间的变化一起刷新）
+	ws.resetMDSessions()
 	if s, ok := conn.(*fsx.SSH); ok {
 		fsx.RegisterRemote(s)
 	}
@@ -518,6 +522,7 @@ func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.F
 	ws.conn = connIdle
 	ws.reconnectGen++
 	ws.transportGen++
+	ws.resetMDSessions()
 	ws.root = remote.EncodeRoot(path)
 	ws.setMode("work")
 	ws.clearErr()

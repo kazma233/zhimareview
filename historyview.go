@@ -173,7 +173,8 @@ func (ws *workspace) historyView() {
 						meta := fmt.Sprintf("%s · %s · %s", row.ShortHash, row.Author, row.Date)
 						ui.Text(meta).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.SingleLine(true), s.Overflow(s.ClipX)).Tooltip(meta)
 					})
-					// 三档内容控件：统一/分栏与主 diff 共用全局偏好，预览禁用
+					// diff 布局控件：统一/分栏与主 diff 共用全局偏好；历史
+					// 详情不提供 Markdown 源码/预览
 					ws.historyContentModeSwitch()
 				})
 				ui.Divider()
@@ -202,7 +203,7 @@ func (ws *workspace) historyView() {
 								})
 								if !fp.Binary {
 									// 布局是全局偏好，渲染帧统一落值
-									d.Layout = diffLayout(ws.diffPrefs().Layout)
+									d.Layout = diffLayout(layoutMode(ws.diffPrefs().Layout))
 									// DiffState.FitContent 让 diff 与行等高、由外层
 									// ScrollView 滚动；叠加 Grow 会覆盖内容高度（beta.13
 									// 实测小 diff 被撑到 3002，行下留白并传导给后续文件），

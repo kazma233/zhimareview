@@ -114,9 +114,9 @@ func TestOpenFileRoutesToDiff(t *testing.T) {
 	}
 }
 
-// diff 头部的统一/分栏/预览三档按文件能力启用：Markdown 文本三档全开
-// （统一/分栏走全局布局偏好，预览是会话模式）；非 Markdown 文本只开
-// 统一/分栏；旧的「预览/差异」与「查看 diff」控件不再出现。
+// diff 头部两组控件按文件能力启用：文本 diff 的「统一/分栏」可用；
+// Markdown 另外显示「源码/预览」（默认源码，预览只切本会话不改布局）；
+// 非 Markdown 只显示统一/分栏。旧「查看 diff」「差异」与合并三档不再出现。
 func TestContentModeSwitchOnDiff(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -135,19 +135,20 @@ func TestContentModeSwitchOnDiff(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
-	// Markdown diff：三档全可用，默认按全局布局选中统一
+	// Markdown diff：统一/分栏与源码/预览都可用，默认统一 + 源码
 	ws.openFile(root + "/doc.md")
 	waitDiffLoaded(t, ws)
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("查看 diff") || tt.HasText("差异") || tt.HasText("源码") {
+	if tt.HasText("查看 diff") || tt.HasText("差异") {
 		t.Fatalf("retired controls still present: %q", tt.Texts())
 	}
 	assertContentModeChoice(t, tt, "统一", false, true)
 	assertContentModeChoice(t, tt, "分栏", false, false)
+	assertContentModeChoice(t, tt, "源码", false, true)
 	assertContentModeChoice(t, tt, "预览", false, false)
 
-	// 切预览：渲染新侧 Markdown，不改全局布局偏好
+	// 切预览：渲染新侧 Markdown，不改全局布局偏好；统一/分栏与展开开关保留槽位但禁用
 	if err := tt.Click("预览"); err != nil {
 		t.Fatalf("click 预览: %v", err)
 	}
@@ -159,16 +160,37 @@ func TestContentModeSwitchOnDiff(t *testing.T) {
 	if !tt.HasText("MARKER") {
 		t.Fatalf("rendered markdown marker missing: %q", tt.Texts())
 	}
+	assertContentModeChoice(t, tt, "源码", false, false)
 	assertContentModeChoice(t, tt, "预览", false, true)
+	assertContentModeChoice(t, tt, "统一", true, true)
+	assertContentModeChoice(t, tt, "分栏", true, false)
+	if info, ok := tt.AccessNamed("展开未修改"); !ok || !info.Disabled {
+		t.Errorf("expand toggle in markdown preview = %+v ok=%v, want present and disabled", info, ok)
+	}
 
-	// 切分栏：退出预览、写全局布局偏好，再切统一同理
+	// 切回源码：展开开关恢复可用，统一/分栏恢复可用
+	if err := tt.Click("源码"); err != nil {
+		t.Fatalf("click 源码: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if ws.mdPreview {
+		t.Fatal("clicking 源码 should leave preview")
+	}
+	assertContentModeChoice(t, tt, "源码", false, true)
+	assertContentModeChoice(t, tt, "统一", false, true)
+	if info, ok := tt.AccessNamed("展开未修改"); !ok || info.Disabled {
+		t.Errorf("expand toggle after back to source = %+v ok=%v, want enabled", info, ok)
+	}
+
+	// 切分栏：写全局布局偏好，再切统一同理
 	if err := tt.Click("分栏"); err != nil {
 		t.Fatalf("click 分栏: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if ws.mdPreview || ws.diffPrefs().Layout != 1 {
-		t.Fatalf("after click 分栏: preview=%v layout=%d, want off/1", ws.mdPreview, ws.diffPrefs().Layout)
+	if ws.diffPrefs().Layout != 1 {
+		t.Fatalf("layout = %d after 分栏, want 1", ws.diffPrefs().Layout)
 	}
 	assertContentModeChoice(t, tt, "统一", false, false)
 	assertContentModeChoice(t, tt, "分栏", false, true)
@@ -180,18 +202,22 @@ func TestContentModeSwitchOnDiff(t *testing.T) {
 		t.Fatalf("layout = %d after 统一, want 0", ws.diffPrefs().Layout)
 	}
 
-	// 非 Markdown diff：统一/分栏可用，预览禁用
+	// 非 Markdown diff：只有统一/分栏，没有源码/预览
 	ws.openFile(root + "/note.txt")
 	waitDiffLoaded(t, ws)
 	tt.Frame()
 	tt.Frame()
 	assertContentModeChoice(t, tt, "统一", false, true)
 	assertContentModeChoice(t, tt, "分栏", false, false)
-	assertContentModeChoice(t, tt, "预览", true, false)
+	for _, label := range []string{"源码", "预览"} {
+		if info, ok := tt.AccessNamed(label); ok {
+			t.Errorf("non-markdown diff should not show %q: %+v", label, info)
+		}
+	}
 }
 
-// 文件查看头部的三档按文件能力禁用：无改动 Markdown 只开预览；无改动
-// 非 Markdown 与不支持预览的内容三档全禁用（正文仍是只读源码/图片）。
+// 文件查看头部：无改动 Markdown 有「源码/预览」两档（默认源码，可切预览
+// 再切回源码）；普通文本与图片不显示任何内容切换控件。
 func TestContentModeSwitchOnFile(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	write(t, root+"/doc.md", "# 标题\n\n正文\n")
@@ -204,42 +230,73 @@ func TestContentModeSwitchOnFile(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
-	// 无改动 Markdown：默认渲染预览，仅预览可用且选中
+	// 无改动 Markdown：默认源码，源码/预览都可用，不显示统一/分栏
 	ws.openFile(root + "/doc.md")
 	waitFileLoaded(t, ws)
 	tt.Frame()
 	tt.Frame()
-	if !ws.mdPreview || !tt.HasText("正文") {
-		t.Fatalf("markdown file not previewed by default: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
+	if ws.mdPreview {
+		t.Fatal("unchanged markdown should default to source view")
 	}
-	assertContentModeChoice(t, tt, "统一", true, false)
-	assertContentModeChoice(t, tt, "分栏", true, false)
-	assertContentModeChoice(t, tt, "预览", false, true)
-	if tt.HasText("查看 diff") || tt.HasText("源码") {
-		t.Fatalf("retired controls still present: %q", tt.Texts())
+	assertContentModeChoice(t, tt, "源码", false, true)
+	assertContentModeChoice(t, tt, "预览", false, false)
+	for _, label := range []string{"统一", "分栏"} {
+		if info, ok := tt.AccessNamed(label); ok {
+			t.Errorf("read-only file should not show %q: %+v", label, info)
+		}
+	}
+	if ws.dirs.file.ed == nil || !strings.Contains(ws.dirs.file.ed.Buffer.String(), "# 标题") {
+		t.Fatal("unchanged markdown source view should show read-only editor with content")
 	}
 
-	// 无改动普通文本：三档全禁用，仍显示只读源码
+	// 切预览：渲染 Markdown
+	if err := tt.Click("预览"); err != nil {
+		t.Fatalf("click 预览: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !ws.mdPreview || !tt.HasText("正文") {
+		t.Fatalf("markdown preview not shown after click: mdPreview=%v texts=%q", ws.mdPreview, tt.Texts())
+	}
+	assertContentModeChoice(t, tt, "预览", false, true)
+	assertContentModeChoice(t, tt, "源码", false, false)
+
+	// 切回源码：能看回 Markdown 原文
+	if err := tt.Click("源码"); err != nil {
+		t.Fatalf("click 源码: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if ws.mdPreview {
+		t.Fatal("clicking 源码 should show source view")
+	}
+	assertContentModeChoice(t, tt, "源码", false, true)
+
+	// 无改动普通文本：没有内容切换控件，仍是只读源码
 	ws.openFile(root + "/note.txt")
 	waitFileLoaded(t, ws)
 	tt.Frame()
 	tt.Frame()
-	for _, label := range []string{"统一", "分栏", "预览"} {
-		assertContentModeChoice(t, tt, label, true, false)
+	for _, label := range []string{"统一", "分栏", "源码", "预览"} {
+		if info, ok := tt.AccessNamed(label); ok {
+			t.Errorf("plain text file should not show %q: %+v", label, info)
+		}
 	}
 	if ws.dirs.file.ed == nil || ws.dirs.file.ed.Buffer.String() != "plain text\n" {
 		t.Fatal("plain text file should still render read-only source view")
 	}
 
-	// 不支持预览的图片：三档全禁用，图片预览仍正常显示
+	// 图片：没有内容切换控件，图片预览仍正常显示
 	ws.openFile(root + "/pic.png")
 	waitFor(t, func() bool {
 		return ws.dirs.file != nil && !ws.dirs.file.loading && ws.dirs.file.kind == "image"
 	}, 5*time.Second, "image not loaded")
 	tt.Frame()
 	tt.Frame()
-	for _, label := range []string{"统一", "分栏", "预览"} {
-		assertContentModeChoice(t, tt, label, true, false)
+	for _, label := range []string{"统一", "分栏", "源码", "预览"} {
+		if info, ok := tt.AccessNamed(label); ok {
+			t.Errorf("image file should not show %q: %+v", label, info)
+		}
 	}
 }
 
