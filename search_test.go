@@ -23,7 +23,7 @@ func TestSearchDialogContentFitsPanel(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "/tmp/x"
-	tt := newWorkspaceTester(ws, 1306, 900)
+	tt := newWorkspaceTester(t, ws, 1306, 900)
 	tt.Frame()
 	ws.openSearch()
 	tt.Frame()
@@ -67,7 +67,7 @@ func TestSearchRowsClearScrollbar(t *testing.T) {
 	}}
 	ws.refreshSearchRows()
 	th := testThemeWithScrollbar(10)
-	tt := newThemedWorkspaceTester(ws, 1000, 600, th)
+	tt := newThemedWorkspaceTester(t, ws, 1000, 600, th)
 	tt.Frame()
 	ws.openSearch()
 	tt.Frame()
@@ -125,7 +125,7 @@ func TestSearchDialogSizeFollowsWindow(t *testing.T) {
 		ws := newWorkspace(nil)
 		ws.setMode("work")
 		ws.root = "/tmp/x"
-		tt := newWorkspaceTester(ws, dims.w, dims.h)
+		tt := newWorkspaceTester(t, ws, dims.w, dims.h)
 		tt.Frame()
 		ws.openSearch()
 		tt.Frame()
@@ -215,7 +215,7 @@ func searchWorkspace(t *testing.T) (*workspace, *ui.Tester, string) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	return ws, tt, repo
@@ -546,7 +546,7 @@ func TestSearchContentHitJumpsToLine(t *testing.T) {
 	ws.root = root
 	ws.applyScanState(root, git.FindRepos(root), git.CollectChanges(git.FindRepos(root)))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
@@ -605,7 +605,7 @@ func TestSearchContentHitJumpsInDiff(t *testing.T) {
 	ws.root = root
 	ws.applyScanState(root, git.FindRepos(root), git.CollectChanges(git.FindRepos(root)))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.search.query = "needle"
 	ws.onSearchQueryChanged()
@@ -738,7 +738,7 @@ func TestSearchResultListStableAcrossRev(t *testing.T) {
 	ws.refreshSearchRows()
 	ws.openSearch()
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	n := len(tt.Remakes())
@@ -790,7 +790,7 @@ func TestSearchContentRowShowsFullText(t *testing.T) {
 	ws.search.contentDone = true
 	ws.search.contentHits = []searchHit{hit}
 	ws.refreshSearchRows()
-	tt := newWorkspaceTester(ws, 1000, 600)
+	tt := newWorkspaceTester(t, ws, 1000, 600)
 	tt.Frame()
 	ws.openSearch()
 	tt.Frame()
@@ -836,7 +836,7 @@ func TestSearchContentLabelKeepsMatchVisible(t *testing.T) {
 		line: 1, text: text, matchStart: ms, matchEnd: me,
 	}}
 	ws.refreshSearchRows()
-	tt := newWorkspaceTester(ws, 1000, 600)
+	tt := newWorkspaceTester(t, ws, 1000, 600)
 	tt.Frame()
 	ws.openSearch()
 	tt.Frame()
@@ -905,7 +905,7 @@ func TestSearchContentLongLineLabelsStayBounded(t *testing.T) {
 		})
 	}
 	ws.refreshSearchRows()
-	tt := newWorkspaceTester(ws, 1000, 600)
+	tt := newWorkspaceTester(t, ws, 1000, 600)
 	tt.Frame()
 	ws.openSearch()
 	tt.Frame()
@@ -992,7 +992,7 @@ func TestSearchHighlightsMatches(t *testing.T) {
 	ws.refreshSearchRows()
 	ws.openSearch()
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if ws.search.highlight == nil {

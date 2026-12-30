@@ -16,15 +16,13 @@ import (
 // 色点同色）：按当前主题解析令牌色，做成非模板 PNG 菜单图标（系统菜单与
 // 窗口内绘制的菜单都按原色显示）；同色图标只生成一次。
 func tabColorMenuIcon(tk tokens, key string) *mygo.MenuIcon {
-	if c := currentUI(); c != nil {
-		col, ok := tk.tabColor(key)
-		if !ok {
-			return nil
-		}
-		resolved := ui.Untrack(c.Theme).Resolve(col)
-		return dotMenuIcon(resolved.R, resolved.G, resolved.B)
+	col, ok := tk.tabColor(key)
+	if !ok {
+		return nil
 	}
-	return nil
+	c := ui.Current()
+	resolved := ui.Untrack(func() *ui.Theme { return c.Theme() }).Resolve(col)
+	return dotMenuIcon(resolved.R, resolved.G, resolved.B)
 }
 
 var (

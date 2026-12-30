@@ -50,7 +50,7 @@ func TestZoomImage(t *testing.T) {
 		}
 		zoom := &imageZoom{}
 		handle := &ui.Element{}
-		tt := ui.NewTester(func() {
+		tt := newTester(t, func() {
 			// 底部另放一个可聚焦元素：Tab 有处可去（只有一个可聚焦元素时
 			// Tab 环形循环回图片自身，测不出焦点离开）
 			ui.Column().Children(func() {
@@ -95,7 +95,7 @@ func TestZoomImage(t *testing.T) {
 			t.Fatal(err)
 		}
 		zoom := &imageZoom{}
-		tt := ui.NewTester(func() {
+		tt := newTester(t, func() {
 			ui.Box().Style(s.Width(400), s.Height(300)).Style(s.NoShrink(true)).Children(func() {
 				zoomImageView(bmp, zoom, &ui.Element{}, "测试图片")
 			})
@@ -224,7 +224,7 @@ func TestZoomImage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tt := ui.NewTester(func() {
+		tt := newTester(t, func() {
 			ui.Box().Style(s.Width(400), s.Height(300)).Style(s.NoShrink(true)).Children(func() {
 				zoomImageView(bmp, zoom, h, "图片预览")
 			})

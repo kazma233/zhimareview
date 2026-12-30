@@ -240,7 +240,7 @@ func TestHistoryRemoteControls(t *testing.T) {
 	ws.rebuildDerived()
 	ws.hist.loading = true // 阻止渲染帧触发真实 git 读取
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	for _, label := range []string{"项目", "a", "fetch", "pull", "全部 fetch", "合并提交", "刷新", "main", "↓3 ↑2"} {
 		if !tt.HasText(label) {
 			t.Errorf("texts = %q, want %q", tt.Texts(), label)
@@ -362,7 +362,7 @@ func TestHistorySearchFieldFilters(t *testing.T) {
 	ws.hist.allLoaded = true // 阻止搜索触发真实的全量加载
 	ws.hist.done = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	info, ok := tt.AccessNamed("搜索提交")
 	if !ok {
@@ -387,8 +387,8 @@ func TestHistorySearchFieldFilters(t *testing.T) {
 	}
 }
 
-// 历史页首次加载由页面构建后的 Post/切页 Watch 触发，不在 view body 里
-// 直接启动；headless 下同步落地也不应在组件构建期写信号。
+// 历史页首次加载由 ws.view 根部的 Watch（mainTabSig + activeRepoSig）触发，
+// 不在 view body 里启动；headless 下同步落地也不应在组件构建期写信号。
 func TestHistoryFirstLoadOutsideViewBody(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -397,10 +397,10 @@ func TestHistoryFirstLoadOutsideViewBody(t *testing.T) {
 	ws.setMode("work")
 	ws.root = root
 	ws.setMainTab(1)
-	// 页面先选中、仓库后到位：首次加载由 historyView 构建后的 Post 补触发。
+	// 页面先选中、仓库后到位：首次加载由 Watch apply 补触发。
 	ws.activeRepo = root
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if len(ws.hist.commits) == 0 {
@@ -428,7 +428,7 @@ func TestHistorySearchKeepsFocus(t *testing.T) {
 	ws.hist.allLoaded = true
 	ws.hist.done = true
 
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	if err := tt.Focus("搜索提交"); err != nil {
 		t.Fatalf("focus search: %v", err)
@@ -488,7 +488,7 @@ func TestProjectCardsShowBranchAndSelect(t *testing.T) {
 		"D:/repos/third-repo": {st: git.BranchStatus{Branch: "feature/login", Upstream: "origin/feature/login", Ahead: 3}, ok: true},
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	for _, want := range []string{"项目", "demo-repo", "other-repo", "third-repo",
 		"transfer_data_app_refresh", "↓2 ↑1", "main", "feature/login", "↑3", "1 个变更"} {
@@ -530,7 +530,7 @@ func TestProjectCardPullAvailability(t *testing.T) {
 		ws.activeRepo = "D:/repos/ok"
 		ws.rebuildDerived()
 		ws.projects.status = statuses
-		return newWorkspaceTester(ws, 1180, 800)
+		return newWorkspaceTester(t, ws, 1180, 800)
 	}
 	tt := mk(map[string]repoBranch{
 		"D:/repos/ok":       {st: git.BranchStatus{Branch: "main", Upstream: "origin/main"}, ok: true},
@@ -582,7 +582,7 @@ func TestCopyCommitHash(t *testing.T) {
 	ws.hist.done = true
 	ws.hist.sel = 0
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("abcdef1"); err != nil {
 		t.Fatal(err)
@@ -612,7 +612,7 @@ func TestCommitClickDoesNotLoop(t *testing.T) {
 	ws.hist.commits = ws.hist.all
 	ws.setCommits()
 	ws.hist.done = true
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("abc123d"); err != nil {
 		t.Fatal(err)

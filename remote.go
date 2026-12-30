@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -128,7 +129,7 @@ func (ws *workspace) fetchAllRepos() {
 	ws.fetchAll.start(repos)
 	// 在进入后台段之前捕获队列：load 闭包不得读取 workspace 状态
 	post := ws.post
-	loadAsync(ws, func() []git.FetchResult {
+	loadAsync(ws, context.Background(), func(context.Context) []git.FetchResult {
 		// headless（无主线程队列）不流式回调，直接同步拿最终结果
 		if post == nil {
 			return git.FetchRepos(repos)
@@ -193,7 +194,7 @@ func (ws *workspace) fetchRepo(repo string) {
 	}
 	root := ws.root
 	ws.projects.beginOp(repo, "fetch")
-	loadAsync(ws, func() error { return git.FetchRepo(repo) },
+	loadAsync(ws, context.Background(), func(context.Context) error { return git.FetchRepo(repo) },
 		func(err error) { ws.applyRemoteOp(root, repo, "fetch", err) })
 }
 
@@ -204,7 +205,7 @@ func (ws *workspace) pullRepo(repo string, rebase bool) {
 	}
 	root := ws.root
 	ws.projects.beginOp(repo, "pull")
-	loadAsync(ws, func() error { return git.PullRepo(repo, rebase) },
+	loadAsync(ws, context.Background(), func(context.Context) error { return git.PullRepo(repo, rebase) },
 		func(err error) { ws.applyRemoteOp(root, repo, "pull", err) })
 }
 

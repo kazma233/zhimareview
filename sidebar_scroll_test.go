@@ -64,7 +64,7 @@ func assertScrollCycleAt(t *testing.T, tt *ui.Tester, down, far string, wheel fu
 func TestSidebarScrollsChangesTree(t *testing.T) {
 	ws := scrollWorkspace(t, 120)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "f000.txt", "f040.txt", wheelAtSidebar)
 }
@@ -74,7 +74,7 @@ func TestSidebarScrollsFlatList(t *testing.T) {
 	ws := scrollWorkspace(t, 120)
 	ws.setTreeLayout(true)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "demo/f000.txt", "demo/f040.txt", wheelAtSidebar)
 }
@@ -95,7 +95,7 @@ func TestSidebarScrollsDirTree(t *testing.T) {
 	ws.applyScanState(dir, nil, nil)
 	ws.setLeftView(leftViewFiles)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "f000.txt", "f040.txt", wheelAtSidebar)
 }
@@ -105,7 +105,7 @@ func TestSidebarScrollsDirTree(t *testing.T) {
 func TestSidebarScrollsModerateRows(t *testing.T) {
 	ws := scrollWorkspace(t, 40)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	assertScrollCycleAt(t, tt, "f000.txt", "f030.txt", wheelAtSidebar)
 }

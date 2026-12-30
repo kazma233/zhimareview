@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -47,15 +48,24 @@ func FindRepos(root string) []Repo {
 // 失败（连接失活）与「根下没有仓库」是两个事实，调用方据此区分「清空模型」
 // 与「保留上一版」。本地逐目录吞错的既有口径不变（单目录失败按空目录）。
 func FindReposChecked(root string) ([]Repo, error) {
+	return FindReposCheckedContext(context.Background(), root)
+}
+
+// FindReposCheckedContext 是 FindReposChecked 的可取消版本：取消即中止 BFS 与
+// 在途 rev-parse 校验。
+func FindReposCheckedContext(ctx context.Context, root string) ([]Repo, error) {
 	root = filepath.ToSlash(root)
 	if r, pure, perr := fsx.ParseRoot(root); perr == nil && r != nil {
-		return findReposRemoteChecked(r, pure)
+		return findReposRemoteCheckedContext(ctx, r, pure)
 	}
 	var repos []Repo
 	frontier := []repoCandidate{{path: root, rel: ""}}
 	for len(frontier) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// 每层并发读目录（上限 16），分层扫描
-		entriesPer := mapLimit(frontier, 16, func(it repoCandidate) []os.DirEntry {
+		entriesPer := mapLimitContext(ctx, frontier, 16, func(it repoCandidate) []os.DirEntry {
 			entries, err := os.ReadDir(it.path)
 			if err != nil {
 				return nil
@@ -75,10 +85,13 @@ func FindReposChecked(root string) ([]Repo, error) {
 			}
 		}
 		isRepo := make([]bool, len(frontier))
-		for k, ok := range mapLimit(candidates, 8, func(i int) bool {
-			return isWorkTreeRoot(frontier[i].path)
+		for k, ok := range mapLimitContext(ctx, candidates, 8, func(i int) bool {
+			return isWorkTreeRootContext(ctx, frontier[i].path)
 		}) {
 			isRepo[candidates[k]] = ok
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		next := make([]repoCandidate, 0, len(frontier))
 		for i, it := range frontier {
@@ -112,11 +125,11 @@ func FindReposChecked(root string) ([]Repo, error) {
 	return repos, nil
 }
 
-// isWorkTreeRoot 让 git 判定目录是不是工作树根：`--show-prefix` 为空表示
+// isWorkTreeRootContext 让 git 判定目录是不是工作树根：`--show-prefix` 为空表示
 // 当前目录就是工作树根，普通 .git 目录与 worktree/子模块的 .git 指针走同一
 // 判定；报错或前缀非空（目录其实位于上层仓库内部）都不算仓库。
-func isWorkTreeRoot(dir string) bool {
-	prefix, err := Run(dir, "rev-parse", "--show-prefix")
+func isWorkTreeRootContext(ctx context.Context, dir string) bool {
+	prefix, err := RunContext(ctx, dir, "rev-parse", "--show-prefix")
 	if err != nil {
 		return false
 	}
@@ -140,6 +153,12 @@ func repoName(it repoCandidate) string {
 
 // mapLimit 受限并发映射：结果按输入顺序排列。
 func mapLimit[T, R any](items []T, limit int, fn func(T) R) []R {
+	return mapLimitContext(context.Background(), items, limit, fn)
+}
+
+// mapLimitContext 同 mapLimit，但 ctx 取消后还没拿到并发槽的任务直接放弃，
+// 不再启动排队中的 git 子进程；已放弃的位置保留零值。
+func mapLimitContext[T, R any](ctx context.Context, items []T, limit int, fn func(T) R) []R {
 	results := make([]R, len(items))
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
@@ -147,8 +166,15 @@ func mapLimit[T, R any](items []T, limit int, fn func(T) R) []R {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
 			results[i] = fn(it)
 		}()
 	}

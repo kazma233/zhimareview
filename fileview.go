@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 
@@ -132,7 +133,13 @@ func (ws *workspace) reloadOpenFile() {
 	fs := ws.fs
 	gen := ws.transportGen
 	readPath := ws.fsPath(abs)
-	loadAsyncView(ws, func() fileResult {
+	ctx := ws.contentSlot.next(ws.rootTaskContext())
+	loadAsyncView(ws, ctx, func(ctx context.Context) fileResult {
+		// SFTP ReadFile 本身无 ctx 接口，至少在读前短路已取消的排队任务，
+		// 避免旧会话取消后才起跑又白跑一次远程下载。
+		if err := ctx.Err(); err != nil {
+			return fileResult{err: err}
+		}
 		content, err := fs.ReadFile(readPath)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) {
@@ -179,7 +186,13 @@ func (ws *workspace) openFileAs(abs string, line int, preview bool, anchor strin
 	fs := ws.fs
 	gen := ws.transportGen
 	readPath := ws.fsPath(abs)
-	loadAsyncView(ws, func() fileResult {
+	ctx := ws.contentSlot.next(ws.rootTaskContext())
+	loadAsyncView(ws, ctx, func(ctx context.Context) fileResult {
+		// SFTP ReadFile 本身无 ctx 接口，至少在读前短路已取消的排队任务，
+		// 避免旧会话取消后才起跑又白跑一次远程下载。
+		if err := ctx.Err(); err != nil {
+			return fileResult{err: err}
+		}
 		content, err := fs.ReadFile(readPath)
 		return fileResult{content: content, err: err}
 	}, func(r fileResult) {
@@ -208,7 +221,14 @@ func (ws *workspace) openLinkTarget(abs, anchor string) {
 	}
 	fs, readPath := ws.fs, ws.fsPath(abs)
 	gen := ws.transportGen
-	loadAsyncView(ws, func() linkTargetState {
+	var c *ui.Context
+	if ws.app != nil {
+		c = ws.app.uiCtx
+	}
+	loadAsyncView(ws, ws.rootTaskContext(), func(ctx context.Context) linkTargetState {
+		if err := ctx.Err(); err != nil {
+			return linkTargetState{err: err}
+		}
 		fi, err := fs.Stat(readPath)
 		if err != nil {
 			return linkTargetState{err: err}
@@ -222,11 +242,11 @@ func (ws *workspace) openLinkTarget(abs, anchor string) {
 			if ws.noteTransportFailure(st.err) {
 				return
 			}
-			notifyWarning("md-link", "链接目标不存在", ws.relPath(abs))
+			notifyWarning(c, "md-link", "链接目标不存在", ws.relPath(abs))
 			return
 		}
 		if st.isDir {
-			notifyWarning("md-link", "链接目标是目录", ws.relPath(abs))
+			notifyWarning(c, "md-link", "链接目标是目录", ws.relPath(abs))
 			return
 		}
 		a := ""

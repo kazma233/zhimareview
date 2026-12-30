@@ -79,7 +79,7 @@ func settingsTestApp(t *testing.T, dir string, prefs store.LoggingPrefs) (*appli
 	a.userDir = t.TempDir()
 	a.logDir = dir
 	a.cfg.Logging = prefs
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	return a, tt
@@ -235,7 +235,7 @@ func TestSettingsOpenLogFolder(t *testing.T) {
 func TestSettingsWithoutLogDir(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA"))
 	a.openSettingsDialog()
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("日志目录不可用") {
@@ -345,7 +345,7 @@ func TestErrorDiagnosticIDLoggedOnceAndCopied(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA"))
 	a.logDir = dir
 	ws := a.activeTab()
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	ws.setErr("pull 失败", "Aborting")

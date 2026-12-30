@@ -49,7 +49,7 @@ func noticeView(t ui.ToastParts) {
 	}
 	t.Root.Style(
 		s.MaxWidth(360),
-		s.Padding(tk.Space(2.5), tk.Space(3)), s.Radius(tk.RowRadius),
+		s.Padding(func() s.Edges { return s.Pad(tk.Space(2.5)(), tk.Space(3)()) }), s.Radius(tk.RowRadius),
 		s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border),
 		s.Shadow(tk.PopupShadow), s.Gap(tk.Space(1)),
 	).Children(func() {
@@ -80,41 +80,37 @@ func noticeView(t ui.ToastParts) {
 	})
 }
 
-// currentUI 安全取当前窗口上下文：ui.Current 在窗口外（headless 直调、
-// 纯 goroutine）会 panic；通知只是窗口侧副作用，没有窗口时安静跳过。
-func currentUI() (c *ui.Context) {
-	defer func() {
-		if recover() != nil {
-			c = nil
-		}
-	}()
-	return ui.Current()
-}
-
 // notifyError 展示一条常驻错误通知（手动关闭；同 ID 替换并重新展示）。
-func notifyError(id, title, description string) {
-	if c := currentUI(); c != nil {
-		c.AddToast(ui.Toast{ID: id, Title: title, Description: description, Type: noticeError, Timeout: -1})
+// c 是调用方捕获的窗口上下文（处理器内 ui.Current()，应用级操作用
+// application.uiCtx）；没有窗口（nil）时安静跳过，不调用 ui.Current 去
+// recover panic。
+func notifyError(c *ui.Context, id, title, description string) {
+	if c == nil {
+		return
 	}
+	c.AddToast(ui.Toast{ID: id, Title: title, Description: description, Type: noticeError, Timeout: -1})
 }
 
 // notifyWarning 展示一条常驻警告通知（手动关闭；同 ID 替换并重新展示）。
-func notifyWarning(id, title, description string) {
-	if c := currentUI(); c != nil {
-		c.AddToast(ui.Toast{ID: id, Title: title, Description: description, Type: noticeWarn, Timeout: -1})
+func notifyWarning(c *ui.Context, id, title, description string) {
+	if c == nil {
+		return
 	}
+	c.AddToast(ui.Toast{ID: id, Title: title, Description: description, Type: noticeWarn, Timeout: -1})
 }
 
 // notifyTransient 展示一条 1 秒后自动消失的兜底通知（如「已复制…」）。
-func notifyTransient(id, title string) {
-	if c := currentUI(); c != nil {
-		c.AddToast(ui.Toast{ID: id, Title: title, Timeout: noticeTimeout})
+func notifyTransient(c *ui.Context, id, title string) {
+	if c == nil {
+		return
 	}
+	c.AddToast(ui.Toast{ID: id, Title: title, Timeout: noticeTimeout})
 }
 
 // dismissNotice 收起指定 ID 的通知（数据状态恢复/成功路径清除派生警告）。
-func dismissNotice(id string) {
-	if c := currentUI(); c != nil {
-		c.CloseToast(id)
+func dismissNotice(c *ui.Context, id string) {
+	if c == nil {
+		return
 	}
+	c.CloseToast(id)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"unicode"
 
@@ -57,10 +58,10 @@ func (ws *workspace) pickBody() {
 			// 对称的 ScrollbarGutter 内边距：右侧同一段即覆盖式滚动条槽
 			// （框架画在 ScrollView 框右缘、不占布局），左右视觉边距一致。
 			ui.Column().Style(s.Width(640), s.Grow(1), s.Padding(12, 0, 12, 0), s.Gap(6)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
 					ui.Text("最近使用").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
 					query := ui.NewSignal(ws.recentQuery)
 					inp := ui.SearchField(query).Placeholder("搜索最近目录（模糊匹配路径）").Label("搜索最近目录")
 					inp.Style(s.Width(s.Fill), s.Height(32)).Key("recent-search")
@@ -69,7 +70,7 @@ func (ws *workspace) pickBody() {
 						ws.recentFilterRev.Set(ws.recentFilterRev.Peek() + 1)
 					})
 				})
-				ui.ScrollView().Key("recent-scroll").Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+				ui.ScrollView().Key("recent-scroll").Style(s.Width(s.Fill), s.Grow(1), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
 					ui.Show(func() bool {
 						ws.recentRev.Get()
 						ws.recentFilterRev.Get()
@@ -180,7 +181,7 @@ func (ws *workspace) loadRecent() {
 	if ws.post == nil {
 		return
 	}
-	loadAsync(ws, func() []string {
+	loadAsync(ws, ws.rootTaskContext(), func(context.Context) []string {
 		return store.LoadRecent(userDataDir())
 	}, ws.applyRecent)
 }

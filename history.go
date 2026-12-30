@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -64,8 +65,8 @@ func (ws *workspace) setCommits() {
 }
 
 // ensureHistoryLoaded 在历史页需要时启动首页/全量提交加载。调用点是
-// 切页 Watch、页面构建后的 Post、历史搜索框 OnChange 以及首页 apply；不在
-// view body 里直接启动，避免 headless 同步落地时在组件构建期写信号。
+// ws.view 根部的切页/项目 Watch apply（非组件构建所有权域）、历史搜索框
+// OnChange 以及首页 apply，不在 view body 里直接启动。
 func (ws *workspace) ensureHistoryLoaded() {
 	if ws.mainTab != 1 || ws.activeRepo == "" {
 		return
@@ -97,9 +98,13 @@ func (ws *workspace) loadCommits() {
 	}
 	ws.hist.gen++
 	gen := ws.hist.gen
+	// 本槽位互斥：首轮加载取代在途全量/分页，对应标记在此同步复位
+	ws.hist.allLoading = false
+	ws.hist.fetching = false
 	ws.hist.loading = true
-	loadAsync(ws, func() logResult {
-		page, err := git.LogCommits(repo, 0, commitPageSize)
+	ctx := ws.histListSlot.next(ws.rootTaskContext())
+	loadAsync(ws, ctx, func(ctx context.Context) logResult {
+		page, err := git.LogCommitsContext(ctx, repo, 0, commitPageSize)
 		return logResult{page: page, err: err}
 	}, func(r logResult) { ws.applyCommits(gen, repo, r.page, r.err) })
 }
@@ -123,8 +128,9 @@ func (ws *workspace) loadAllCommits() {
 	// 全量加载取代在途追加页：旧追加结果凭世代丢弃
 	ws.hist.fetching = false
 	ws.hist.allLoading = true
-	loadAsync(ws, func() logResult {
-		page, err := git.LogCommits(repo, 0, 0)
+	ctx := ws.histListSlot.next(ws.rootTaskContext())
+	loadAsync(ws, ctx, func(ctx context.Context) logResult {
+		page, err := git.LogCommitsContext(ctx, repo, 0, 0)
 		return logResult{page: page, err: err}
 	}, func(r logResult) { ws.applyAllCommits(gen, repo, r.page, r.err) })
 }
@@ -170,8 +176,9 @@ func (ws *workspace) loadMoreCommits() {
 	offset := len(ws.hist.all)
 	gen := ws.hist.gen
 	ws.hist.fetching = true
-	loadAsync(ws, func() logResult {
-		page, err := git.LogCommits(repo, offset, commitPageSize)
+	ctx := ws.histListSlot.next(ws.rootTaskContext())
+	loadAsync(ws, ctx, func(ctx context.Context) logResult {
+		page, err := git.LogCommitsContext(ctx, repo, offset, commitPageSize)
 		return logResult{page: page, err: err}
 	}, func(r logResult) { ws.applyCommitPage(gen, repo, r.page, r.err) })
 }
@@ -269,6 +276,8 @@ func (ws *workspace) refilterCommits() {
 // 的残留可达十几 MB，且 UI 上已不可见。恢复选中走 loadCommitDetail 重读，
 // 不依赖这里清掉的状态。
 func (ws *workspace) clearDetail() {
+	ws.histDetailSlot.cancel()
+	ws.hist.detailLoading = false
 	ws.hist.detailText = ""
 	ws.hist.files = nil
 	ws.hist.diffs = nil
@@ -288,6 +297,8 @@ func commitMatches(row git.CommitRow, query string) bool {
 // 世代前移——旧请求的结果回来时凭世代丢弃。列表整体换掉，复位意图也清空
 // （reloadCommits 自己记下来再设回）。
 func (ws *workspace) invalidateCommits() {
+	ws.histListSlot.cancel()
+	ws.histReloadSlot.cancel()
 	ws.hist.gen++
 	ws.hist.restore = ""
 	ws.hist.all = nil
@@ -317,8 +328,9 @@ func (ws *workspace) reloadCommits() {
 		return
 	}
 	gen := ws.hist.gen
-	loadAsync(ws, func() logResult {
-		page, err := git.LogCommits(repo, 0, commitPageSize)
+	ctx := ws.histReloadSlot.next(ws.rootTaskContext())
+	loadAsync(ws, ctx, func(ctx context.Context) logResult {
+		page, err := git.LogCommitsContext(ctx, repo, 0, commitPageSize)
 		return logResult{page: page, err: err}
 	}, func(r logResult) { ws.applyReloadedCommits(gen, repo, r.page, r.err) })
 }
@@ -397,8 +409,9 @@ func (ws *workspace) loadCommitDetail(row git.CommitRow) {
 	ws.hist.detailLoading = true
 	ws.bumpHistDetail()
 	repo := ws.activeRepo
-	loadAsync(ws, func() detailResult {
-		patch, err := git.CommitPatch(repo, row.Hash)
+	ctx := ws.histDetailSlot.next(ws.rootTaskContext())
+	loadAsync(ws, ctx, func(ctx context.Context) detailResult {
+		patch, err := git.CommitPatchContext(ctx, repo, row.Hash)
 		return detailResult{patch: patch, err: err}
 	}, func(r detailResult) { ws.applyCommitDetail(repo, row, r.patch, r.err) })
 }

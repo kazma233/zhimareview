@@ -12,7 +12,7 @@ import (
 // 输入控件与动作按钮的元素 ID 不变，不会因整块重建丢焦点或输入状态。
 func TestConnectFormControlsSurviveBusyErrorAndAuthSwitch(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.openConnect()
 	tt.Frame()
@@ -108,7 +108,7 @@ func TestConnectFormControlsSurviveBusyErrorAndAuthSwitch(t *testing.T) {
 // 隐藏密码框，靠认证信号显式聚焦）。
 func TestConnectPasswordAuthFocusesPasswordInput(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.openConnect()
 	tt.Frame()
@@ -125,7 +125,7 @@ func TestConnectPasswordAuthFocusesPasswordInput(t *testing.T) {
 // 空密码错误归密码框而不是目标框。
 func TestConnectValidationErrorAlertAndFieldLinks(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.openConnect()
 	tt.Frame()

@@ -56,7 +56,11 @@ func Run(dir string, args ...string) (string, error) {
 // 等待，真实 sshd 会随之终止远端子进程。
 func RunContext(ctx context.Context, dir string, args ...string) (string, error) {
 	if r, pure, perr := fsx.ParseRoot(dir); perr == nil && r != nil {
-		return runRemote(ctx, r, pure, args)
+		out, err := runRemote(ctx, r, pure, args)
+		if err != nil && ctx.Err() != nil {
+			return "", cancelledGitError(ctx, args, "")
+		}
+		return out, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
@@ -92,6 +96,9 @@ func RunContext(ctx context.Context, dir string, args ...string) (string, error)
 				reason = err.Error()
 			}
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", cancelledGitError(ctx, args, strings.TrimSpace(stderr.String()))
+		}
 		msg := fmt.Sprintf("git %s — %s", strings.Join(head, " "), reason)
 		// 只有 git 真正跑完并给出非零退出码才是「命令结论」；超时被杀的
 		// 子进程或启动失败属于执行失败，上层不能当「对象不存在」。
@@ -101,6 +108,20 @@ func RunContext(ctx context.Context, dir string, args ...string) (string, error)
 		return "", errors.New(msg)
 	}
 	return "", err
+}
+
+// cancelledGitError 把取消/超时包装为保留 ctx.Err() 可 errors.Is 识别的错误，
+// 同时附上已有 stderr 便于诊断（内部超时时 git 往往已输出错误正文）：
+// 上层据此区分「被取代而取消」与「git 命令真的失败」。
+func cancelledGitError(ctx context.Context, args []string, stderrText string) error {
+	head := args
+	if len(head) > 3 {
+		head = head[:3]
+	}
+	if stderrText != "" {
+		return fmt.Errorf("git %s — %s: %w", strings.Join(head, " "), stderrText, ctx.Err())
+	}
+	return fmt.Errorf("git %s — %w", strings.Join(head, " "), ctx.Err())
 }
 
 // commandExitError 表示 git 命令已实际执行并以非零状态退出；连接/启动/
@@ -135,28 +156,40 @@ func commandExited(err error) bool {
 // ShowObject 读取 git 对象内容（rev 如 HEAD、:0=index）。
 // 对象在该 rev 不存在时 found=false；读取失败的其它错误原样返回。
 func ShowObject(repoPath, rev, path string) (string, bool, error) {
+	return ShowObjectContext(context.Background(), repoPath, rev, path)
+}
+
+// ShowObjectContext 是 ShowObject 的可取消版本；取消时返回错误而非 found=false，
+// 避免把被取代的旧加载误读成「对象不存在」。
+func ShowObjectContext(ctx context.Context, repoPath, rev, path string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, cancelledGitError(ctx, []string{"cat-file", "-e"}, "")
+	}
 	// cat-file -e 静默探测存在性：非零退出即对象不存在，避免解析 show 的错误文本。
 	// 但连接/执行失败（不是命令退出）必须传上去——上层不能用空旧侧冒充新增文件。
-	if _, err := Run(repoPath, "cat-file", "-e", rev+":"+path); err != nil {
+	if _, err := RunContext(ctx, repoPath, "cat-file", "-e", rev+":"+path); err != nil {
+		if ctx.Err() != nil {
+			return "", false, cancelledGitError(ctx, []string{"cat-file", "-e"}, "")
+		}
 		if !commandExited(err) {
 			return "", false, err
 		}
 		return "", false, nil
 	}
-	out, err := Run(repoPath, "show", rev+":"+path)
+	out, err := RunContext(ctx, repoPath, "show", rev+":"+path)
 	if err != nil {
 		return "", false, err
 	}
 	return out, true, nil
 }
 
-// IsBinaryDiff 该文件的 diff 是否为二进制：numstat 的增删列是 "-"。
-func IsBinaryDiff(repoPath, path string, staged bool) (bool, error) {
+// IsBinaryDiffContext 探测文件的 diff 是否为二进制：numstat 的增删列是 "-"。
+func IsBinaryDiffContext(ctx context.Context, repoPath, path string, staged bool) (bool, error) {
 	args := []string{"diff", "--numstat", "--", path}
 	if staged {
 		args = []string{"diff", "--cached", "--numstat", "--", path}
 	}
-	out, err := Run(repoPath, args...)
+	out, err := RunContext(ctx, repoPath, args...)
 	if err != nil {
 		return false, err
 	}
@@ -167,12 +200,24 @@ func IsBinaryDiff(repoPath, path string, staged bool) (bool, error) {
 // ReadWorktreeFile 读工作区文件；不存在（已删除）时 found=false。
 // ssh:// 规格路径走远程 SFTP 读（NoSuchFile 等价「已删除」）。
 func ReadWorktreeFile(repoPath, path string) (string, bool, error) {
+	return ReadWorktreeFileContext(context.Background(), repoPath, path)
+}
+
+// ReadWorktreeFileContext 是 ReadWorktreeFile 的可取消版本：SFTP/本地读取接口本身
+// 不带 ctx，前后检查 ctx 以跳过已取消批次中的多余网络往返。
+func ReadWorktreeFileContext(ctx context.Context, repoPath, path string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	if r, dir, perr := fsx.ParseRoot(repoPath); perr == nil && r != nil {
 		conn := fsx.RemoteConn(r)
 		if conn == nil {
 			return "", false, fmt.Errorf("read worktree file — %w", ErrRemoteNotConnected)
 		}
 		data, err := conn.ReadFile(dir + "/" + path)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, ctxErr
+		}
 		if err != nil {
 			if isNoSuchFile(err) {
 				return "", false, nil
@@ -182,6 +227,9 @@ func ReadWorktreeFile(repoPath, path string) (string, bool, error) {
 		return string(data), true, nil
 	}
 	data, err := os.ReadFile(repoPath + "/" + path)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", false, ctxErr
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", false, nil

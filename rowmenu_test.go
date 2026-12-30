@@ -53,7 +53,7 @@ func TestChangeListRowMenus(t *testing.T) {
 	ws.activeRepo = repos[0].Path
 	ws.rebuildDerived()
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "在文件列表中定位", "复制路径", "复制名称")
@@ -140,7 +140,7 @@ func TestDirListRowMenus(t *testing.T) {
 	ws.dirs.rebuildRows(root, changes)
 	ws.setLeftView(leftViewFiles)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	wantMenu(t, menuLabels(t, tt, "app.go"), "暂存", "还原文件", "复制路径", "复制名称")
@@ -166,7 +166,7 @@ func TestRevertFileFromRowMenu(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.RightClick("loose.txt"); err != nil {
@@ -288,7 +288,7 @@ func TestStageDirFromRowMenu(t *testing.T) {
 	base := *ws.changeForAbs(root + "/base.txt")
 	ws.openDiff(base)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("src"); err != nil {
 		t.Fatal(err)
@@ -339,7 +339,7 @@ func TestStageDirFlipsOpenDiff(t *testing.T) {
 	ch := *ws.changeForAbs(root + "/src/f.txt")
 	ws.openDiff(ch)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("src"); err != nil {
 		t.Fatal(err)
@@ -368,7 +368,7 @@ func TestCommitRowMenu(t *testing.T) {
 	ws.setCommits()
 	ws.hist.done = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	wantMenu(t, menuLabels(t, tt, "abcdef1"), "复制 hash", "revert")
@@ -407,7 +407,7 @@ func TestRevertFromRowMenu(t *testing.T) {
 	ws.hist.done = true
 	ws.hist.allLoaded = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick(rows[0].ShortHash); err != nil {
 		t.Fatal(err)

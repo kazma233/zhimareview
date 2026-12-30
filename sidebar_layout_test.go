@@ -26,7 +26,7 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -224,7 +224,7 @@ func TestHistoryPageSkipsDirReloadAndRefreshesOnReturn(t *testing.T) {
 	ws.applyScanState(root, nil, nil)
 	ws.setLeftView(leftViewFiles)
 	ws.toggleDir(sub)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -279,7 +279,7 @@ func TestPanelHeadersFollowScrollbarGutterToken(t *testing.T) {
 	ws.repos = []git.Repo{{Path: "D:/repos/a", Name: "a", Rel: "a"}}
 	ws.activeRepo = "D:/repos/a"
 	ws.rebuildDerived()
-	tt := newThemedWorkspaceTester(ws, 1180, 800, th)
+	tt := newThemedWorkspaceTester(t, ws, 1180, 800, th)
 	tt.Frame()
 	tt.Frame()
 
@@ -335,7 +335,7 @@ func TestPanelHeadersFollowScrollbarGutterToken(t *testing.T) {
 	ws2.setCommits()
 	ws2.hist.done = true
 	ws2.hist.loading = true
-	tt2 := newThemedWorkspaceTester(ws2, 1180, 800, th)
+	tt2 := newThemedWorkspaceTester(t, ws2, 1180, 800, th)
 	tt2.Frame()
 
 	search, ok := tt2.AccessNamed("搜索提交")
@@ -436,7 +436,7 @@ func TestHiddenFileViewSharesDirRows(t *testing.T) {
 	// 先在文件视图加载共享目录行，再切回默认 diff 隐藏。
 	ws.setLeftView(leftViewFiles)
 	ws.setLeftView(leftViewDiff)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	// 隐藏状态下模型变化：统一派生入口重建目录行与状态色聚合。
@@ -478,7 +478,7 @@ func TestProjectSidebarCollapseToggle(t *testing.T) {
 	savedRepo := ws.activeRepo
 	ws.projects.opErr = map[string]string{savedRepo: "sentinel op result"}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("项目") || !tt.HasText("全部 fetch") {
@@ -657,7 +657,7 @@ func TestCollapsedProjectSidebarSkipsStatusLoad(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ws.setRightCollapsed(true)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if q.pending() != 0 || ws.projects.statusLoading || len(ws.projects.status) != 0 {

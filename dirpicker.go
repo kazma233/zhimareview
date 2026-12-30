@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sort"
 	"strings"
 
@@ -175,7 +176,7 @@ func (ws *workspace) dirPickLoad(dir string) {
 	seq := p.seq
 	bumpSig(&p.listRev)
 	fs := p.fs
-	loadAsync(ws, func() dirPickLevel {
+	loadAsync(ws, ws.rootTaskContext(), func(context.Context) dirPickLevel {
 		if dir == "" {
 			roots := fs.Roots()
 			out := make([]fsx.Entry, 0, len(roots))
@@ -761,7 +762,7 @@ func dirPickList(ws *workspace, tk tokens, pathEl ui.Element) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(func() float32 {
 		// 响应式读取：框架在跟踪上下文里求值，窗口缩放即跟随
 		return dirPickListH(ui.Current().Size().Get().Height)
-	}), s.Padding(tk.Space(3), 0, tk.Space(3), tk.ScrollbarGutter), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
+	}), s.Padding(func() s.Edges { return s.Pad(tk.Space(3)(), 0, tk.Space(3)(), tk.ScrollbarGutter()) }), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
 		Label("目录列表卡片").
 		Children(func() {
 			visible := filterDirEntries(p.entries, p.filter)
@@ -821,7 +822,7 @@ func dirPickList(ws *workspace, tk tokens, pathEl ui.Element) {
 				// 右列整条让给滚动条：右内边距 = 主题滚动条轨道宽（默认 12 =
 				// ThumbWidth+6），由卡片右侧内边距换出（右侧内边距归零），
 				// 不额外加宽右边，条贴卡片右缘落在行外
-				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter, 0, 0))
+				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter(), 0, 0) }))
 				// Key 只作自动化稳定命名，不承担重挂；换目录回顶部由外层
 				// listRev/DynamicOn 重建列表实现。
 				lst.Key("dir-pick-list").Label("目录列表")

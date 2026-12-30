@@ -20,7 +20,7 @@ func TestConnectSuccessUnmountsConnectDialog(t *testing.T) {
 	ws := newWorkspace(nil)
 	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/home/u": {}}}
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return f, nil }
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.openConnect()
 	tt.Frame()
@@ -60,7 +60,7 @@ func TestConnectBusyShowsProgressAndLocksForm(t *testing.T) {
 		<-release
 		return f, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.openConnect()
 	tt.Frame()
@@ -167,7 +167,7 @@ func TestRevertFileRequiresConfirmation(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.RightClick("loose.txt"); err != nil {
@@ -220,7 +220,7 @@ func TestRevertHunkRequiresConfirmation(t *testing.T) {
 	if len(hunks) == 0 {
 		t.Fatal("no hunks in fixture diff")
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.askRevertDiffHunk(hunks[0])
 	tt.Frame()
@@ -246,7 +246,7 @@ func TestHistoryToolbarStatusKeepsCheckboxStable(t *testing.T) {
 	ws.activeRepo = "/tmp/projA"
 	ws.hist.loading = true
 	ws.setMainTab(1)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	before, ok := tt.AccessNamed("合并提交")
 	if !ok {
@@ -275,7 +275,7 @@ func TestPickerRecentRemoveReachableByFocus(t *testing.T) {
 	dir := "/tmp/work/alpha"
 	ws := newWorkspace(nil)
 	ws.recent = []string{dir}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Focus("打开 " + dir); err != nil {
 		t.Fatalf("focus recent row: %v", err)
@@ -307,7 +307,7 @@ func TestSearchReopenRefocusesInput(t *testing.T) {
 		abs:      repo.Path + "/keep.txt",
 	}}
 	ws.refreshSearchRows()
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.openSearch()
 	tt.Frame()
@@ -335,7 +335,7 @@ func TestSearchReopenRefocusesInput(t *testing.T) {
 // 未读错误红点占用固定槽位：状态变化不让相邻 tab 移位。
 func TestStatusSlotsDoNotShiftNeighbors(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	sandboxBefore, ok := tt.Find("sandbox")
@@ -406,7 +406,7 @@ func TestServerListBusyStaysInline(t *testing.T) {
 		<-release
 		return f, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -453,7 +453,7 @@ func TestHistorySelectedRowStaysReadable(t *testing.T) {
 	}
 	ws.refilterCommits()
 	ws.hist.selSig.Set("h1") // 初值不触发详情加载（与列表重建的基线语义一致）
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -522,7 +522,7 @@ func TestTreeRowDragOutClearsTransientSelection(t *testing.T) {
 	ws.setTreeLayout(true)
 	// b 已是打开会话（浅蓝高亮），模拟截图里两行同时高亮的场景
 	ws.diffv.open = &changes[1]
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -575,7 +575,7 @@ func TestSideRowFileNameStatusColor(t *testing.T) {
 	ws.changes = changes
 	ws.activeRepo = repos[0].Path
 	ws.rebuildDerived()
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	img := tt.Image()

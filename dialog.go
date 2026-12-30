@@ -51,7 +51,7 @@ func showDialog(open *ui.Signal[bool], o dialogOptions) {
 				return o.titleLive()
 			}
 			return o.title
-		}).Style(s.MaxWidth(dialogPanelWidthFor(width, tk.Space(5)))).Focusable().TabStop(false)
+		}).Style(s.MaxWidth(func() float32 { return dialogPanelWidthFor(width, tk.Space(5)()) })).Focusable().TabStop(false)
 		if o.panelShortcuts != nil {
 			o.panelShortcuts(panel)
 		}
@@ -83,12 +83,12 @@ func showDialog(open *ui.Signal[bool], o dialogOptions) {
 // 正文不会画到滚动条下面。
 func dialogCard(key string, maxHeight float32, body func()) {
 	tk := appTokens()
-	ui.ScrollView().Key(key).Style(s.Width(s.Fill), s.MaxHeight(maxHeight), s.Padding(tk.Space(3), max(tk.Space(3.5), tk.ScrollbarGutter)), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
+	ui.ScrollView().Key(key).Style(s.Width(s.Fill), s.MaxHeight(maxHeight), s.Padding(func() s.Edges { return s.Pad(tk.Space(3)(), max(tk.Space(3.5)(), tk.ScrollbarGutter())) }), s.Background(tk.Surface), s.Radius(tk.RowRadius), s.BorderWidth(1), s.BorderColor(tk.Border)).
 		Children(body)
 }
 
 // dialogMonoLines 逐行渲染 git 原始提示，保留换行与缩进。
-func dialogMonoLines(text string, size float32, color s.Color) {
+func dialogMonoLines(text string, size func() float32, color s.Color) {
 	for _, line := range strings.Split(text, "\n") {
 		ui.Text(line).Style(s.Font(monoFont()), s.FontSize(size), s.TextColor(color), s.Width(s.Fill))
 	}

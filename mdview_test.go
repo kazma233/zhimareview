@@ -239,7 +239,7 @@ func TestMarkdownImageLocalPreviewAndRefresh(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -270,7 +270,7 @@ func TestMarkdownImageSameRelativeURLDirsIsolated(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = root
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 
 	ws.openFile(root + "/a/docs/README.md")
 	waitFileLoaded(t, ws)
@@ -306,7 +306,7 @@ func TestMarkdownImageRemotePreviewAndPollRefresh(t *testing.T) {
 	ws.chooseDirConnected("ssh://u@h:2222/srv/proj", f)
 	ws.openFile("ssh://u@h:2222/srv/proj/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -346,7 +346,7 @@ func TestMarkdownImageRemoteRetryAfterReconnect(t *testing.T) {
 	ws.chooseDirConnected("ssh://u@h:2222/srv/proj", oldFS)
 	ws.openFile("ssh://u@h:2222/srv/proj/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -383,7 +383,7 @@ func TestMarkdownImageSSHFilePreviewAndRefresh(t *testing.T) {
 	ws.chooseDirConnected(spec, conn)
 	ws.openFile(spec + "/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -418,7 +418,7 @@ func TestMarkdownImageSSHDiffPreview(t *testing.T) {
 	ws.chooseDirConnected(fmt.Sprintf("ssh://u@%s:%d", host, port)+"/repo", conn)
 	ws.openDiff(git.Change{RepoPath: spec, Path: "docs/README.md", Section: "unstaged", Code: "M"})
 	waitDiffLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("预览"); err != nil {
@@ -480,7 +480,7 @@ func mdClickLinkWithMods(t *testing.T, tt *ui.Tester, whole, s string, mods ui.M
 	}
 	i := strings.Index(whole, s)
 	var x float32
-	ui.NewTester(func() {
+	newTester(t, func() {
 		c := ui.Current()
 		x = c.ShapeText(whole[:i], style.Attr{}, 0).Width + c.ShapeText(s, style.Attr{}, 0).Width/2
 	}, 10, 10)
@@ -508,7 +508,7 @@ func TestMarkdownLinkLocalRelativeOpensFile(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -553,7 +553,7 @@ func TestMarkdownLinkRemoteRelativeOpensFile(t *testing.T) {
 	ws.chooseDirConnected("ssh://u@h:2222/srv/proj", f)
 	ws.openFile("ssh://u@h:2222/srv/proj/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -579,7 +579,7 @@ func TestMarkdownLinkExternalOpensURL(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/a.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -604,7 +604,7 @@ func TestMarkdownLinkPlainClickSuppressed(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/a.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -645,7 +645,7 @@ func TestMarkdownLinkTooltipImmediateWithModifier(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/a.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 800, 600)
+	tt := newWorkspaceTester(t, ws, 800, 600)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -654,7 +654,7 @@ func TestMarkdownLinkTooltipImmediateWithModifier(t *testing.T) {
 		t.Fatalf("no link text in %q", tt.Texts())
 	}
 	var w float32
-	ui.NewTester(func() {
+	newTester(t, func() {
 		w = ui.Current().ShapeText("guide", style.Attr{}, 0).Width
 	}, 10, 10)
 	p := ui.Point{X: r.X + w/2, Y: r.Y + r.H/2}
@@ -694,7 +694,7 @@ func TestMarkdownLinkSSHRelative(t *testing.T) {
 	ws.chooseDirConnected(spec, conn)
 	ws.openFile(spec + "/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -726,7 +726,7 @@ func TestMarkdownLinkModifiedAnchorOpensPreview(t *testing.T) {
 	scanWorkspace(t, ws, root)
 	ws.openFile(root + "/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -753,7 +753,7 @@ func TestMarkdownLinkSameFileStaysInPreview(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -782,7 +782,7 @@ func TestMarkdownLinkMissingOrDirNotifies(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/README.md")
 	waitFileLoaded(t, ws)
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -817,7 +817,7 @@ func TestMarkdownImageDataURL(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/a.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -839,7 +839,7 @@ func TestMarkdownImageOutsideRootRefresh(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -869,7 +869,7 @@ func TestMarkdownImageHintMismatchSkips(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)
@@ -925,7 +925,7 @@ func TestMarkdownLinkFileSchemeOpens(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/docs/README.md")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, mdTestW, 800)
+	tt := newWorkspaceTester(t, ws, mdTestW, 800)
 	tt.Frame()
 	tt.Frame()
 	mdShowPreview(t, tt)

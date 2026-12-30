@@ -61,7 +61,7 @@ func TestChangesTreeToggle(t *testing.T) {
 	}
 	rootLabel := ws.tree.groups[1].roots[0].label
 
-	tt := newWorkspaceTester(ws, 1180, 600)
+	tt := newWorkspaceTester(t, ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 
@@ -136,7 +136,7 @@ func TestFlatListEnterOpensDiff(t *testing.T) {
 		t.Fatal("no flat file row")
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 600)
+	tt := newWorkspaceTester(t, ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Focus(leaf); err != nil {
@@ -162,7 +162,7 @@ func TestChangesTreeReclickReopensDiff(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := newWorkspaceTester(ws, 1180, 600)
+	tt := newWorkspaceTester(t, ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 
@@ -228,7 +228,7 @@ func TestFlatListClickOpensDiff(t *testing.T) {
 		t.Fatal("no flat file row")
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 600)
+	tt := newWorkspaceTester(t, ws, 1180, 600)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click(leaf); err != nil {

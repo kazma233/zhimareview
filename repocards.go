@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -338,8 +339,8 @@ func (ws *workspace) loadRepoStatuses() {
 	ws.projects.statusLoading = true
 	// 本次读取满足当前刷新请求；在途期间的新请求由 statusStale 重新置位
 	ws.projects.statusStale = false
-	loadAsync(ws, func() map[string]git.BranchStatusResult {
-		return git.ReadBranchStatusesChecked(repos)
+	loadAsync(ws, ws.rootTaskContext(), func(ctx context.Context) map[string]git.BranchStatusResult {
+		return git.ReadBranchStatusesCheckedContext(ctx, repos)
 	}, func(res map[string]git.BranchStatusResult) {
 		if ws.root != root || ws.mode != "work" {
 			ws.projects.statusLoading = false
@@ -360,8 +361,8 @@ func (ws *workspace) loadRepoStatus(repo string) {
 		ws.projects.statusStale = true
 	}
 	root := ws.root
-	loadAsync(ws, func() git.BranchStatusResult {
-		st, err := git.ReadBranchStatus(repo)
+	loadAsync(ws, ws.rootTaskContext(), func(ctx context.Context) git.BranchStatusResult {
+		st, err := git.ReadBranchStatusContext(ctx, repo)
 		return git.BranchStatusResult{Status: st, Err: err}
 	}, func(res git.BranchStatusResult) {
 		if ws.root != root || ws.mode != "work" || repoAt(ws.repos, repo) == nil {

@@ -60,21 +60,23 @@ func remoteRepoPath(spec, rel string) string {
 	return spec + "/" + rel
 }
 
-// findReposRemoteChecked 用一条 find 命令镜像本地 BFS 的可达性口径：点目录
+// findReposRemoteCheckedContext 用一条 find 命令镜像本地 BFS 的可达性口径：点目录
 // 与依赖目录整枝剪掉（find 不下探被剪目录，与本地「点目录不下探」同义），
 // 输出的 .git 条目（目录与 worktree 指针文件都是）反推候选，再经
 // rev-parse 并发校验。一条命令换回整棵树，远程逐目录 RTT 不可承受。
 // find 执行失败（连接失活/命令不可用）上抛，不与「无仓库」混同。
-func findReposRemoteChecked(r *fsx.Remote, root string) ([]Repo, error) {
+func findReposRemoteCheckedContext(ctx context.Context, r *fsx.Remote, root string) ([]Repo, error) {
 	conn := fsx.RemoteConn(r)
 	if conn == nil {
 		return nil, ErrRemoteNotConnected
 	}
-	// 候选校验与仓库路径都走规格前缀（isWorkTreeRoot 经 Run 路由远程）
+	// 候选校验与仓库路径都走规格前缀（isWorkTreeRootContext 经 RunContext 路由远程）
 	spec := r.EncodeRoot(root)
-	// 仓库发现不经 RunContext（不路由 git），超时兜底由 Output 自带
-	out, _, err := conn.Output(context.Background(), root, []string{"LC_ALL=C"}, "find", findPruneArgs()...)
+	out, _, err := conn.Output(ctx, root, []string{"LC_ALL=C"}, "find", findPruneArgs()...)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	candidates := parseFindCandidates(out)
@@ -82,8 +84,8 @@ func findReposRemoteChecked(r *fsx.Remote, root string) ([]Repo, error) {
 	// 并发校验（8）：空/损坏 .git 会被 git 忽略，仅凭名字登记会让父仓库
 	// 的同一批改动按子仓库再报一遍——与本地同口径
 	valid := make([]bool, len(candidates))
-	for k, ok := range mapLimit(candidates, 8, func(rel string) bool {
-		return isWorkTreeRoot(remoteRepoPath(spec, rel))
+	for k, ok := range mapLimitContext(ctx, candidates, 8, func(rel string) bool {
+		return isWorkTreeRootContext(ctx, remoteRepoPath(spec, rel))
 	}) {
 		valid[k] = ok
 	}

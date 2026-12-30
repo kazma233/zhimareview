@@ -115,7 +115,7 @@ func pickTester(t *testing.T, f *fakeFS) (*workspace, *ui.Tester) {
 	t.Helper()
 	ws := newWorkspace(nil)
 	ws.dirPick.fs = f
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	return ws, tt
 }
@@ -840,7 +840,7 @@ func TestBrowseResetsToLocalTransport(t *testing.T) {
 	ws.dirPick.fs = &fakeFS{home: "/home/u"}
 	ws.dirPick.remote = &fsx.Remote{User: "u", Host: "h"}
 	ws.dirPick.started = true
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.Click("选择目录…"); err != nil {
@@ -929,7 +929,7 @@ func TestDirPickerListHeightFollowsWindow(t *testing.T) {
 	}
 	ws := newWorkspace(nil)
 	ws.dirPick.fs = f
-	tt := ui.NewTester(func() {
+	tt := newTester(t, func() {
 		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
 	}, 1180, 800)
 	tt.Frame()
@@ -944,7 +944,7 @@ func TestDirPickerListHeightFollowsWindow(t *testing.T) {
 		t.Errorf("list card height = %v, want ~400 at window 800", r.H)
 	}
 
-	small := ui.NewTester(func() {
+	small := newTester(t, func() {
 		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
 	}, 1180, 520)
 	small.Frame()

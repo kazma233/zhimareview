@@ -1,6 +1,6 @@
 # AGENTS.md
 
-zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v1.0.0-beta.17（go.mod 固定）。
+zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工具。Go 1.27 + MyGo v1.0.0-beta.19（go.mod 固定）。
 
 ## 通用
 
@@ -18,9 +18,11 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 - **editor 生命周期**：beta.11 起统一/分栏切换复用同一 `DiffState`，框架负责重挂绘制；内容变化仍换新的 `DiffState`，用来重置滚动、展开等会话状态。
 - **剩余高度**用 Grow 不用 Fill（Fill=父容器 100%，叠加其他行后基数超限）。
 - **git 写操作**走进程内写互斥 + `index.lock` 撞锁退避重试，不绕过互斥另起写进程。
+- **后台只读管线**走 `loadAsync(ws, ctx, load, apply)`：取消由 workspace 的 `taskSlot`（重扫/换仓库/开关内容会话）与 `taskRoot`（`shutdown`）驱动，`ctx` 取消后落地不执行 `apply`；必须收尾的写操作、拨号、fetch/pull 传 `context.Background()`。`internal/git` 只读命令透传 `...Context(ctx)`，不把取消当读取失败。
 - **渲染组件只用官方**：diff/代码查看/Markdown 用 `ui/editor`、`ui/markdown`，不自研；官方回调定制点两处——「还原此块」（按 hunk 行号落盘）与折叠分隔条的分步展开（`renderSeparator`，逐段展开不整段全开）。
 - **不做提交功能**：暂存/取消暂存在侧栏列表行右键（文件/目录/仓库行），提交由外部工具完成。
-- **视觉令牌**统一走 `theme.go` 的 `tokens`。
+- **视觉令牌**统一走 `theme.go` 的 `tokens`：颜色为 `s.Color`（Palette 令牌），数值为 `func() float32` 响应式闭包，单值 Style 直接传闭包、多值 `s.Padding` 用 `func() s.Edges`。
+- **窗口上下文**：不吞 `ui.Current()` panic；`notify*`/`dismissNotice` 显式传 `*ui.Context`（事件内 `ui.Current()` 或外层捕获的 `c`，应用级/原生菜单用 `application.uiCtx`，nil 安全跳过）。
 - **反馈归属**：不阻断用户继续的操作结果错误/警告走应用内通知浮层（`notification.go`：右下角浮层、始终置顶不占布局、错误/警告常驻手动关闭、普通兜底 1 秒自动消失、同 ID 替换重新计时）；需要明确阻停/确认的重动作走模态弹窗（错误弹窗 `errdialog.go`、二次确认 `confirmdialog.go`）。批量失败在各 item 上展示失败标识，详细错误用 tooltip 或用户主动展开，不预留平时不可见的位置、不让错误出现时整个布局跳动；项目卡 fetch/pull（含全部 fetch）不走模态：在途时对应按钮禁用转圈，成功不显示「完成」提示，失败在项目名右侧显示错误图标、hover 展示完整正文（不弹错误弹窗）。
 - **滚动条避让**：MyGo 的 `ScrollView`/`List` 滚动条是覆盖式、不占布局；滚动内容区统一用 `tokens.ScrollbarGutter`（框架轨道宽，默认 12）做左右对称内边距，右侧同一段即条槽，标题/搜索框/表头/工具行/面板头行共用同一边距对齐，不只加右侧 padding。
 - **框架口径**：MyGo 以 go.mod 固定版本 + `go doc` 为准；GitHub main 分支文档可能领先已发布版本，不按未发布文档写代码。
@@ -51,7 +53,7 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 
 ## 测试
 
-- 视图用 `ui.NewTester` 无窗口断言；异步走 `loadAsync`（headless 下同步避免竞态）；`internal/git` 用真实 git 夹具。
+- 视图经 `newTester`（内部 `ui.NewTester` 并 `t.Cleanup` 跑 `assertTesterClean`）无窗口断言；异步走 `loadAsync`（headless 下同步避免竞态）；`internal/git` 用真实 git 夹具。
 - 因果判断用替代解释检验，不只验证最先想到的原因；继续尝试无新证据时加日志、断点或最小复现。
 - 改动涉及的行为分区都有测试守住；断言可观察行为，不复述实现——只测一个「主路径」等于没测。
 - 修 bug 先展示可复现的失败再展示修复；无法失败前验证时报告证明缺口。

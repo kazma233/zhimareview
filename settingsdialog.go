@@ -51,12 +51,12 @@ func (p *settingsPane) bumpState() {
 // setSettingsErr 把设置项操作失败走应用内通知浮层（常驻手动关闭）。
 // 设置项操作失败不阻断继续操作，不由模态内联文案承担（避免弹窗高度跳动）。
 func (a *application) setSettingsErr(title, detail string) {
-	notifyError("settings:err", title, detail)
+	notifyError(a.uiCtx, "settings:err", title, detail)
 }
 
 // clearSettingsErr 收起对应的错误通知。
 func (a *application) clearSettingsErr() {
-	dismissNotice("settings:err")
+	dismissNotice(a.uiCtx, "settings:err")
 }
 
 // openSettingsDialog 打开应用级设置模态（不随切 tab 消失）。
@@ -66,7 +66,7 @@ func (a *application) openSettingsDialog() {
 	}
 	a.ensureSignals()
 	a.settings.open = true
-	dismissNotice("settings:err")
+	dismissNotice(a.uiCtx, "settings:err")
 	bumpSig(&a.settings.openRev)
 }
 
@@ -253,9 +253,10 @@ func settingsDialogBody(tk tokens, a *application) {
 
 // copySettingsPath 复制日志目录路径并给 1 秒兜底提示。
 func (a *application) copySettingsPath() {
-	if c := currentUI(); c != nil {
+	c := a.uiCtx
+	if c != nil {
 		c.WriteClipboard(a.logDir)
 	}
-	notifyTransient(noticeIDCopy, "已复制")
+	notifyTransient(c, noticeIDCopy, "已复制")
 	a.clearSettingsErr()
 }

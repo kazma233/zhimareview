@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -44,7 +45,7 @@ func (q *testQueue) drain() {
 func TestLoadAsyncSyncWhenHeadless(t *testing.T) {
 	ws := newWorkspace(nil)
 	var seq []string
-	loadAsync(ws, func() string { return "v" }, func(v string) {
+	loadAsync(ws, context.Background(), func(context.Context) string { return "v" }, func(v string) {
 		seq = append(seq, "load:"+v, "apply:"+v)
 	})
 	// seq 由 apply 单侧写入：值经模块从 load 抵达 apply 即证明两段都同步跑过
@@ -59,7 +60,7 @@ func TestLoadAsyncApplyOnlyViaQueue(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.post = q.post
 	got := ""
-	loadAsync(ws, func() int { return 7 }, func(v int) { got += "a"; _ = v })
+	loadAsync(ws, context.Background(), func(context.Context) int { return 7 }, func(v int) { got += "a"; _ = v })
 	if got != "" {
 		t.Fatal("apply ran before queue drain")
 	}
@@ -76,7 +77,7 @@ func TestLoadAsyncLoadBeforeMarshal(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.post = q.post
 	loadDone := false
-	loadAsync(ws, func() bool { loadDone = true; return loadDone }, func(bool) {})
+	loadAsync(ws, context.Background(), func(context.Context) bool { loadDone = true; return loadDone }, func(bool) {})
 	waitFor(t, func() bool { return q.pending() == 1 }, 5*time.Second, "load not marshalled")
 	if !loadDone {
 		t.Fatal("load not finished when marshalled")
@@ -89,7 +90,7 @@ func TestLoadAsyncPanicBecomesError(t *testing.T) {
 	q := &testQueue{}
 	ws := newWorkspace(nil)
 	ws.post = q.post
-	loadAsync(ws, func() string { panic("boom") }, func(string) {
+	loadAsync(ws, context.Background(), func(context.Context) string { panic("boom") }, func(string) {
 		t.Error("apply ran after the load panicked")
 	})
 	waitFor(t, func() bool { return q.pending() == 1 }, 5*time.Second, "panic not marshalled")
@@ -105,8 +106,8 @@ func TestLoadAsyncTwoInFlight(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.post = q.post
 	counts := map[string]int{}
-	loadAsync(ws, func() string { return "a" }, func(string) { counts["a"]++ })
-	loadAsync(ws, func() string { return "b" }, func(string) { counts["b"]++ })
+	loadAsync(ws, context.Background(), func(context.Context) string { return "a" }, func(string) { counts["a"]++ })
+	loadAsync(ws, context.Background(), func(context.Context) string { return "b" }, func(string) { counts["b"]++ })
 	waitFor(t, func() bool { return q.pending() == 2 }, 5*time.Second, "both loads not marshalled")
 	q.drain()
 	if counts["a"] != 1 || counts["b"] != 1 {

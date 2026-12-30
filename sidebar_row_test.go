@@ -29,7 +29,7 @@ func TestSidebarFolderIconPainted(t *testing.T) {
 	// 默认全展开；显式收起第一行，得到开/合两态
 	ws.toggleChange(repoID("unstaged", "D:/repos/a"))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	img := tt.Image()
 
@@ -86,7 +86,7 @@ func TestSidebarCountColumnAligned(t *testing.T) {
 	}
 	ws.applyScanState("D:/repos", repos, changes)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	for _, info := range tt.AccessAll() {
 		switch info.Name {

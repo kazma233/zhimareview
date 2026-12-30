@@ -44,7 +44,7 @@ func TestRefreshOnDemandSpinsWhileScanInFlight(t *testing.T) {
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if info, ok := tt.AccessNamed("刷新"); !ok || info.Disabled || info.Busy {
 		t.Fatalf("idle refresh button = %+v ok=%v, want enabled and not busy", info, ok)

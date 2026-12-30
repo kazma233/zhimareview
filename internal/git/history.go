@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"strconv"
 	"strings"
 )
@@ -25,6 +26,11 @@ const logSEP = "\x1f"
 // 快照；只看当前检出的分支（detached HEAD 则看 HEAD 的祖先链），不含其它
 // 未合并分支的独有提交。
 func LogCommits(repoPath string, skip, limit int) ([]CommitRow, error) {
+	return LogCommitsContext(context.Background(), repoPath, skip, limit)
+}
+
+// LogCommitsContext 是 LogCommits 的可取消版本。
+func LogCommitsContext(ctx context.Context, repoPath string, skip, limit int) ([]CommitRow, error) {
 	args := []string{"log", "HEAD", "--date=short"}
 	if skip > 0 {
 		args = append(args, "--skip="+strconv.Itoa(skip))
@@ -34,14 +40,17 @@ func LogCommits(repoPath string, skip, limit int) ([]CommitRow, error) {
 	}
 	args = append(args,
 		"--pretty=format:%H"+logSEP+"%h"+logSEP+"%an"+logSEP+"%ad"+logSEP+"%d"+logSEP+"%s"+logSEP+"%P")
-	out, err := Run(repoPath, args...)
+	out, err := RunContext(ctx, repoPath, args...)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
 		// 空仓库/尚未产生首个提交的 unborn 分支：HEAD 无提交，git log 非零
 		// 退出；rev-parse --verify --quiet HEAD 以退出码 1 报告缺失（非 git
 		// 目录/损坏仓库是 128 等其它码）。只有前者是空历史，返回 0 条让历史
 		// 页展示「没有提交」，其余错误照常上抛。
 		if commandExited(err) {
-			if _, revErr := Run(repoPath, "rev-parse", "--verify", "--quiet", "HEAD"); revErr != nil {
+			if _, revErr := RunContext(ctx, repoPath, "rev-parse", "--verify", "--quiet", "HEAD"); revErr != nil {
 				if code, ok := commandExitCode(revErr); ok && code == 1 {
 					return nil, nil
 				}
@@ -75,7 +84,12 @@ func LogCommits(repoPath string, skip, limit int) ([]CommitRow, error) {
 
 // CommitPatch 返回单个提交的补丁（不带提交说明头）。
 func CommitPatch(repoPath, hash string) (string, error) {
-	return Run(repoPath, "show", "--format=", "--patch", hash)
+	return CommitPatchContext(context.Background(), repoPath, hash)
+}
+
+// CommitPatchContext 是 CommitPatch 的可取消版本。
+func CommitPatchContext(ctx context.Context, repoPath, hash string) (string, error) {
+	return RunContext(ctx, repoPath, "show", "--format=", "--patch", hash)
 }
 
 // IsMergeCommit 判断提交是否为合并提交：revert 需要 -m，第一版明确不支持。

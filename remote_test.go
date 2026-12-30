@@ -224,7 +224,7 @@ func TestProjectCardsFetchAllSpinsButtonsAndErrorIcon(t *testing.T) {
 	// 模拟批量在途：两张卡的 fetch 按钮禁用转圈
 	ws.projects.beginFetchAll()
 	ws.fetchAll.start(repos)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if info, ok := tt.AccessNamed("全部 fetch"); !ok || !info.Disabled {

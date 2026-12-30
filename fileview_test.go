@@ -33,7 +33,7 @@ func TestCopyFilePath(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	change := ws.changes[0]
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.RightClick("base.txt"); err != nil {
 		t.Fatal(err)
@@ -132,7 +132,7 @@ func TestContentModeSwitchOnDiff(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	// Markdown diff：统一/分栏与源码/预览都可用，默认统一 + 源码
@@ -227,7 +227,7 @@ func TestContentModeSwitchOnFile(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = root
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	// 无改动 Markdown：默认源码，源码/预览都可用，不显示统一/分栏
@@ -315,7 +315,7 @@ func TestFileImageZoom(t *testing.T) {
 	}, 5*time.Second, "image not loaded")
 
 	// 焦点随绑定在同一帧落地；视口尺寸由绘制写入，之后交互即可用
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !tt.Focused("图片预览") {
@@ -370,7 +370,7 @@ func TestFileWheelStopsAtLastLine(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/long.txt")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ed := ws.dirs.file.ed
 	for range 30 {
@@ -398,7 +398,7 @@ func TestExplicitFileTextViewportFitsRemainingHeight(t *testing.T) {
 	ws.root = root
 	ws.openFile(root + "/long.txt")
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	ed := ws.dirs.file.ed
@@ -429,7 +429,7 @@ func TestFileTextFocusOnOpen(t *testing.T) {
 	ws.openFile(root + "/note.txt")
 	waitFileLoaded(t, ws)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !ws.dirs.file.ed.Focused() {
@@ -486,7 +486,7 @@ func TestFileImageFirstEventAfterOpen(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ws.setLeftView(leftViewFiles)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	for i := 0; i < 5; i++ { // 目录树懒加载
@@ -546,7 +546,7 @@ func TestFileUnsupportedDoesNotStealFocusLater(t *testing.T) {
 		return ws.dirs.file != nil && !ws.dirs.file.loading && ws.dirs.file.kind == "unsupported"
 	}, 5*time.Second, "unsupported file not loaded")
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -594,7 +594,7 @@ func TestAppContentRemountWhileEditorFocusedDoesNotCrash(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ws.openFile(root + "/note.txt")
 	waitFileLoaded(t, ws)
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	if ws.dirs.file.ed == nil || !ws.dirs.file.ed.Focused() {
 		t.Fatalf("editor did not take the focus")
@@ -621,7 +621,7 @@ func TestTabSwitchWhileEditorFocusedDoesNotCrash(t *testing.T) {
 	ws.applyScanState(rootA, repos, git.CollectChanges(repos))
 	ws.openFile(rootA + "/note.txt")
 	waitFileLoaded(t, ws)
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	if ws.dirs.file.ed == nil || !ws.dirs.file.ed.Focused() {
 		t.Fatalf("editor did not take the focus")

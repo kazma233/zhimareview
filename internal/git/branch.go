@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"strconv"
 	"strings"
 )
@@ -19,7 +20,12 @@ type BranchStatus struct {
 // 用 for-each-ref 一次拿全：%(HEAD) 标出当前分支，%(upstream:track) 给出
 // [ahead N, behind M] / [gone]。detached HEAD 没有当前分支，返回零值。
 func ReadBranchStatus(repoPath string) (BranchStatus, error) {
-	out, err := Run(repoPath, "for-each-ref",
+	return ReadBranchStatusContext(context.Background(), repoPath)
+}
+
+// ReadBranchStatusContext 是 ReadBranchStatus 的可取消版本。
+func ReadBranchStatusContext(ctx context.Context, repoPath string) (BranchStatus, error) {
+	out, err := RunContext(ctx, repoPath, "for-each-ref",
 		"--format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:track)",
 		"refs/heads")
 	if err != nil {
@@ -71,15 +77,21 @@ type BranchStatusResult struct {
 	Err    error
 }
 
-// ReadBranchStatusesChecked 同 ReadBranchStatuses，但保留每个仓库的读取错误。
-func ReadBranchStatusesChecked(repos []Repo) map[string]BranchStatusResult {
-	results := mapLimit(repos, 8, func(repo Repo) BranchStatusResult {
-		st, err := ReadBranchStatus(repo.Path)
+// ReadBranchStatusesCheckedContext 同 ReadBranchStatuses，但保留每个仓库的读取错误，
+// 支持 ctx 取消在途与排队任务。
+func ReadBranchStatusesCheckedContext(ctx context.Context, repos []Repo) map[string]BranchStatusResult {
+	results := mapLimitContext(ctx, repos, 8, func(repo Repo) BranchStatusResult {
+		st, err := ReadBranchStatusContext(ctx, repo.Path)
 		return BranchStatusResult{Status: st, Err: err}
 	})
 	out := make(map[string]BranchStatusResult, len(repos))
 	for i, repo := range repos {
-		out[repo.Path] = results[i]
+		r := results[i]
+		// 取消时被跳过的项 err 为空且状态为零值，补 ctx 错误避免被误当无分支。
+		if ctx.Err() != nil && r.Err == nil {
+			r.Err = ctx.Err()
+		}
+		out[repo.Path] = r
 	}
 	return out
 }

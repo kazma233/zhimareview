@@ -11,16 +11,18 @@ import (
 
 // newWorkspaceTester 复刻生产 content 区的一层重建：workspace 结构版本变了
 // 才重挂；测试里直接调用 ws.view 时也保持与 app.view 相同的 Dynamic 层数。
-func newWorkspaceTester(ws *workspace, w, h float32) *ui.Tester {
-	return ui.NewTester(func() {
+func newWorkspaceTester(t *testing.T, ws *workspace, w, h float32) *ui.Tester {
+	t.Helper()
+	return newTester(t, func() {
 		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
 	}, w, h)
 }
 
 // newThemedWorkspaceTester 同 newWorkspaceTester，但先给窗口装指定主题，
 // 用于验证令牌（如 ScrollbarGutter）随主题变化而非硬编码默认值。
-func newThemedWorkspaceTester(ws *workspace, w, h float32, theme *ui.Theme) *ui.Tester {
-	return ui.NewTester(func() {
+func newThemedWorkspaceTester(t *testing.T, ws *workspace, w, h float32, theme *ui.Theme) *ui.Tester {
+	t.Helper()
+	return newTester(t, func() {
 		ui.Current().SetTheme(theme)
 		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
 	}, w, h)
@@ -71,7 +73,7 @@ func TestSetModeRebuildsContent(t *testing.T) {
 	a := restoreApplication(&store.Session{})
 	ws := a.activeTab()
 	ws.root = "/tmp/projA"
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("选择一个目录，扫描其中所有 git 仓库") {
 		t.Fatalf("picker not rendered: %v", tt.Texts())
@@ -90,7 +92,7 @@ func TestSetModeRebuildsContent(t *testing.T) {
 // activeSig 不会唤醒内容绑定，必须显式通知。
 func TestCloseTabSameIndexRebuildsContent(t *testing.T) {
 	a := restoreApplication(testSession(1, "/tmp/projA", "/tmp/projB", "/tmp/projC"))
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("/tmp/projB") {

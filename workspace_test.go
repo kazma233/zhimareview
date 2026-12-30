@@ -42,7 +42,7 @@ func TestWorkView(t *testing.T) {
 	}
 	ws.applyScanState("D:/repos", repos, changes)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	// 面板头行：diff 栏带改动数，项目栏带仓库数与改动数（根目录不存在，默认 diff 不读目录）
 	assertPanelStat(t, tt, "diff", "2")
 	assertPanelStat(t, tt, "项目", "1 个 · 2 个变更")
@@ -65,7 +65,7 @@ func TestWorkView(t *testing.T) {
 
 	// 列表布局：仓库/文件完整路径可见
 	ws.setTreeLayout(true)
-	tt = newWorkspaceTester(ws, 1180, 800)
+	tt = newWorkspaceTester(t, ws, 1180, 800)
 	if !tt.HasText("demo/src/app.go") {
 		t.Errorf("texts = %q, want flat rows", tt.Texts())
 	}
@@ -80,7 +80,7 @@ func TestTopBarRefreshClick(t *testing.T) {
 	ws.applyScanState(root, nil, nil)
 	ws.recordErr("sentinel", "old")
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("刷新"); err != nil {
 		t.Fatalf("click refresh: %v", err)
@@ -98,7 +98,7 @@ func TestTopBarOrder(t *testing.T) {
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tab, ok := tt.Find("工作区")
 	if !ok {
 		t.Fatalf("workspace tab missing, texts=%v", tt.Texts())
@@ -146,7 +146,7 @@ func TestPanelStatsScanning(t *testing.T) {
 	ws.applyScanState("D:/repos", repos, changes)
 	ws.setScanning(true)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	assertPanelStat(t, tt, "diff", "2")
 	assertPanelStat(t, tt, "项目", "1 个 · 2 个变更")
 
@@ -155,7 +155,7 @@ func TestPanelStatsScanning(t *testing.T) {
 	first.setMode("work")
 	first.root = "D:/missing"
 	first.setScanning(true)
-	ttFirst := newWorkspaceTester(first, 1180, 800)
+	ttFirst := newWorkspaceTester(t, first, 1180, 800)
 	ttFirst.Frame()
 	if ttFirst.HasText("扫描中…") || ttFirst.HasText("刷新中…") {
 		t.Fatalf("texts = %q, want no scanning text in content", ttFirst.Texts())
@@ -171,7 +171,7 @@ func TestPanelStatsLeaveScanning(t *testing.T) {
 	ws.root = root
 	ws.setScanning(true)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if tt.HasText("扫描中…") || tt.HasText("没有找到 git 仓库") {
 		t.Fatalf("texts = %q, want no scanning or empty state while scanning", tt.Texts())
@@ -199,7 +199,7 @@ func TestRefreshButtonSpinsAndDisablesWhileScanning(t *testing.T) {
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if tt.FrameRequested() {
 		t.Fatal("idle refresh button asked for frames")

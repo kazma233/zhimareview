@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -248,7 +249,7 @@ func (ws *workspace) selectServer(sv store.SSHServer) {
 		dial = defaultDialRemote
 	}
 	start := time.Now()
-	loadAsync(ws, func() dialResult {
+	loadAsync(ws, context.Background(), func(context.Context) dialResult {
 		conn, err := dial(rp, "", false)
 		return dialResult{conn: conn, err: err, auth: "key", durationMs: time.Since(start).Milliseconds()}
 	}, func(r dialResult) {
@@ -299,12 +300,12 @@ func serversDialogBody(ws *workspace, open *ui.Signal[bool]) {
 			ui.DynamicOn(p.listRev.Get, func(int) {
 				servers := ws.sshServerList()
 				if len(servers) == 0 {
-					ui.Text("还没有保存的服务器").Style(s.Width(s.Fill), s.Padding(tk.Space(3), 0), s.Align(s.Center), s.FontSize(tk.FontMD), s.TextColor(tk.Muted))
+					ui.Text("还没有保存的服务器").Style(s.Width(s.Fill), s.Padding(func() s.Edges { return s.Pad(tk.Space(3)(), 0) }), s.Align(s.Center), s.FontSize(tk.FontMD), s.TextColor(tk.Muted))
 					return
 				}
 				// 列表可能很长：限高滚动，左右用对称 ScrollbarGutter 内边距给
 				// 覆盖式滚动条槽让位（与最近目录列表同口径）。
-				ui.ScrollView().Key("server-list-scroll").Style(s.Width(s.Fill), s.MaxHeight(280), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+				ui.ScrollView().Key("server-list-scroll").Style(s.Width(s.Fill), s.MaxHeight(280), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(tk.Space(1.5))).Children(func() {
 						for _, sv := range servers {
 							sv := sv
@@ -364,7 +365,7 @@ func serverRow(ws *workspace, tk tokens, sv store.SSHServer) {
 	// 排布，文字与图标都在行高正中。
 	row := ui.Row().Group().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start),
-		s.Width(s.Fill), s.Height(tk.RowH+16), s.Padding(0, tk.Space(2.5)),
+		s.Width(s.Fill), s.Height(func() float32 { return tk.RowH() + 16 }), s.Padding(func() s.Edges { return s.Pad(0, tk.Space(2.5)()) }),
 		s.Radius(tk.RowRadius), s.Background(tk.Surface), s.BorderWidth(1), s.BorderColor(tk.Border),
 		s.Hover(s.Background(tk.SurfaceHover)),
 	)

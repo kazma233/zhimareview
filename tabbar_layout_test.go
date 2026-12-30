@@ -24,7 +24,7 @@ func TestWindowRequestsUnifiedTitleBarHeight(t *testing.T) {
 // 类真机问题复发。
 func TestTabBarLayoutWithNativeTitleBar(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
-	tt := ui.NewTester(a.view, 930, 600)
+	tt := newTester(t, a.view, 930, 600)
 	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
@@ -69,7 +69,7 @@ func TestTabBarLayoutWithNativeTitleBar(t *testing.T) {
 // 避免标题栏垫高而按钮保持固定尺寸显得偏小。
 func TestTabBarControlsScaleWithTitleBar(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
-	tt := ui.NewTester(a.view, 930, 600)
+	tt := newTester(t, a.view, 930, 600)
 	for _, barH := range []float32{32, 46} {
 		tt.SetTitleBar(ui.TitleBar{Height: barH, Left: 80, Bottom: barH})
 		tt.Frame()
@@ -152,7 +152,7 @@ func TestTabBarArrowSlotsKeepLayoutStable(t *testing.T) {
 		return ui.Rect{}
 	}
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
-	tt := ui.NewTester(a.view, 930, 600)
+	tt := newTester(t, a.view, 930, 600)
 	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
@@ -187,7 +187,7 @@ func TestTabBarOverflowScrolls(t *testing.T) {
 		roots = append(roots, fmt.Sprintf("/tmp/scrollcase-%02d", i))
 	}
 	a := restoreApplication(testSession(0, roots...))
-	tt := ui.NewTester(a.view, 930, 600)
+	tt := newTester(t, a.view, 930, 600)
 	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
@@ -223,7 +223,7 @@ func TestTabBarCloseMidFrameNoPanic(t *testing.T) {
 		roots = append(roots, fmt.Sprintf("/tmp/closecase-%02d", i))
 	}
 	a := restoreApplication(testSession(5, roots...))
-	tt := ui.NewTester(a.view, 930, 600)
+	tt := newTester(t, a.view, 930, 600)
 	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
@@ -257,7 +257,7 @@ func TestTabBarArrowScrolls(t *testing.T) {
 		roots = append(roots, fmt.Sprintf("/tmp/arrowscroll-%02d", i))
 	}
 	a := restoreApplication(testSession(0, roots...))
-	tt := ui.NewTester(a.view, 930, 600)
+	tt := newTester(t, a.view, 930, 600)
 	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()
@@ -299,7 +299,7 @@ func TestTabBarDragNearEdgeScrolls(t *testing.T) {
 		roots = append(roots, fmt.Sprintf("/tmp/edgescroll-%02d", i))
 	}
 	a := restoreApplication(testSession(0, roots...))
-	tt := ui.NewTester(a.view, 930, 600)
+	tt := newTester(t, a.view, 930, 600)
 	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 80, Bottom: 32})
 	tt.Frame()
 	tt.Frame()

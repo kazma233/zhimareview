@@ -35,7 +35,7 @@ func TestHistoryPageStaysInWindow(t *testing.T) {
 	ws.setCommits()
 	ws.hist.done = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if _, ok := tt.Find("h00"); !ok {
 		t.Fatalf("first commit not visible: %q", tt.Texts())
@@ -81,7 +81,7 @@ func TestHistoryPageLayout(t *testing.T) {
 	ws.hist.done = true
 	ws.hist.loading = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	// 历史页不再有仓库下拉：切换只在右栏项目卡
@@ -141,7 +141,7 @@ func TestHistoryCommitListClearsScrollbar(t *testing.T) {
 	ws.setCommits()
 	ws.hist.done = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	list, ok := tt.AccessByRole(ui.RoleList, "")
@@ -193,7 +193,7 @@ func TestHistoryDetailClearsScrollbar(t *testing.T) {
 	ws.root = root
 	ws.setMainTab(1)
 	ws.activeRepo = root
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if len(ws.hist.commits) == 0 {
@@ -277,7 +277,7 @@ func TestCommitRowColumnsAndTooltip(t *testing.T) {
 	ws.hist.done = true
 	ws.hist.loading = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	// 悬停前没有提示层（1.0 的 Tooltip 是窗口内的文本层，不再作为
@@ -368,7 +368,7 @@ func TestHistoryMergeToggle(t *testing.T) {
 	}
 	ws.refilterCommits()
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 3 {
 		t.Fatalf("commits = %d, want 3 with merge shown", len(ws.hist.commits))
@@ -423,7 +423,7 @@ func TestCommitsPagination(t *testing.T) {
 	}
 
 	// 渲染首屏：虚拟化列表只构建可见行；滚动接近末尾后末行被构建，触发追加
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 100 {
 		t.Fatalf("visible commits on first screen = %d, want 100", len(ws.hist.commits))
@@ -474,7 +474,7 @@ func TestHistoryLazyLoad(t *testing.T) {
 
 	// 切到提交历史页渲染一帧：首页加载（headless 同步）
 	ws.setMainTab(1)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if ws.hist.all == nil || len(ws.hist.all) != 1 {
 		t.Fatalf("history not loaded on history tab: allCommits=%v", ws.hist.all)
@@ -512,7 +512,7 @@ func TestFindBarClearsSeparator(t *testing.T) {
 	}
 	ws.openDiff(ws.changes[0])
 	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	// 打开内置查找条
 	ws.diffv.ed.Find("line")
@@ -564,7 +564,7 @@ func TestReloadKeepsSelectedCommit(t *testing.T) {
 	ws.root = root
 	ws.setMainTab(1)
 	ws.activeRepo = root
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 3 {
 		t.Fatalf("commits = %d, want 3", len(ws.hist.commits))
@@ -610,7 +610,7 @@ func TestFocusRefreshKeepsUnchangedHistory(t *testing.T) {
 	ws.root = root
 	ws.setMainTab(1)
 	ws.activeRepo = root
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) != 2 {
 		t.Fatalf("commits = %d, want 2", len(ws.hist.commits))

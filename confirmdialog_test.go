@@ -11,7 +11,7 @@ import (
 // 描述；破坏性操作标 Destructive 后默认焦点落在非破坏性的取消上。
 func TestConfirmDialogAlertSemantics(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ran := 0
 	ws.askConfirm(confirmOptions{
@@ -65,7 +65,7 @@ func TestConfirmDialogAlertSemantics(t *testing.T) {
 // 点击取消只关模态不改数据。
 func TestConfirmDialogCancelClickDoesNotRun(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ran := 0
 	ws.askConfirm(confirmOptions{
@@ -90,7 +90,7 @@ func TestConfirmDialogCancelClickDoesNotRun(t *testing.T) {
 // 确认后动作恰好执行一次，并按先关模态栈再落动作的顺序收尾。
 func TestConfirmDialogConfirmRunsActionOnce(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ran := 0
 	closedBeforeRun := false

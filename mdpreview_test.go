@@ -26,7 +26,7 @@ func mdPreviewWorkspace(t *testing.T) (*workspace, *ui.Tester) {
 	ws.root = root
 	ws.openFile(filepath.Join(root, "a.md"))
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	return ws, tt
@@ -92,7 +92,7 @@ func TestMarkdownPreviewDefaultOnOpenAnother(t *testing.T) {
 	ws.root = root
 	ws.openFile(filepath.Join(root, "a.md"))
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if ws.mdPreview {
@@ -129,7 +129,7 @@ func TestMarkdownPreviewScrollsToBottomInsideWindow(t *testing.T) {
 	ws.root = root
 	ws.openFile(filepath.Join(root, "long.md"))
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	clickPreview(t, tt)
@@ -175,7 +175,7 @@ func TestMarkdownPreviewKeepsScrollOnFileReload(t *testing.T) {
 	ws.root = root
 	ws.openFile(path)
 	waitFileLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	clickPreview(t, tt)
@@ -232,7 +232,7 @@ func TestDiffMarkdownPreviewKeepsScrollOnReload(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ws.openDiff(ws.changes[0])
 	waitDiffLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("预览"); err != nil {

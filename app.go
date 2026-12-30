@@ -45,6 +45,10 @@ type application struct {
 	// tabScroll 是 tab 滚动区的横向偏移（TrackScroll 契约：状态挂应用，
 	// 跨帧保持滚动位置；tab 增删后越界由滚动容器钳回）
 	tabScroll *ui.ScrollState
+	// uiCtx 是窗口视图构建时捕获的窗口上下文：原生菜单/应用级操作（设置、
+	// 诊断等不在事件上下文内的路径）及异步落地后的通知传它；普通事件处理器
+	// 用 ui.Current()，nil 时通知安全跳过，不靠 recover 吞 panic。
+	uiCtx *ui.Context
 	// lastActive 是上一次的激活下标：切 tab 时用来关掉旧 tab 的错误弹窗
 	lastActive int
 	// lastLocalRoot 是最近所在本地工作 tab 的根：新建 tab 的目录选择器以
@@ -477,6 +481,7 @@ func (a *application) activeTab() *workspace {
 // （Fill=父容器 100%，叠加 tab 条行后基数超限，见 docs 坑记录）。
 func (a *application) view() {
 	a.ensureSignals()
+	a.uiCtx = ui.Current()
 	// 应用内通知浮层全局只挂这里一次：在右下角显示兜底提示/错误，不占布局。
 	mountNotifications()
 	// TabsBase 只写 activeSig；同步纯 Go 镜像并维护标题/会话。

@@ -81,11 +81,7 @@ type searchHit struct {
 // onSearchQueryChanged 是输入框 Changed 回调：即时跑名字搜索，内容搜索
 // 等回车（贵，逐键触发会拖垮大仓库）。词被删空时浮层留在原地（输入框
 // 还聚焦着），结果区回到引导提示——退出浮层是 Esc / 点遮罩的事。
-func (ws *workspace) onSearchQueryChanged() { ws.onSearchQueryChangedWith(nil) }
-
-// onSearchQueryChangedWith 接受调用方的窗口上下文：处理器捕获 ui.Current 后
-// 传入，供防抖计时器使用；测试直接调用时不依赖窗口上下文。
-func (ws *workspace) onSearchQueryChangedWith(c *ui.Context) {
+func (ws *workspace) onSearchQueryChanged() {
 	// 先记住是否已有在途/待发搜索：连续键入要防抖，空闲后的首个输入
 	// 则立即出一轮结果。
 	hadWork := ws.search.nameCancel != nil || ws.search.nameTimerCancel != nil
@@ -104,7 +100,7 @@ func (ws *workspace) onSearchQueryChangedWith(c *ui.Context) {
 	if ws.search.active == "" {
 		return
 	}
-	ws.scheduleNameSearch(ws.search.active, !hadWork, c)
+	ws.scheduleNameSearch(ws.search.active, !hadWork)
 }
 
 // searchDebounce 是输入搜索的防抖窗口：逐键启动 git ls-files 会在仓库多时
@@ -112,9 +108,11 @@ func (ws *workspace) onSearchQueryChangedWith(c *ui.Context) {
 const searchDebounce = 80 * time.Millisecond
 
 // scheduleNameSearch 在窗口内在 UI 时钟上防抖；headless 测试没有队列，
-// 保持同步立即搜，避免测试依赖计时器。
-func (ws *workspace) scheduleNameSearch(word string, leading bool, c *ui.Context) {
-	if ws.post != nil && c != nil {
+// 保持同步立即搜，避免测试依赖计时器。ui.Current 只在有窗口队列时取：
+// 测试直接调用本回调时不在窗口上下文里，取它会在 1.0 panic。
+func (ws *workspace) scheduleNameSearch(word string, leading bool) {
+	if ws.post != nil {
+		c := ui.Current()
 		// 空闲后的首个输入立即跑；连续键入复用上一轮之后的防抖窗，
 		// 不每次按键都启动 git。
 		if leading {
@@ -152,9 +150,9 @@ func (ws *workspace) cancelSearchWork() {
 func (ws *workspace) runNameSearch(word string) {
 	seq := ws.search.seq
 	repos := ws.repos
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ws.rootTaskContext())
 	ws.search.nameCancel = cancel
-	loadAsync(ws, func() map[string][]string { return git.SearchNamesAllContext(ctx, repos, word) },
+	loadAsync(ws, ctx, func(ctx context.Context) map[string][]string { return git.SearchNamesAllContext(ctx, repos, word) },
 		func(byRepo map[string][]string) {
 			cancel()
 			if ws.search.seq == seq {
@@ -231,9 +229,11 @@ func (ws *workspace) runContentSearch() {
 	ws.refreshSearchRows()
 	ws.app.invalidate()
 	repos := ws.repos
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ws.rootTaskContext())
 	ws.search.contentCancel = cancel
-	loadAsync(ws, func() map[string][]git.ContentHit { return git.SearchContentsAllContext(ctx, repos, word) },
+	loadAsync(ws, ctx, func(ctx context.Context) map[string][]git.ContentHit {
+		return git.SearchContentsAllContext(ctx, repos, word)
+	},
 		func(byRepo map[string][]git.ContentHit) {
 			cancel()
 			if ws.search.seq == seq {
@@ -338,11 +338,11 @@ func searchContentLabel(line int, text string, matchStart, matchEnd, depth int) 
 	prefix := fmt.Sprintf("%d ", line)
 	c := ui.Current()
 	tk := appTokens()
-	avail := searchDialogWidthFor(c.Size().Get().Width) - 2*tk.ScrollbarGutter
+	avail := searchDialogWidthFor(c.Size().Get().Width) - 2*tk.ScrollbarGutter()
 	if depth > 0 {
-		avail -= float32(depth)*tk.Indent + sideRowGap
+		avail -= float32(depth)*tk.Indent() + sideRowGap
 	}
-	st := s.FontSize(tk.FontLG)
+	st := s.FontSize(tk.FontLG())
 	textW := avail - c.ShapeText(prefix, st, 0).Width
 	if textW < 1 {
 		textW = 1
@@ -350,7 +350,7 @@ func searchContentLabel(line int, text string, matchStart, matchEnd, depth int) 
 	measure := func(str string) float32 { return c.ShapeText(str, st, 0).Width }
 	// 当前宽度最多能塞下的 rune 上界：按每字最窄 FontLG/5 估，再 +48
 	// 裕量；实测只量不超过 maxBytes 的片段，长行也不会整行 shape。
-	minGlyph := tk.FontLG / 5
+	minGlyph := tk.FontLG() / 5
 	maxRunes := int(textW/minGlyph) + 48
 	if maxRunes < 64 {
 		maxRunes = 64
@@ -662,7 +662,7 @@ func (ws *workspace) searchOverlay() {
 			panel.Label("全局搜索")
 			panel.OverlayShortcut(ui.Cmd|ui.Shift, ui.KeyF, func() { ws.openSearch() })
 			panel.Style(s.MaxWidth(func() float32 {
-				return dialogPanelWidthFor(searchDialogWidthFor(ui.Current().Size().Get().Width), tk.Space(5))
+				return dialogPanelWidthFor(searchDialogWidthFor(ui.Current().Size().Get().Width), tk.Space(5)())
 			}))
 			ui.Column().Style(
 				s.Width(func() float32 {
@@ -677,7 +677,7 @@ func (ws *workspace) searchOverlay() {
 				// 清空钮只在有词时出现；Esc 先清词，空框再按 Esc 才交给 Dialog 关闭。
 				// 输入行与下方结果列表共用左右对称 ScrollbarGutter 内边距，搜索框与
 				// 结果行左右对齐（右侧同一段即覆盖式滚动条槽）。
-				ui.Row().Style(s.Width(s.Fill), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
 					query := ui.NewSignal(ws.search.query)
 					inp := ui.SearchField(query)
 					inp.Placeholder("搜索文件 / 目录，回车搜内容")
@@ -686,7 +686,7 @@ func (ws *workspace) searchOverlay() {
 					inp.Key("global-search")
 					inp.OnChange(func() {
 						ws.search.query = query.Peek()
-						ws.onSearchQueryChangedWith(ui.Current())
+						ws.onSearchQueryChanged()
 					})
 					inp.OnSubmit(func() {
 						ws.runContentSearch()

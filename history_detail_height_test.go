@@ -27,7 +27,7 @@ func TestCommitDetailFileDiffHeights(t *testing.T) {
 	ws.root = root
 	ws.setMainTab(1)
 	ws.activeRepo = root
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if len(ws.hist.commits) == 0 {
 		t.Fatal("no commits loaded")

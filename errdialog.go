@@ -161,9 +161,9 @@ func errDialog(ws *workspace) {
 					// 成功是 1 秒兜底通知，失败是常驻错误通知（手动关闭）。
 					c.WriteClipboardThen(ws.errCopyText(), func(err error) {
 						if err != nil {
-							notifyError("error:copy", "复制失败", err.Error())
+							notifyError(c, "error:copy", "复制失败", err.Error())
 						} else {
-							notifyTransient(noticeIDCopy, "已复制错误信息")
+							notifyTransient(c, noticeIDCopy, "已复制错误信息")
 						}
 					})
 				})

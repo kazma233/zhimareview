@@ -85,6 +85,20 @@
 > `go tool mygo migrate-ui .` 报告 `nothing to migrate`；`go vet ./...`、
 > `go tool mygo vet .`、`go build -tags e2e ./...`、`go test ./...` 与
 > `CGO_ENABLED=0 go test ./...` 全部通过。beta.17 新能力暂未采用。
+>
+> 2026-12-30：依赖升级到 MyGo 1.0.0-beta.19（beta.18 + beta.19）。破坏性变更
+> 仅 `ui.FindBar` 返回 `*FindBarElement`、`ui.TimeInput` 返回
+> `*TimeInputElement`，本项目未使用这两项；`klauspost/compress` 随框架升到
+> v1.20.5。`go tool mygo migrate-ui .` 暴露 `search.go` 把 `ui.Current()`
+> 以参数 `*ui.Context` 传给 `onSearchQueryChangedWith`（1.0 的 `After` 改由
+> 框架内部取当前上下文，`migrate-ui` 会把调用改成无参并留下 TODO）；删掉
+> 这层传参，`scheduleNameSearch` 仅在 `ws.post != nil`（真实窗口队列）时取
+> `ui.Current()`，测试直调保持同步路径不依赖窗口上下文。beta.18/19 的
+> `FindBar.Focus`、`TimeInput` 分段样式、`DragWhere`、diff 右键菜单
+> `DiffView.ContextMenu` 等新能力暂未采用。`go vet ./...`、
+> `go tool mygo vet .`、`go build -tags e2e ./...`、`go test ./...`、
+> `CGO_ENABLED=0 go test ./...` 与 `go tool mygo build -skip-dmg` 全部通过。
+> 窗口内渲染与交互需人工冒烟。
 
 2026-12-28（项目卡分支行）：分支行顺序调整为分支图标 + 分支名 + 待拉取数
 （behind ↓）+ 待 push 数（ahead ↑）+ `N 个变更`（原「N 处改动」，零为
@@ -307,8 +321,8 @@ Ctrl/Cmd 悬停链接要立即显示目标提示：`markdownPreview` 用 `ui.The
   （M 橙 / D 红 / R·C 天蓝 / A·U 绿，恰为框架暗色主题
   Warning/Danger 同款值）；中性色透传框架语义字段；字号 XS10/SM11/MD12/LG13/XL24；
   行高 24、圆角 6/4、缩进 12（目录树原 14 一并收敛）、字母列宽 14。
-  `appTokens(c)` 每帧从 MyGo 主题派生，自动跟随系统深浅色，视图不再直接
-  `c.Theme()`；`rankColor` 随颜色归属移入主题层（等级仍由 `statusRank` 定义）。
+  颜色经 `s.Palette` 令牌跟随深浅色；2026-12-30 起字号与行度量改响应式闭包
+  （见 loadAsync 条目末段），随主题 FontSize/Spacing/Radius 原地更新；`rankColor` 随颜色归属移入主题层（等级仍由 `statusRank` 定义）。
   主色要换成应用专属色时，view 根部 `c.SetTheme(c.Theme().WithAccent(色))`
   一行全局生效（含原生控件）；深浅色切换无需求手动开关。
 - **侧栏两棵树统一为拍平行 + `ui.List`**（2026-11-16 五次决策，替代改动树的
@@ -366,8 +380,34 @@ Ctrl/Cmd 悬停链接要立即显示目标提示：`markdownPreview` 用 `ui.The
   仅未来纯视图局部、可随组件丢弃的数据用 `ui.Async`。2026-12-14 补：后台
   load 的 panic 在管线内转成主线程错误弹窗（apply 不执行），headless 同步
   路径仍让 panic 直接失败，借 ui.Async 的 panic 语义但不改状态归属。历史页
-  首次/全量加载从 view body 移到切页 Watch、构建后 Post 与搜索 OnChange；
-  `TestHistoryFirstLoadOutsideViewBody` 守 Tester `OwnedWrites` 为空。
+  首次/全量加载从 view body 移到切页 Watch 与搜索 OnChange；2026-12-30 起去掉
+  view-body `Post` 补丁，统一由 `ws.view` 根部 `ui.Watch` 订阅 `mainTabSig` 与
+  `activeRepoSig`（新增 `setActiveRepo` 同步字段与信号，transport/scan 五处写点收口），
+  在 `apply`（非组件构建所有权域，`rt.owned=false`）里先同步 `enterMainTab` 再
+  `ensureHistoryLoaded`，headless 下 `loadAsync` 同步落地写信号也不报 `OwnedWrites`。
+  不订阅 `projects.rev`：`loadAsync` 落地后 `bumpPanes` 会 bump 它，失败重试路径会形成
+  加载自激循环。`TestHistoryFirstLoadOutsideViewBody` 守 Tester `OwnedWrites` 为空。
+  2026-12-30 补：`loadAsync`/`loadAsyncView` 增加 `ctx` 参数，取消后落地直接跳过 `apply`；
+  取消时机收在 `taskSlot`（扫描重扫、换仓库/历史失效、详情切换、打开新文件/diff 或
+  `closeDiff`）与 `taskRoot`（`shutdown`），不改成 `ui.Async`（组件卸载即取消与本项目
+  跨 tab/切页后台刷新冲突，`NewAsync` 还要求组件视图内创建、headless 直调测试会 panic）。
+  必须收尾的任务（写操作、拨号、fetch/pull）显式传 `context.Background()`。
+  `internal/git` 只读命令同步提供 `...Context` 透传到 `RunContext`（远程经 `conn.Output`），
+  `mapLimitContext` 取消后不再启动排队子进程。
+  同日通知契约收口：`notifyError/notifyWarning/notifyTransient/dismissNotice` 显式
+  收 `*ui.Context`（删除 `currentUI()` 的 `recover` 兜底）；`application` 在 `view()`
+  捕获 `a.uiCtx` 供原生菜单/直调测试等非事件上下文使用，`linkModifierHeld` 在
+  markdown `OnLink` 点击回调里直接 `ui.Current()`。`appTokens` 数值令牌改 `func() float32`
+  响应式闭包（`Space(n)` 亦返回闭包），由 Style 的 `BindEval` 订阅 `themeSig` 原地更新，
+  不再因视图只构建一次而固化字号/行高/间距/圆角/滚动条轨道宽。
+  同日评审收口：`setActiveRepo` 在仓库变化时先 `invalidateCommits`（取消三个历史
+  槽并复位 loading/清行/前移世代）再 Set `activeRepoSig`，换根处先无条件 `invalidateCommits`
+  再 `setActiveRepo("")`，杜绝「裸取消但 apply 被跳过导致 loading 悬挂/旧行残留」；
+  搜索 ctx 挂 `rootTaskContext()` 并纳入 `mapLimitContext`；目录重读、目录选择器、
+  最近目录、Markdown 图片 stat、链接 stat、diff 回落探测等只读管线统一传 `rootTaskContext()`
+  （写操作、拨号、fetch/pull 及 revert 收尾仍用 `context.Background()`）；`loadCaught`
+  不在后台 goroutine 读 `ws.closed`，只查 `ctx.Err()` 且投递后主线程落地前复查；
+  `RunContext` 取消/超时包装保留 stderr 文本同时 `%w` 包装 `ctx.Err()`。
 - **workspace 按视图分区拆解（2026-11-17 七次决策）**：61 字段的共享状态球
   拆为根层 + 四个视图分区（值字段，永远在场）：根层留窗口/会话（win/post/
   mode/root/recent）、扫描模型（repos/changes/activeRepo——两条生产者写入，
@@ -567,8 +607,8 @@ Ctrl/Cmd 悬停链接要立即显示目标提示：`markdownPreview` 用 `ui.The
   统一标题/副标题、分隔线、正文与底部动作，`dialogCard` 统一正文滚动卡片
   （Surface 底 + 内边距，水平内边距取 `Space(3.5)` 与 `ScrollbarGutter` 的
   较大值，右侧给覆盖式滚动条让位）；`errDialog` 与
-  `fetchAllDialog` 共用。间距统一走 `tokens.Space(n)`，`SpaceUnit` 在
-  `appTokens` 归一（主题未设时 4 DIP）。
+  `fetchAllDialog` 共用。间距统一走 `tokens.Space(n)`，默认间距由
+  `Theme.Space(n)` 处理（主题未设或 <=0 时归一为 4 DIP）；`Space(n)` 返回 `func() float32`。
 
 - **滚动条避让与对称留白（2026-12-21）**：MyGo 的 `ScrollView` / `List` 滚动条
   是覆盖式（默认 6 DIP thumb、12 DIP 轨道，不占布局；`ScrollbarInsets` 只让开

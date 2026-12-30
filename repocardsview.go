@@ -45,7 +45,7 @@ func (ws *workspace) projectHeaderView(tk tokens) {
 		ws.fetchAll.rev.Get()
 		return len(ws.repos) == 0 || ws.projects.anyBusy() || ws.fetchAll.running
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.ScrollbarGutter, 0, tk.ScrollbarGutter), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(func() s.Edges { return s.Pad(tk.Space(1.5)(), tk.ScrollbarGutter(), 0, tk.ScrollbarGutter()) }), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		ui.Text("项目").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 		ui.Text(func() string {
 			// 扫描开始/结束只 bump 面板 rev；项目区统计随项目卡 rev 重算。
@@ -91,8 +91,8 @@ func (ws *workspace) projectCardsView(tk tokens) {
 func (ws *workspace) projectCardsBody(tk tokens) {
 	// 滚动容器两侧对称内边距让出滚动条轨道宽：右侧同一段即条槽，左侧
 	// 镜像同宽；内层列只留垂直间距，卡片左右缘各自距容器边 gutter 等宽
-	ui.ScrollView().Key("project-cards").TrackScroll(ws.projects.scroll).Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(tk.Space(1.5), 0, tk.Space(1.5), 0), s.Gap(tk.Space(1.5))).Children(func() {
+	ui.ScrollView().Key("project-cards").TrackScroll(ws.projects.scroll).Style(s.Width(s.Fill), s.Grow(1), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(func() s.Edges { return s.Pad(tk.Space(1.5)(), 0, tk.Space(1.5)(), 0) }), s.Gap(tk.Space(1.5))).Children(func() {
 			if len(ws.repos) == 0 {
 				// 扫描中只由顶栏刷新按钮呈现，卡片区留空。
 				ui.Show(func() bool {
@@ -160,7 +160,7 @@ func (ws *workspace) projectCardView(tk tokens, repo *git.Repo) {
 	card := ui.Row().Style(
 		s.Width(s.Fill), s.Height(58), s.Radius(tk.RowRadius),
 		s.BorderWidth(1),
-		s.Padding(tk.Space(1.5), tk.Space(2), tk.Space(1.5), tk.Space(2.5)),
+		s.Padding(func() s.Edges { return s.Pad(tk.Space(1.5)(), tk.Space(2)(), tk.Space(1.5)(), tk.Space(2.5)()) }),
 		s.Gap(tk.Space(2)), s.Align(s.Center),
 		projectCardNormalFace,
 		s.When(active, projectCardActiveFace),

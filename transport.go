@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -138,7 +139,9 @@ func (ws *workspace) enterLocalRoot(path string) {
 	ws.root = path
 	ws.setMode("work")
 	ws.clearErr()
-	ws.activeRepo = ""
+	// 换根即换历史数据源：无条件清掉旧历史与在途标记（activeRepo 已为 "" 时也要清）。
+	ws.invalidateCommits()
+	ws.setActiveRepo("")
 	ws.app.syncTitle()
 	ws.app.noteLocalWorkRoot(path)
 	ws.startWatch()
@@ -157,7 +160,9 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 	ws.connecting = true
 	ws.setMode("work")
 	ws.clearErr()
-	ws.activeRepo = ""
+	// 换根即换历史数据源：无条件清掉旧历史与在途标记（activeRepo 已为 "" 时也要清）。
+	ws.invalidateCommits()
+	ws.setActiveRepo("")
 	ws.app.syncTitle()
 	ws.app.saveSession()
 	dial := ws.dialRemote
@@ -170,7 +175,7 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 		auth = "password"
 	}
 	logDebug("transport", "remote.connect.start", "开始远程连接", "host_id", hostID(remote), "port", remote.Port, "auth", auth)
-	loadAsync(ws, func() dialResult {
+	loadAsync(ws, context.Background(), func(context.Context) dialResult {
 		conn, err := dial(remote, password, false)
 		return dialResult{conn: conn, err: err, auth: auth, durationMs: time.Since(start).Milliseconds()}
 	}, func(r dialResult) {
@@ -376,7 +381,7 @@ func (ws *workspace) dialReconnect(remote *fsx.Remote, path string, restore bool
 	}
 	start := time.Now()
 	logInfo("transport", "remote.reconnect.start", "发起重连拨号", "host_id", hostID(remote), "port", remote.Port)
-	loadAsync(ws, func() connectResult {
+	loadAsync(ws, context.Background(), func(context.Context) connectResult {
 		conn, err := dial(remote, "", false)
 		return connectResult{conn: conn, err: err}
 	}, func(r connectResult) {
@@ -517,7 +522,9 @@ func (ws *workspace) applyRemoteRoot(remote *fsx.Remote, path string, conn fsx.F
 	ws.root = remote.EncodeRoot(path)
 	ws.setMode("work")
 	ws.clearErr()
-	ws.activeRepo = ""
+	// 换根即换历史数据源：无条件清掉旧历史与在途标记（activeRepo 已为 "" 时也要清）。
+	ws.invalidateCommits()
+	ws.setActiveRepo("")
 	ws.stopWatch()
 	if s, ok := conn.(*fsx.SSH); ok {
 		fsx.RegisterRemote(s)
@@ -615,6 +622,9 @@ func (ws *workspace) rememberRoot(spec string) {
 // 典型）按它作废并自行关闭连接。
 func (ws *workspace) shutdown() {
 	ws.closed = true
+	if ws.cancelTasks != nil {
+		ws.cancelTasks()
+	}
 	ws.stopWatch()
 	ws.closeTransport()
 }

@@ -12,7 +12,7 @@ func rulesDialogApp(t *testing.T, rules []store.TabGroup) (*application, *ui.Tes
 	t.Helper()
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/projB"))
 	a.cfg.TabGroups = rules
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	a.openTabGroupsDialog("/tmp/projA")

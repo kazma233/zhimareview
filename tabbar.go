@@ -348,7 +348,7 @@ func tabView(a *application, tabs *ui.TabsParts, ws *workspace, barH float32) {
 		})
 		m.Item("复制 tab 名称").OnClick(func() {
 			c.WriteClipboard(ws.tabTitle())
-			notifyTransient(noticeIDCopy, "已复制")
+			notifyTransient(c, noticeIDCopy, "已复制")
 		})
 		m.Submenu("颜色", func(sub *ui.Menu) {
 			// 自动色跟随路径规则；无颜色是显式覆盖（存 none），不能只用

@@ -85,7 +85,7 @@ func TestDirPaneLoadingStateCentered(t *testing.T) {
 	bumpSig(&ws.dirs.rev)
 
 	const w, h float32 = 1180, 800
-	tt := newWorkspaceTester(ws, w, h)
+	tt := newWorkspaceTester(t, ws, w, h)
 	tt.Frame()
 	r, ok := tt.Find("加载中…")
 	if !ok {
@@ -121,7 +121,7 @@ func TestDirPaneEmptyDirState(t *testing.T) {
 	ws.applyScanState(root, nil, nil)
 	ws.setLeftView(leftViewFiles)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("空目录") {
 		t.Fatalf("empty dir state missing, texts=%v", tt.Texts())
@@ -140,7 +140,7 @@ func TestDirPaneLoadErrorRetries(t *testing.T) {
 	ws.applyScanState(root, nil, nil)
 	ws.setLeftView(leftViewFiles)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("无法读取目录") {
 		t.Fatalf("error state missing, texts=%v", tt.Texts())
@@ -257,7 +257,7 @@ func TestDirTreeRowToggle(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ws.setLeftView(leftViewFiles)
 
-	tt := newWorkspaceTester(ws, 1000, 600)
+	tt := newWorkspaceTester(t, ws, 1000, 600)
 	tt.Frame()
 	tt.Frame()
 

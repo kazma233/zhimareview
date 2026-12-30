@@ -110,6 +110,16 @@ func assertLeftViewMode(t *testing.T, tt *ui.Tester, want string) {
 	}
 }
 
+// newTester 创建 ui.NewTester，并在测试结束时统一断言滚动/信号卫生
+// （未跟踪读取、静态效应、绑定内写入、Update 外写 store）：文档要求每个
+// UI 测试都检查这些报告，统一挂 Cleanup 避免逐个用例漏写。
+func newTester(t *testing.T, view func(), w, h float32) *ui.Tester {
+	t.Helper()
+	tt := ui.NewTester(view, w, h)
+	t.Cleanup(func() { assertTesterClean(t, tt) })
+	return tt
+}
+
 // assertTesterClean 断言视图没有在绑定外读窗口值（Theme/Preferences 等，
 // dev 运行时 mygo 会把这类读取打成警告），也没有静态效应（先读普通 Go 值
 // 就返回的 Watch/Effect 之后永不重跑）。

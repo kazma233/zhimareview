@@ -40,7 +40,7 @@ func inkCenterY(img *image.RGBA, r ui.Rect, pred func(r8, g8, b8 uint8) bool) fl
 // 入口页「连接远程…」先打开已保存服务器列表（空列表给出空态与新建入口）。
 func TestConnectRemoteEntryOpensServerList(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.Click("连接远程…"); err != nil {
@@ -67,7 +67,7 @@ func TestNewServerSaveReturnsToList(t *testing.T) {
 		dials++
 		return &fakeFS{home: "/home/u"}, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestConnectModalCancelReturnsToServerList(t *testing.T) {
 		t.Error("password profile must not dial keys")
 		return &fakeFS{home: "/home/u"}, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestServerListEditUpdatesProfile(t *testing.T) {
 		dials++
 		return &fakeFS{home: "/home/u"}, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -291,7 +291,7 @@ func TestServerListEditTargetReplacesOldProfile(t *testing.T) {
 func TestServerListAuthIconPrecedesTarget(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.localServers = []store.SSHServer{{User: "root", Host: "example.com", Port: 22, Auth: store.SSHAuthKeys}}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestSavedKeyServerConnectsToPicker(t *testing.T) {
 		dialedPass, dialedTrust = pass, trust
 		return f, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.Click("连接远程…"); err != nil {
@@ -430,7 +430,7 @@ func TestSavedPasswordServerPromptsPassword(t *testing.T) {
 		dialedPass = pass
 		return f, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -506,7 +506,7 @@ func TestPasswordNeverPersisted(t *testing.T) {
 		}
 		return f, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -561,7 +561,7 @@ func TestPasswordNeverPersisted(t *testing.T) {
 		dials++
 		return f, nil
 	}
-	tt2 := newWorkspaceTester(ws2, 1180, 800)
+	tt2 := newWorkspaceTester(t, ws2, 1180, 800)
 	tt2.Frame()
 	if err := tt2.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -661,7 +661,7 @@ func TestRestorePasswordCancelKeepsTabAndRefreshReauth(t *testing.T) {
 		dials++
 		return &fakeFS{home: "/Users/u", dirs: map[string][]fsx.Entry{"/Users/u/Downloads": {fdir("src")}}}, nil
 	}
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/Users/u/Downloads")
@@ -780,7 +780,7 @@ func TestRestoreKeyProfileAutoTryFailureStaysDisconnected(t *testing.T) {
 		dials++
 		return nil, errors.New("connection refused")
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
 	tt.Frame()
@@ -822,7 +822,7 @@ func TestRestoreNoProfileAutoTriesOnceAndCreatesProfile(t *testing.T) {
 		dials++
 		return nil, errors.New("connection refused")
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
 	tt.Frame()
@@ -862,7 +862,7 @@ func TestServerListRemoveKeepsOthersAndClosesNothing(t *testing.T) {
 	}
 	a := newApplication(dir)
 	ws := a.activeTab()
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -933,7 +933,7 @@ func TestServerListRemoveIconHoverOnly(t *testing.T) {
 		{User: "root", Host: "a", Port: 22, Auth: store.SSHAuthKeys},
 		{User: "u", Host: "b", Port: 2222, Auth: store.SSHAuthPassword},
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -1021,7 +1021,7 @@ func TestKeyProfileAuthFailureSwitchPasswordUpdatesProfile(t *testing.T) {
 		}
 		return f, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)

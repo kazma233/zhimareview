@@ -36,7 +36,7 @@ func TestProjectCardFetchTargetsRepo(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	active := ws.activeRepo
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	name := repoDisplayName(repoAt(ws.repos, ws.activeRepo))
 	clickAccess(t, tt, "fetch "+name)
@@ -69,7 +69,7 @@ func TestProjectCardBusySerial(t *testing.T) {
 	ws.rebuildDerived()
 	ws.projects.beginOp("D:/repos/a", "fetch")
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	for _, name := range []string{"fetch a", "pull a", "fetch b", "pull b", "全部 fetch"} {
 		info, ok := tt.AccessNamed(name)
@@ -125,7 +125,7 @@ func TestProjectCardPullSplitButton(t *testing.T) {
 		"D:/repos/a": {st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3}, ok: true},
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	pull, ok := tt.AccessNamed("pull a")
 	if !ok || pull.Role != ui.RoleButton || pull.Disabled {
@@ -163,7 +163,7 @@ func TestProjectCardContentUpdatesWithoutRemake(t *testing.T) {
 		"D:/repos/a": {st: git.BranchStatus{Branch: "main", Upstream: "origin/main"}, ok: true},
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	n := len(tt.Remakes())
@@ -228,7 +228,7 @@ func TestProjectCardClickOnHistoryReloads(t *testing.T) {
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 	ws.setMainTab(1)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	clickAccess(t, tt, "项目 b")
 	tt.Frame()
@@ -263,7 +263,7 @@ func TestProjectCardFetchAllErrorsClearOnRefresh(t *testing.T) {
 		{Repo: repos[1], Err: errors.New("boom")},
 	})
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if tt.HasText("完成") || tt.HasText("失败") {
 		t.Fatalf("texts = %q, want no batch status badges", tt.Texts())
@@ -301,7 +301,7 @@ func TestProjectCardsLoadBranchStatus(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	waitFor(t, func() bool {
 		q.drain()
@@ -328,7 +328,7 @@ func TestProjectCardsClearScrollbar(t *testing.T) {
 	ws.activeRepo = ws.repos[0].Path
 	ws.rebuildDerived()
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	scroll, ok := tt.AccessByRole(ui.RoleScroll, "")
@@ -367,7 +367,7 @@ func TestProjectCardsRevealActiveOnHistoryEntry(t *testing.T) {
 	ws.rebuildDerived()
 	ws.hist.loading = true
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("提交历史"); err != nil {
 		t.Fatalf("enter history: %v", err)
@@ -400,7 +400,7 @@ func TestProjectCardFailureBadgeLifecycle(t *testing.T) {
 	ws.projects.beginOp(ws.activeRepo, "fetch")
 	ws.projects.finishOp(ws.activeRepo, "fetch", errors.New("boom"))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if tt.HasText("失败") {
 		t.Fatalf("texts = %q, want no failure text badge (icon + hover only)", tt.Texts())
@@ -433,7 +433,7 @@ func TestProjectCardsEmptyState(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = "D:/empty"
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("没有找到 git 仓库") {
 		t.Fatalf("texts = %q, want empty state", tt.Texts())
@@ -460,7 +460,7 @@ func TestProjectCardFetchAllDisabledWhileRunning(t *testing.T) {
 	ws.projects.beginFetchAll()
 	ws.fetchAll.start(ws.repos)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	info, ok := tt.AccessNamed("全部 fetch")
 	if !ok || !info.Disabled {
@@ -484,7 +484,7 @@ func TestProjectSidebarMinWindow(t *testing.T) {
 	ws.rebuildDerived()
 	ws.hist.loading = true
 
-	tt := newWorkspaceTester(ws, 1000, 600)
+	tt := newWorkspaceTester(t, ws, 1000, 600)
 	tt.Frame()
 	for _, want := range []string{"项目", "a", "b"} {
 		if !tt.HasText(want) {
@@ -610,7 +610,7 @@ func TestProjectCardTrackAndChangeCountBothShown(t *testing.T) {
 		"D:/repos/a": {ok: true, st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 1}},
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if !tt.HasText("↑1") || !tt.HasText("2 个变更") {
 		t.Fatalf("texts = %q, want track and change count both shown", tt.Texts())
@@ -779,7 +779,7 @@ func TestGoneUpstreamBranchNameRed(t *testing.T) {
 	ws.projects.status = map[string]repoBranch{
 		"D:/repos/a": {ok: true, st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Gone: true}},
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("上游已删除") {
@@ -814,7 +814,7 @@ func TestProjectCardBranchLineCentered(t *testing.T) {
 	ws.projects.status = map[string]repoBranch{
 		"D:/repos/a": {ok: true, st: git.BranchStatus{Branch: "main", Upstream: "origin/main", Ahead: 2, Behind: 3}},
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	img := tt.Image()

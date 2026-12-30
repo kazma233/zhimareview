@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"strconv"
 	"strings"
 )
@@ -45,7 +46,12 @@ type Change struct {
 // （.git 子目录），porcelain 固定输出 "dir/"——尾斜杠在解析处归一，
 // 否则侧栏按 "/" 切路径得到空名行，条目也无法当普通路径打开。
 func ReadStatus(repoPath string) (*RepoStatus, error) {
-	out, err := Run(repoPath, "status", "--porcelain=v1", "--branch", "-uall")
+	return ReadStatusContext(context.Background(), repoPath)
+}
+
+// ReadStatusContext 是 ReadStatus 的可取消版本。
+func ReadStatusContext(ctx context.Context, repoPath string) (*RepoStatus, error) {
+	out, err := RunContext(ctx, repoPath, "status", "--porcelain=v1", "--branch", "-uall")
 	if err != nil {
 		return nil, err
 	}
@@ -114,26 +120,35 @@ type CollectChangesResult struct {
 
 // CollectChangesChecked 同 CollectChanges，并返回读取失败的仓库。
 func CollectChangesChecked(repos []Repo) CollectChangesResult {
+	return CollectChangesCheckedContext(context.Background(), repos)
+}
+
+// CollectChangesCheckedContext 是 CollectChangesChecked 的可取消版本：ctx 取消
+// 后不再启动排队仓库的子进程，返回的 result 只供调用方丢弃（含取消错误项）。
+func CollectChangesCheckedContext(ctx context.Context, repos []Repo) CollectChangesResult {
 	type entry struct {
 		status   *RepoStatus
 		unstaged map[string]lineStat
 		staged   map[string]lineStat
 		err      error
 	}
-	perRepo := mapLimit(repos, 8, func(repo Repo) entry {
-		st, err := ReadStatus(repo.Path)
+	perRepo := mapLimitContext(ctx, repos, 8, func(repo Repo) entry {
+		st, err := ReadStatusContext(ctx, repo.Path)
 		if err != nil {
 			return entry{err: err}
 		}
 		e := entry{status: st}
 		// 只对真有改动的分区取 numstat：干净仓库不多跑两条 git 进程
+		if ctx.Err() != nil {
+			return entry{err: ctx.Err()}
+		}
 		if len(st.Unstaged) > 0 {
-			if e.unstaged, err = readNumstat(repo.Path, false); err != nil {
+			if e.unstaged, err = readNumstatContext(ctx, repo.Path, false); err != nil {
 				return entry{err: err}
 			}
 		}
 		if len(st.Staged) > 0 {
-			if e.staged, err = readNumstat(repo.Path, true); err != nil {
+			if e.staged, err = readNumstatContext(ctx, repo.Path, true); err != nil {
 				return entry{err: err}
 			}
 		}
@@ -143,6 +158,15 @@ func CollectChangesChecked(repos []Repo) CollectChangesResult {
 	var result CollectChangesResult
 	for i, e := range perRepo {
 		repo := repos[i]
+		if e.err == nil && e.status == nil {
+			// mapLimitContext 因取消未启动该仓库的读取：归入失败项，
+			// 保持 status/err 二选一的返回不变量（调用方整包丢弃）。
+			if result.Failed == nil {
+				result.Failed = map[string]error{}
+			}
+			result.Failed[repo.Path] = context.Canceled
+			continue
+		}
 		if e.err != nil {
 			if result.Failed == nil {
 				result.Failed = map[string]error{}
@@ -167,7 +191,7 @@ func CollectChangesChecked(repos []Repo) CollectChangesResult {
 		for _, f := range e.status.Untracked {
 			// 未跟踪文件没有 git diff：文本按行数计新增，二进制/目录/读失败 0
 			added := 0
-			if content, ok, err := ReadWorktreeFile(repo.Path, f.Path); err == nil && ok {
+			if content, ok, err := ReadWorktreeFileContext(ctx, repo.Path, f.Path); err == nil && ok {
 				added = countTextLines(content)
 			}
 			result.Changes = append(result.Changes, Change{
@@ -182,14 +206,14 @@ func CollectChangesChecked(repos []Repo) CollectChangesResult {
 // lineStat 是 numstat 的一项行数统计。
 type lineStat struct{ added, deleted int }
 
-// readNumstat 读一个分区各文件的行数增删；-M 与 porcelain 的改名状态对齐，
+// readNumstatContext 读一个分区各文件的行数增删；-M 与 porcelain 的改名状态对齐，
 // -z 免去路径转义与改名路径歧义。
-func readNumstat(repoPath string, staged bool) (map[string]lineStat, error) {
+func readNumstatContext(ctx context.Context, repoPath string, staged bool) (map[string]lineStat, error) {
 	args := []string{"diff", "--numstat", "-z", "-M"}
 	if staged {
 		args = []string{"diff", "--cached", "--numstat", "-z", "-M"}
 	}
-	out, err := Run(repoPath, append(args, "--")...)
+	out, err := RunContext(ctx, repoPath, append(args, "--")...)
 	if err != nil {
 		return nil, err
 	}

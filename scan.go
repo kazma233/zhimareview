@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -25,13 +26,18 @@ func (ws *workspace) rescanWith(dir string, done func()) {
 	ws.setScanning(true)
 	ws.scanSeq++
 	seq := ws.scanSeq
+	// 全量扫描拥有模型写入权：新重扫直接取消在途增量采集并复位其标记，
+	// 采集到的变化已由本轮全量扫描覆盖；扫描期间的新提示走 queueCollect。
+	ws.collectSlot.cancel()
+	ws.collectInFlight = false
+	ctx := ws.scanSlot.next(ws.rootTaskContext())
 	if len(ws.repos) == 0 {
 		// 空态文案要立刻从「没有仓库」切到扫描占位。
 		bumpSig(&ws.projects.structureRev)
 	}
 	// 扫描可由对话框回调触发（不在渲染帧内），置旗标后主动请求重绘
 	ws.app.invalidate()
-	loadAsync(ws, func() scanResult { return loadScan(dir) }, func(r scanResult) {
+	loadAsync(ws, ctx, func(ctx context.Context) scanResult { return loadScanContext(ctx, dir) }, func(r scanResult) {
 		// 仓库发现失败（远程连接失活）：本轮什么都没读到，保留上一版模型
 		// ——失败不等于「根下没有仓库」。按根走失败冷却日志，恢复不再误记。
 		if r.findErr != nil {
@@ -60,11 +66,17 @@ type scanResult struct {
 	findErr error
 }
 
-// loadScan 执行一轮扫描加载（后台段）。
-func loadScan(dir string) scanResult {
-	found, findErr := git.FindReposChecked(dir)
-	r := git.CollectChangesChecked(found)
-	return scanResult{found: found, changes: r.Changes, failed: r.Failed, findErr: findErr}
+// loadScanContext 执行一轮可取消的扫描加载（后台段）。
+func loadScanContext(ctx context.Context, dir string) scanResult {
+	found, findErr := git.FindReposCheckedContext(ctx, dir)
+	if findErr != nil || ctx.Err() != nil {
+		if findErr == nil {
+			findErr = ctx.Err()
+		}
+		return scanResult{found: found, findErr: findErr}
+	}
+	r := git.CollectChangesCheckedContext(ctx, found)
+	return scanResult{found: found, changes: r.Changes, failed: r.Failed}
 }
 
 // scanRootKey 是「整轮仓库发现失败」的失败状态 key：按根区分，不同根/
@@ -145,14 +157,14 @@ func (ws *workspace) applyScanStateSeq(seq uint64, dir string, found []git.Repo,
 	// 在历史页则立即重载，否则下次进入按需加载
 	if ws.activeRepo == "" || repoAt(ws.repos, ws.activeRepo) == nil {
 		old := ws.activeRepo
-		ws.activeRepo = firstRepoWithChanges(found, changes)
-		if old != "" && old != ws.activeRepo {
-			ws.invalidateCommits()
-			if ws.mainTab == 1 {
+		next := firstRepoWithChanges(found, changes)
+		ws.setActiveRepo(next)
+		if old != next {
+			if ws.mainTab == 1 && next != "" {
 				ws.projects.reveal = true
 				bumpSig(&ws.projects.structureRev)
-				ws.loadCommits()
 			}
+			ws.ensureHistoryLoaded()
 		}
 	}
 	if changed {
@@ -350,7 +362,7 @@ func (ws *workspace) switchActiveRepo(path string) {
 	if path == "" || path == ws.activeRepo {
 		return
 	}
-	ws.activeRepo = path
+	ws.setActiveRepo(path)
 	// 历史页切项目：把对应卡片滚入可视区
 	ws.projects.reveal = ws.mainTab == 1
 	// 卡片高亮跟随 activeRepo；项目区按信号刷新，不重建整个工作区
@@ -358,9 +370,6 @@ func (ws *workspace) switchActiveRepo(path string) {
 	if ws.projects.reveal {
 		bumpSig(&ws.projects.structureRev)
 	}
-	// 换仓库即作废旧仓库的全部在途加载与选中（世代前移）
-	ws.invalidateCommits()
-	if ws.mainTab == 1 {
-		ws.loadCommits()
-	}
+	ws.setActiveRepo(path)
+	ws.ensureHistoryLoaded()
 }

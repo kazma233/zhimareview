@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,10 @@ func sidesContentEqual(a, b *diffSides) bool {
 // 读取/执行失败返回 error 而不是空内容：把失败当空旧侧会让 diff 变成整文件新增；
 // 只有 found=false（对象确实不存在/文件已删除）才是合法的空侧。
 func loadSides(v git.Change) (*diffSides, error) {
+	return loadSidesContext(context.Background(), v)
+}
+
+func loadSidesContext(ctx context.Context, v git.Change) (*diffSides, error) {
 	s := &diffSides{}
 	// oldPath 是旧侧在 git 对象里的路径：改名/复制的旧内容在 OrigPath。
 	// porcelain v1 目前不在工作区侧报 R（拆成 D + untracked），unstaged
@@ -52,7 +57,7 @@ func loadSides(v git.Change) (*diffSides, error) {
 	// showObjectBytes 读对象字节：ShowObject 的 string 经 Run 的 bytes.Buffer
 	// 原样保留二进制内容，转换无损，不为此加 git 包的 []byte 变体
 	showObjectBytes := func(rev, path string) ([]byte, error) {
-		out, found, err := git.ShowObject(v.RepoPath, rev, path)
+		out, found, err := git.ShowObjectContext(ctx, v.RepoPath, rev, path)
 		if err != nil {
 			return nil, err
 		}
@@ -101,7 +106,7 @@ func loadSides(v git.Change) (*diffSides, error) {
 	}
 	switch v.Section {
 	case "untracked":
-		content, found, err := git.ReadWorktreeFile(v.RepoPath, v.Path)
+		content, found, err := git.ReadWorktreeFileContext(ctx, v.RepoPath, v.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +123,7 @@ func loadSides(v git.Change) (*diffSides, error) {
 		s.newValue = content
 		return s, nil
 	case "staged":
-		binary, err := git.IsBinaryDiff(v.RepoPath, v.Path, true)
+		binary, err := git.IsBinaryDiffContext(ctx, v.RepoPath, v.Path, true)
 		if err != nil {
 			return nil, err
 		}
@@ -131,18 +136,18 @@ func loadSides(v git.Change) (*diffSides, error) {
 		}
 		// 新文件暂存后 HEAD 没有该对象，旧侧为空；改名/复制的旧内容在
 		// 旧路径（HEAD:OrigPath），新侧按现路径取
-		oldVal, _, err := git.ShowObject(v.RepoPath, "HEAD", oldPath)
+		oldVal, _, err := git.ShowObjectContext(ctx, v.RepoPath, "HEAD", oldPath)
 		if err != nil {
 			return nil, err
 		}
-		newVal, _, err := git.ShowObject(v.RepoPath, ":0", v.Path)
+		newVal, _, err := git.ShowObjectContext(ctx, v.RepoPath, ":0", v.Path)
 		if err != nil {
 			return nil, err
 		}
 		s.oldValue, s.newValue = oldVal, newVal
 		return s, nil
 	default:
-		binary, err := git.IsBinaryDiff(v.RepoPath, v.Path, false)
+		binary, err := git.IsBinaryDiffContext(ctx, v.RepoPath, v.Path, false)
 		if err != nil {
 			return nil, err
 		}
@@ -151,7 +156,7 @@ func loadSides(v git.Change) (*diffSides, error) {
 			// 新侧是工作区内容：走 ReadWorktreeFile（远程经注册连接），
 			// os.ReadFile 对 ssh:// 规格必然失败且错误会被吞——远程二进制/
 			// 图片对比的新侧会永远空白；已删除时 found=false，新侧留空
-			content, found, rerr := git.ReadWorktreeFile(v.RepoPath, v.Path)
+			content, found, rerr := git.ReadWorktreeFileContext(ctx, v.RepoPath, v.Path)
 			if rerr != nil {
 				return nil, rerr
 			}
@@ -160,12 +165,12 @@ func loadSides(v git.Change) (*diffSides, error) {
 			}
 			return s, nil
 		}
-		oldVal, _, err := git.ShowObject(v.RepoPath, ":0", oldPath)
+		oldVal, _, err := git.ShowObjectContext(ctx, v.RepoPath, ":0", oldPath)
 		if err != nil {
 			return nil, err
 		}
 		s.oldValue = oldVal
-		content, found, err := git.ReadWorktreeFile(v.RepoPath, v.Path)
+		content, found, err := git.ReadWorktreeFileContext(ctx, v.RepoPath, v.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -313,8 +318,9 @@ func (ws *workspace) openDiffAs(v git.Change, line int, anchor string) {
 	// mainRev 重建，这里的切换必须 bump 它
 	ws.bumpMain()
 
-	loadAsyncView(ws, func() diffLoad {
-		sides, err := loadSides(v)
+	ctx := ws.contentSlot.next(ws.rootTaskContext())
+	loadAsyncView(ws, ctx, func(ctx context.Context) diffLoad {
+		sides, err := loadSidesContext(ctx, v)
 		return diffLoad{sides: sides, err: err}
 	}, func(r diffLoad) { ws.applyDiffLoad(seq, v, r) })
 }
@@ -596,6 +602,8 @@ func (ws *workspace) expandToggle(expanded, disabled bool) {
 
 // closeDiff 返回主区。
 func (ws *workspace) closeDiff() {
+	ws.contentSlot.cancel()
+	ws.diffv.loading = false
 	ws.diffv.open = nil
 	ws.diffv.sides = nil
 	ws.diffv.jumpLine = 0
@@ -635,7 +643,7 @@ func (ws *workspace) reconcileOpenDiff() {
 		abs := ws.diffv.target()
 		open := ws.diffv.open
 		fs, readPath := ws.fs, ws.fsPath(abs)
-		loadAsyncView(ws, func() bool { return fsExists(fs, readPath) }, func(exists bool) {
+		loadAsyncView(ws, ws.rootTaskContext(), func(context.Context) bool { return fsExists(fs, readPath) }, func(exists bool) {
 			if ws.diffv.open == nil || ws.diffv.open != open || ws.diffv.target() != abs {
 				return
 			}
@@ -666,8 +674,9 @@ func (ws *workspace) reloadDiff() {
 	v := *ws.diffv.open
 	ws.diffv.seq++
 	seq := ws.diffv.seq
-	loadAsyncView(ws, func() diffLoad {
-		sides, err := loadSides(v)
+	ctx := ws.contentSlot.next(ws.rootTaskContext())
+	loadAsyncView(ws, ctx, func(ctx context.Context) diffLoad {
+		sides, err := loadSidesContext(ctx, v)
 		return diffLoad{sides: sides, err: err}
 	}, func(r diffLoad) { ws.applyDiffLoad(seq, v, r) })
 }
@@ -677,7 +686,8 @@ func (ws *workspace) reloadDiff() {
 // 视图）并记一条 write.done（op 分类 + 耗时，不记路径/内容）。
 func (ws *workspace) runWrite(op func() error, kind, label string, after func()) {
 	start := time.Now()
-	loadAsync(ws, op, func(err error) {
+	// 写操作不参与读刷新的取消：一旦发起必须跑完并收尾（解锁提示/刷新列表）
+	loadAsync(ws, context.Background(), func(context.Context) error { return op() }, func(err error) {
 		if err != nil {
 			ws.setErr(label, err.Error())
 			return
@@ -815,7 +825,7 @@ func (ws *workspace) revertFile(v git.Change) {
 		// 期间换开别的文件（新会话实例）后不作废判定目标
 		if f := ws.dirs.file; f != nil && f.abs == abs {
 			fs, readPath := ws.fs, ws.fsPath(abs)
-			loadAsyncView(ws, func() bool { return fsExists(fs, readPath) }, func(exists bool) {
+			loadAsyncView(ws, context.Background(), func(context.Context) bool { return fsExists(fs, readPath) }, func(exists bool) {
 				if ws.dirs.file == f && !exists {
 					// 删除打开中的文件：先切路由卸载编辑器
 					ws.dirs.file = nil
@@ -992,7 +1002,7 @@ func (ws *workspace) binaryDiffView(tk tokens) {
 	ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Stretch)).Children(func() {
 		side := func(label string, bmp *ui.Bitmap, data []byte, handle *ui.Element) {
 			ui.Column().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Height(tk.Space(5)), style.Padding(0, tk.Space(2), 0, tk.Space(2)), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Height(tk.Space(5)), style.Padding(func() style.Edges { return style.Pad(0, tk.Space(2)(), 0, tk.Space(2)()) }), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
 					ui.Text(label).Style(style.FontSize(tk.FontXS), style.TextColor(tk.Muted))
 					if bmp != nil {
 						w, h := bmp.Size()

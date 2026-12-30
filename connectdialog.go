@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -219,7 +220,7 @@ func (ws *workspace) connectRemote() {
 	rememberHost := p.fpr != "" && p.rememberHost
 	gen := p.gen
 	start := time.Now()
-	loadAsync(ws, func() dialResult {
+	loadAsync(ws, context.Background(), func(context.Context) dialResult {
 		conn, err := dial(rp, password, trust)
 		return dialResult{conn: conn, err: err, auth: authLabel, rememberHost: rememberHost, durationMs: time.Since(start).Milliseconds()}
 	}, func(r dialResult) { ws.finishConnect(gen, rp, r) })

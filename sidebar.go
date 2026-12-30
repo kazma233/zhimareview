@@ -745,11 +745,11 @@ func (ws *workspace) buildRowMenu(row sideRow, extra func(m *ui.Menu)) func(m *u
 		}
 		m.Item("复制路径").OnClick(func() {
 			c.WriteClipboard(row.abs)
-			notifyTransient(noticeIDCopy, "已复制")
+			notifyTransient(c, noticeIDCopy, "已复制")
 		})
 		m.Item("复制名称").OnClick(func() {
 			c.WriteClipboard(baseName(row.abs))
-			notifyTransient(noticeIDCopy, "已复制")
+			notifyTransient(c, noticeIDCopy, "已复制")
 		})
 	}
 }

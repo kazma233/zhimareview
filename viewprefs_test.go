@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"zhimareview/internal/git"
 	"zhimareview/internal/store"
@@ -58,7 +57,7 @@ func TestDiffLayoutSwitchKeepsContent(t *testing.T) {
 	ws.openDiff(changeAt(t, ws, "a.txt"))
 	waitDiffLoaded(t, ws)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	assertDiffLinePainted(t, tt, "A")
 	assertTesterClean(t, tt)
@@ -86,7 +85,7 @@ func TestDiffViewPrefsPersistAcrossRestart(t *testing.T) {
 	ws := a.activeTab()
 	scanWorkspace(t, ws, root)
 
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 
 	// 显式切分栏、展开
@@ -113,7 +112,7 @@ func TestDiffViewPrefsPersistAcrossRestart(t *testing.T) {
 	scanWorkspace(t, ws2, root)
 	ws2.openDiff(changeAt(t, ws2, "b.txt"))
 	waitDiffLoaded(t, ws2)
-	tt2 := ui.NewTester(a2.view, 1180, 800)
+	tt2 := newTester(t, a2.view, 1180, 800)
 	tt2.Frame()
 	if !ws2.diffv.ed.Expanded() || ws2.diffv.ed.Layout != editor.DiffSplit {
 		t.Errorf("restored view = expanded:%v layout:%v, want expanded/split", ws2.diffv.ed.Expanded(), ws2.diffv.ed.Layout)
@@ -178,7 +177,7 @@ func TestHistoryLayoutUsesGlobalPref(t *testing.T) {
 		t.Fatal("history detail has no diffs")
 	}
 
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	if got := ws.hist.diffs[0].Layout; got != editor.DiffUnified {
 		t.Fatalf("initial history layout = %v, want unified", got)

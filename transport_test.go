@@ -305,7 +305,7 @@ func TestConnectRemoteOpensPicker(t *testing.T) {
 		dialedPass = pass
 		return f, nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.Click("连接远程…"); err != nil {
@@ -398,7 +398,7 @@ func TestConnectRemoteFailureStaysOpen(t *testing.T) {
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
 		return nil, errors.New("connection refused")
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.Click("连接远程…"); err != nil {
@@ -445,7 +445,7 @@ func TestConnectRemoteUnknownHost(t *testing.T) {
 		}
 		return nil, &fsx.UnknownHostError{Fingerprint: "SHA256:testfp"}
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	if err := tt.Click("连接远程…"); err != nil {
@@ -527,7 +527,7 @@ func TestConnectRemoteUnknownHostOnceOnly(t *testing.T) {
 		}
 		return nil, &fsx.UnknownHostError{Fingerprint: "SHA256:testfp"}
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -583,7 +583,7 @@ func TestConnectRemoteMismatchConfirm(t *testing.T) {
 	fsx.DefaultKnownHostsPath = func() string { return kh }
 	t.Cleanup(func() { fsx.DefaultKnownHostsPath = oldPath })
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Click("连接远程…"); err != nil {
 		t.Fatal(err)
@@ -1102,7 +1102,7 @@ func TestRestoreFailModalRetryOpensConnect(t *testing.T) {
 	ws.root = "ssh://u@h/C:/Users/proj"
 	ws.holdRestoredRemote(nil, ws.root)
 	ws.restoreFailModal(errors.New("远程路径仅支持 POSIX"))
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if ws.mode != "work" || ws.conn != connDisconnected || ws.tabTitle() != "proj" {
 		t.Errorf("mode=%q conn=%v title=%q, want work empty state keeping tab title",
@@ -1150,7 +1150,7 @@ func TestRestoreRemoteFailCancelKeepsEmptyState(t *testing.T) {
 	a.active = 0
 	ws.holdRestoredRemote(nil, ws.root)
 	ws.restoreFailModal(errors.New("远程路径仅支持 POSIX"))
-	tt := ui.NewTester(func() {
+	tt := newTester(t, func() {
 		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
 	}, 1180, 800)
 	tt.Frame()
@@ -1296,7 +1296,7 @@ func TestRemoteDisconnectManualReconnectFailureStaysDisconnected(t *testing.T) {
 		dials++
 		return nil, errors.New("connection refused")
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	ws.handleRemoteDisconnect(ws.root, conn)
@@ -1363,7 +1363,7 @@ func TestRemoteDisconnectPasswordProfile(t *testing.T) {
 		dials++
 		return nil, errors.New("password profile must not auto dial")
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	ws.handleRemoteDisconnect(ws.root, conn)
@@ -1564,7 +1564,7 @@ func TestScanFindFailureKeepsModel(t *testing.T) {
 	if !scanRootFailure(ws.root) {
 		t.Fatal("find failure should record the root-scoped failure state")
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if tt.HasText("没有找到 git 仓库") {
 		t.Error("find failure must not render the 'no repositories' empty state")
@@ -1687,7 +1687,7 @@ func TestFirstDiffOpenFailureStates(t *testing.T) {
 func TestRemoteDisconnectOpenFileStaysWithoutTopBarBadge(t *testing.T) {
 	ws, conn, _, _ := remoteWorkFixture(t)
 	ws.openFile("ssh://u@h:2222/srv/proj/a.txt")
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	ws.handleRemoteDisconnect(ws.root, conn)
@@ -1791,7 +1791,7 @@ func TestRemoteDisconnectOnlyMainShowsReconnect(t *testing.T) {
 	ws.remote = &fsx.Remote{User: "u", Host: "h", Port: 2222}
 	ws.conn = connDisconnected
 	ws.bumpConnState()
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -1960,7 +1960,7 @@ func TestRemoteReconnectingStateVisible(t *testing.T) {
 	}
 	ws.post = q.post
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	ws.handleRemoteDisconnect(ws.root, oldConn)
 	tt.Frame()
 	if ws.conn != connDisconnected {
@@ -2053,7 +2053,7 @@ func TestFirstFileOpenFailureClosesSession(t *testing.T) {
 		t.Error("first-open failure should surface an error dialog")
 	}
 	// 主区回空态可正常重挂（无 nil 编辑器）
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 }
 
@@ -2071,7 +2071,7 @@ func TestFirstFileOpenFailureDuringDisconnect(t *testing.T) {
 	if ws.dirs.file == nil || !ws.dirs.file.loading {
 		t.Fatalf("first load should stay pending for the post-reconnect re-read: %+v", ws.dirs.file)
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	ws.bumpMain()
 	tt.Frame()
 	if tt.HasText("重连中…") {

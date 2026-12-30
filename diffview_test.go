@@ -63,7 +63,7 @@ func TestDiffViewAndRevert(t *testing.T) {
 	ws.openDiff(change)
 	waitFor(t, func() bool { return !ws.diffv.loading && ws.diffv.sides != nil }, 5*time.Second, "diff not loaded")
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	if !tt.HasText("base.txt") {
 		t.Errorf("texts = %q, want diff header path", tt.Texts())
 	}
@@ -127,7 +127,7 @@ func TestRescanReconcilesOpenDiff(t *testing.T) {
 	if len(ws.changes) != 1 || ws.changes[0].Path != "keep.txt" {
 		t.Fatalf("changes = %+v, want only keep.txt", ws.changes)
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	if !tt.HasText("点击左侧文件查看") {
 		t.Errorf("texts = %q, want empty state of no selected file", tt.Texts())
 	}
@@ -207,7 +207,7 @@ func TestExternalStageRepointsOpenDiff(t *testing.T) {
 	if ws.diffv.ed.HunkActions {
 		t.Error("staged diff must be read-only (no hunk actions)")
 	}
-	if tt := newWorkspaceTester(ws, 1180, 800); !tt.HasText("已暂存") {
+	if tt := newWorkspaceTester(t, ws, 1180, 800); !tt.HasText("已暂存") {
 		t.Errorf("texts = %q, want staged header", tt.Texts())
 	}
 
@@ -221,7 +221,7 @@ func TestExternalStageRepointsOpenDiff(t *testing.T) {
 	if !ws.diffv.ed.HunkActions {
 		t.Error("unstaged diff must offer hunk actions again")
 	}
-	if tt := newWorkspaceTester(ws, 1180, 800); !tt.HasText("工作区改动") {
+	if tt := newWorkspaceTester(t, ws, 1180, 800); !tt.HasText("工作区改动") {
 		t.Errorf("texts = %q, want unstaged header", tt.Texts())
 	}
 }
@@ -321,7 +321,7 @@ func TestDiffExpandToggle(t *testing.T) {
 		t.Fatal("changes-tree diff should default collapsed")
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	expand, ok := tt.AccessNamed("展开未修改")
 	if !ok {
@@ -418,7 +418,7 @@ func TestDiffTextFocusesEditor(t *testing.T) {
 	ws.openDiff(ws.changes[0])
 	waitDiffLoaded(t, ws)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	cursor0 := ws.diffv.ed.Cursor()
@@ -604,7 +604,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		ws.openDiff(ws.changes[0])
 		waitDiffLoaded(t, ws)
 
-		tt := newWorkspaceTester(ws, 1180, 800)
+		tt := newWorkspaceTester(t, ws, 1180, 800)
 		if !tt.HasText("旧版") || !tt.HasText("新版") {
 			t.Errorf("texts = %q, want both side labels", tt.Texts())
 		}
@@ -675,7 +675,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		ws.openDiff(ws.changes[0])
 		waitDiffLoaded(t, ws)
 
-		tt := newWorkspaceTester(ws, 1180, 800)
+		tt := newWorkspaceTester(t, ws, 1180, 800)
 		if !tt.HasText("旧版") {
 			t.Errorf("texts = %q, want old side label", tt.Texts())
 		}
@@ -710,7 +710,7 @@ func TestDiffImageSidesRender(t *testing.T) {
 		ws.openDiff(ws.changes[0])
 		waitDiffLoaded(t, ws)
 
-		tt := newWorkspaceTester(ws, 1180, 800)
+		tt := newWorkspaceTester(t, ws, 1180, 800)
 		if tt.HasText("旧版") || !tt.HasText("二进制文件") {
 			t.Errorf("texts = %q, want binary empty state without side labels", tt.Texts())
 		}
@@ -763,7 +763,7 @@ func TestDiffViewOpensAfterViewRan(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	ws.openDiff(ws.changes[0])
 	tt.Frame()
@@ -803,7 +803,7 @@ func TestApplicationDiffViewOpensAfterViewRan(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	ws.openDiff(ws.changes[0])
 	tt.Frame()
@@ -831,7 +831,7 @@ func TestTabSwitchWhileDiffFocusedDoesNotCrash(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	ws.openDiff(ws.changes[0])
 	tt.Frame()
@@ -870,7 +870,7 @@ func TestOpenAnotherDiffWhileFocusedDoesNotCrash(t *testing.T) {
 	if len(ws.changes) < 2 {
 		t.Fatalf("changes = %d, want 2", len(ws.changes))
 	}
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	ws.openDiff(ws.changes[0])
 	tt.Frame()
@@ -902,7 +902,7 @@ func TestBinaryDiffLandingRerendersMain(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	// 先开文本 diff（主区渲染文本），再切二进制：落地必须换到二进制空态
@@ -938,7 +938,7 @@ func TestEqualContentSwitchLands(t *testing.T) {
 
 	ws.openDiff(changeAt(t, ws, "a.txt"))
 	waitDiffLoaded(t, ws)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	ws.openDiff(changeAt(t, ws, "b.txt"))
@@ -963,7 +963,7 @@ func TestDiffLoadingStateRender(t *testing.T) {
 	ws.root = root
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	ws.diffv.open = &git.Change{RepoPath: root, Path: "x.txt", Section: "unstaged"}

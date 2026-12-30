@@ -96,7 +96,7 @@ const maxContentHits = 200
 
 // SearchNamesAllContext 并发在所有仓库里搜文件名；repoPath → 命中路径。
 func SearchNamesAllContext(ctx context.Context, repos []Repo, word string) map[string][]string {
-	results := mapLimit(repos, searchWorkers, func(r Repo) []string {
+	results := mapLimitContext(ctx, repos, searchWorkers, func(r Repo) []string {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -113,7 +113,7 @@ func SearchNamesAllContext(ctx context.Context, repos []Repo, word string) map[s
 
 // SearchContentsAllContext 并发在所有仓库里搜内容；repoPath → 命中行。
 func SearchContentsAllContext(ctx context.Context, repos []Repo, word string) map[string][]ContentHit {
-	results := mapLimit(repos, searchWorkers, func(r Repo) []ContentHit {
+	results := mapLimitContext(ctx, repos, searchWorkers, func(r Repo) []ContentHit {
 		if ctx.Err() != nil {
 			return nil
 		}

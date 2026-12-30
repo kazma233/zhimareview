@@ -26,7 +26,7 @@ func pixelRGBDelta(img *image.RGBA, a, b ui.Point) int {
 func TestPickerView(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.recent = []string{"D:/repos", "D:/work"}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 
 	if !tt.HasText("选择目录…") {
 		t.Errorf("texts = %q, want 选择目录… button", tt.Texts())
@@ -53,7 +53,7 @@ func TestPickerRecentRowsClearScrollbar(t *testing.T) {
 	const dir = "/tmp/work/alpha"
 	ws := newWorkspace(nil)
 	ws.recent = []string{dir}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	scroll, ok := tt.AccessByRole(ui.RoleScroll, "")
@@ -84,7 +84,7 @@ func TestPickerRecentRowsClearScrollbar(t *testing.T) {
 // 最近目录异步落地后入口页要自己补列表，不需要切走再切回。
 func TestPickerRecentLoadsIntoBuiltView(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if tt.HasText("最近使用") {
 		t.Fatalf("recent section shown before load: %q", tt.Texts())
@@ -99,7 +99,7 @@ func TestPickerRecentLoadsIntoBuiltView(t *testing.T) {
 // 最近目录条目数上限由 store 层保证；这里验证空数据不渲染区块。
 func TestPickerWithoutRecent(t *testing.T) {
 	ws := newWorkspace(nil)
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 
 	if tt.HasText("最近使用") {
 		t.Errorf("texts = %q, want no recent section", tt.Texts())
@@ -143,7 +143,7 @@ func TestPickerRecentSearchFiltersAndKeepsFocus(t *testing.T) {
 		"/tmp/projects/other",
 		"/tmp/work/alpha",
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Focus("搜索最近目录"); err != nil {
 		t.Fatalf("focus recent search: %v", err)
@@ -211,7 +211,7 @@ func TestPickerRecentRemoveIconHoverOnly(t *testing.T) {
 	const zhima = "/tmp/projects/zhimareview"
 	ws := newWorkspace(nil)
 	ws.recent = []string{zhima, alpha}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	icon, ok := tt.Find("移除 " + alpha)
@@ -287,7 +287,7 @@ func TestPickerRecentRemoveWhileFiltered(t *testing.T) {
 	const zhima = "/tmp/projects/zhimareview"
 	ws := newWorkspace(nil)
 	ws.recent = []string{zhima, alpha}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	if err := tt.Focus("搜索最近目录"); err != nil {
 		t.Fatal(err)
@@ -329,7 +329,7 @@ func TestPickerRecentRowsStayCompact(t *testing.T) {
 	const zhima = "/tmp/projects/zhimareview"
 	ws := newWorkspace(nil)
 	ws.recent = []string{zhima, alpha}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	top, ok := tt.Find("移除 " + zhima)
@@ -351,7 +351,7 @@ func TestPickerRecentRowsStayCompact(t *testing.T) {
 		dirs[i] = "/tmp/work/project-" + string(rune('a'+i))
 	}
 	ws.recent = dirs
-	tt2 := newWorkspaceTester(ws, 1180, 800)
+	tt2 := newWorkspaceTester(t, ws, 1180, 800)
 	tt2.Frame()
 	n9, ok := tt2.Find("9")
 	if !ok {
@@ -376,7 +376,7 @@ func TestPickerLongPathButtonCoversWrappedText(t *testing.T) {
 	longDir := "/tmp/work/" + strings.Repeat("very-long-segment-", 8)
 	ws := newWorkspace(nil)
 	ws.recent = []string{longDir}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 
 	textRect, ok := tt.Find(longDir)
@@ -413,7 +413,7 @@ func TestPickerRemoteRecentRow(t *testing.T) {
 		return &fakeFS{home: "/home/tester", dirs: map[string][]fsx.Entry{"/home/tester": {}}},
 			nil
 	}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 
 	if !tt.HasText("/home/tester") || !tt.HasText("ssh://tester@127.0.0.1:2222") {
 		t.Errorf("texts = %q, want remote path with badge", tt.Texts())

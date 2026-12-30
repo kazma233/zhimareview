@@ -292,8 +292,10 @@ func (ws *workspace) collectChanges(repos []git.Repo, root string) {
 		return
 	}
 	ws.collectInFlight = true
-	loadAsync(ws, func() git.CollectChangesResult { return git.CollectChangesChecked(repos) },
-		func(r git.CollectChangesResult) { ws.applyCollectChanges(root, repos, r) })
+	ctx := ws.collectSlot.next(ws.rootTaskContext())
+	loadAsync(ws, ctx, func(ctx context.Context) git.CollectChangesResult {
+		return git.CollectChangesCheckedContext(ctx, repos)
+	}, func(r git.CollectChangesResult) { ws.applyCollectChanges(root, repos, r) })
 }
 
 // queueCollect 把仓库路径并入待采集合；采集或扫描结束后统一补采。

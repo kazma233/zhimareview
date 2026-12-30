@@ -9,7 +9,7 @@ main.go              进程入口：单实例锁（二次启动仅聚焦已有�
 app.go               application 壳（单窗多 tab、tab 管理/会话恢复/落盘、窗口生命周期）
 appmenu.go           应用菜单：Cmd/Ctrl+W 关标签页与非 mac 退出项的归属源
 workspace.go         workspace 状态机（pick/work 两态）与顶栏/左栏视图切换/页面/右栏收起路由、面板头行、入场视图
-pipeline.go          loadAsync 异步管线：后台计算 + 主线程落地，headless 下整条同步（与视图生命周期的 ui.Async 分工见决策记录）
+pipeline.go          loadAsync/loadAsyncView 异步管线：后台计算（接收 ctx，取消后不调用 apply）+ 主线程落地，headless 下整条同步；taskSlot 管互斥读任务取消（重扫/换仓库/换详情/开关文件 diff），taskRoot 管 shutdown 根取消，ui.Async 只用于纯视图局部（分工见决策记录）
 scan.go              扫描编排、派生重建、仓库/改动模型查询与按需刷新
 picker.go            选择态：入口按钮 + 最近目录列表（路径模糊搜索，筛选只更新列表不重建搜索框；路径换行完整显示+tooltip；进入按钮与移除按钮为兄弟节点，移除在行 hover 或键盘焦点在行内时可达并落盘）+ 进入工作区（目录浏览由 dirpicker 承载）
 dirpicker.go         应用内目录选择器：模态浏览 + 路径模糊搜索（逐键过滤、跨 / 换层、确认落点优先级），读取一律经 fsx.FS
@@ -20,7 +20,7 @@ remote.go            单仓库 fetch/pull 与全部 fetch 的编排（不走模�
 tabbar.go            自绘标题栏 tab 条（三平台统一 32 高，TabsBase + ui.For 键控常驻行，拖拽/关闭 + ＋ + 颜色/重命名 + DragWindow；横向滚动由 tabs.List 自身 Overflow(ScrollX) 承担；右侧控制组与关闭钮随标题栏高度等比缩放）；tab 颜色右键菜单预设色项带同色圆点（menudot.go 生成/缓存菜单 PNG 图标）
 tabgroups.go         自动配色规则：路径规整、glob 匹配、优先级、config 清洗与有效颜色解析
 tabgroupdialog.go    自动配色规则模态（列表/新增/改色/删除，即时落盘；ui.For 按路径键控常驻行，色点用 RoleRadio+Checked 单选语义；openRev 挂载，列表/错误/草稿色各自信号驱动，不重挂弹窗）
-notification.go      应用内通知浮层：ToastViewportBase 自定义右下角常驻/1 秒兜底通知（错误/警告手动关闭、同 ID 替换、置顶不占布局）；currentUI 在无窗口时安静跳过
+notification.go      应用内通知浮层：ToastViewportBase 自定义右下角常驻/1 秒兜底通知（错误/警告手动关闭、同 ID 替换、置顶不占布局）；notify*/dismissNotice 显式收 *ui.Context（处理器内 ui.Current()，应用级操作用 application.uiCtx，nil 安静跳过），不靠 recover 吞 ui.Current panic
 errdialog.go         错误弹窗：标题 + 可滚动正文 + 复制/关闭；弹窗壳随 errOpenSig 挂载，打开期间新错误经 errRev 绑定更新；复制结果走通知（成功 1 秒/失败常驻）
 confirmdialog.go     二次确认模态：官方 ui.AlertDialog（标题 + subtitle/detail 合成消息、AlertButton 取消 + 确认，破坏性 Destructive），默认焦点取消、外部不关闭；不可逆动作（还原文件/块/提交、移除服务器）统一经 askConfirm/AlertDialog 进入模态栈
 dialog.go            通用模态骨架：标题/副标题（支持绑定文本）、分隔线、正文与底部动作、默认宽度与主题 Spacing 派生内边距；面板 Label 命名 + Focusable().TabStop(false) 使打开焦点落作用域根且不多占 Tab 停靠位；panelShortcuts 供模态内覆盖层快捷键
@@ -30,14 +30,14 @@ search.go            全局搜索浮层（Cmd/Ctrl+Shift+F 唤出，打开后由
 sidebar.go           改动树构建（分区组、跨仓库折叠、状态色继承）与列表排序
 diffview.go          diff 视图接入（editor.DiffView + 逐块/整文件还原）、图片两侧并排对比与写操作编排
 history.go           提交历史数据与管线（当前分支 HEAD 可达提交的加载、分页、世代、筛选、详情、revert）
-historyview.go       提交历史页渲染（列表/表头/行/提交详情 diff；首次加载由切页 Watch/构建后 Post 触发，不在 view body 启动）
+historyview.go       提交历史页渲染（列表/表头/行/提交详情 diff；首次加载由 ws.view 根部 Watch（mainTabSig + activeRepoSig）apply 触发，不在 view body 或 Post 启动）
 repocards.go         右栏项目卡数据：分支状态、远程操作在途/结果、改动计数与卡片展示名
 repocardsview.go     右栏项目卡渲染：卡片列表（structureRev 定结构，rev 走内容绑定）、项目区头行统计与全部 fetch 入口（禁用原因走 AccessDisabled+Tooltip 绑定，随 projects/fetchAll rev 更新）；卡片 fetch/pull 按钮在途禁用转圈、无「fetch 中…/完成」文字徽标，失败在项目名右侧显示错误图标（hover 展示正文）；右栏收起时整块不挂载；pull 分裂按钮走 ui.SplitButton，Group.Label 命名
 dirmode.go           文件列表视图数据：目录树懒加载/聚合（TreeBase 层级根 + 平铺 rows 快照）、激活/刷新入口与重读目标集；visibleEntry 目录可见口径（与选择器共用）
 dirlocate.go         左栏文件列表定位：diff 右键定位状态（dirLocate）、祖先链解析、展开/刷新与滚动选中消费
 fileview.go          文件查看与打开/重载/跳行（editor.View 只读高亮/图片/二进制/图片扩展名）
 mdview.go            Markdown 预览会话（本地/SSH 统一）：会话级 markdown.Options 与传输快照（fsx.FS/remote/transportGen/基准目录），统一路径解析 resolveMDTarget（../ 相对路径、file:、percent、query/fragment、拒绝未知 scheme），图片经 fs 读取解码（data: 内嵌图内存解码）并按 stat 变化刷新，相对链接经 OnLink 应用内打开（远程转 ssh:// 模型路径；同文件 no-op、缺失/目录走通知）、跨文件 #锚点（含改动文件的 diff 预览）首帧后滚动定位
-theme.go             设计令牌：色调三层（主色/状态色/中性色；状态色固定中调，紫/粉预设色用包级 LightDark 成对取色保证深浅对比）、字号阶梯与行度量随 Theme.FontSize/Rem（含 TextScale）派生、PopupShadow
+theme.go             设计令牌：色调三层（主色/状态色/中性色；状态色固定中调，紫/粉预设色用包级 LightDark 成对取色保证深浅对比）、字号阶梯与行度量以 func() float32 响应式闭包随 Theme.FontSize/Rem/Spacing/Radius/ScrollbarWidth 派生（直接传 s.FontSize 等单值 Style，s.Padding 多边值用 func() s.Edges），PopupShadow
 logging.go           应用日志与诊断：初始化 slog JSON Lines、日志开关/级别、脱敏/假名化、失败状态冷却与关键事件
 settingsdialog.go    应用级「设置」模态（openRev 挂载、stateRev 驱动绑定）：日志开关/级别、日志路径展示、打开日志文件夹、导出诊断包（忙碌时禁用+导出中…保留宽度）；操作失败走通知不内联占位
 diagnostics.go       诊断包导出（白名单 zip：当前日志+最近备份+crash.log+summary）与崩溃输出覆盖
@@ -55,7 +55,8 @@ internal/store/      最近目录、会话、服务器档案与全局配置 JSON
 - **线程模型**：MyGo API 可从任意 goroutine 调用——当前线程就是主线程时直接执行，其他线程的调用会投递到主线程并同步等待结果（不要在持有主线程也要获取的锁时调用；帧内直接调用 `SetTitle` 等窗口 API 是安全的）。后台数据更新仍通过 `post`（= `win.Update`）回主线程，落地后 bump 对应面板 signal；`App.Path` 只加锁读配置不 hop 队列，线程安全。
 - **git 写操作**：进程内写互斥 + `index.lock` 撞锁退避重试——应用暂存/还原/revert 与外部 git 写（IDE 提交等）并发时会撞锁。读命令统一 `GIT_OPTIONAL_LOCKS=0`：status 不再机会式写 index——这份写入既与外部 git 撞锁，又会被文件监听当成事件驱动「采集 → 写 index → 提示 → 再采集」自激励回环（决策坑 6）。
 - **watch 刷新口径**：可归属的目录级提示触发仓库重采（在途去重，落地后补采）；"." 全量提示只做打开内容的读-only 重载与文件列表视图激活时的目录列表重读，不触发重采集——它无法归属到仓库，根仓库 `.git` 的目录项变化恰以它到达（决策二十三）。文件列表视图隐藏时（切回 diff 或提交历史页）watch/poll 跳过目录重读，切回文件视图或从历史页返回工作区时由 `ensureDirView` 统一刷新根与已展开缓存目录；共享的目录行/状态色派生仍随 `applyChangedModel` 统一重建。仓库集合变化由 15s 兜底扫描覆盖，.git-only 变化由焦点刷新覆盖。
-- **测试**：`ui.NewTester` 无窗口渲染视图直接断言（Go 单测级，秒级）；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。扫描与 watch 两条模型写入路径按世代/待采排序：扫描在途时采集排队，落地后补采，同根旧扫描不覆盖新扫描。
+- **后台读取消与 `internal/git` ctx**：`workspace` 持有根任务 `taskRoot`（`shutdown` 取消）与各业务 `taskSlot`（`scanSlot` 重扫互斥、`collectSlot` 增量采集、`histListSlot`/`histReloadSlot`/`histDetailSlot` 历史列表/重读/详情、`contentSlot` 主区文件与 diff 会话）；`loadAsync(ws, ctx, load, apply)` 在 `ctx.Err() != nil` 时不调用 `apply`（各槽位只在新任务/清空状态已接管后取消旧任务，故不会在 loading 中途悬挂；`setActiveRepo` 仓库变化先 `invalidateCommits` 再 Set `activeRepoSig`）。写操作、SSH 拨号、fetch/pull 收尾传 `context.Background()`，不参与读刷新取消。`internal/git` 只读命令提供 `...Context`（`RunContext` 已包装 `context.Canceled` 供 `errors.Is`），`mapLimitContext` 取消后不再启动排队中的子进程，远程 `find`/git 经 `conn.Output(ctx, ...)` 关闭 SSH channel 终止远端进程。
+- **测试**：视图测试统一经 `testutil_test.go` 的 `newTester`（包 `ui.NewTester`）创建，`t.Cleanup` 自动跑 `assertTesterClean`（`Untracked`/`StaticEffects`/`OwnedWrites`/`StoreWrites` 四项全绿），避免逐用例漏写；异步工作经 `loadAsync` 管线——headless 下同步执行避免竞态。扫描与 watch 两条模型写入路径按世代/待采排序：扫描在途时采集排队，落地后补采，同根旧扫描不覆盖新扫描。
 - **挂载契约**：布局内容必须在 `Children` 闭包内创建，闭包外的元素不会挂到该父节点；`ui.Dialog`、`ToastViewportBase` 等 layer 注册 API 在 view 顶层调用，由框架 layer 承载，不属于布局挂载。
 - **有状态控件**：Tabs / Segmented / TextInput / Split / TreeBase 构建前统一 `.Key(...)`（`Element.Key` 仅作自动化稳定命名，不承担重建/滚动重置语义）；选中/输入值用 `ui.Signal` 承接，模型派生面板用 `ui.DynamicOn` 重建。
 - **tab 重排与重命名**：1.0 的交互回调在构建结束后执行，关闭/新建/重排直接按当时的 `*workspace` 身份落地，不再需要帧内队列；重命名在标签内用 `TextInputBase` + signal，失焦延迟 `tabRenameBlurDelay` 由 `Context.After` 一次性提交——按下别的控件时释放还没到，立即收窄 tab 会让点击落空。

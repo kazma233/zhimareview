@@ -92,7 +92,7 @@ func treeList[V ui.ListValue[sideRow]](l *selList, key, label string, rows V, pe
 	})
 	// 两侧对称内边距让出滚动条轨道宽：右侧同一段即覆盖式条槽，左侧镜像
 	// 同宽；行盒与选区底色因此左右等距，不落到滚动条下
-	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, tk.ScrollbarGutter))
+	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) }))
 	lst.Key(key).Label(label)
 	return lst
 }
@@ -147,7 +147,7 @@ func sideTree[V ui.ListValue[*sideRow]](l *selList, key, label string, roots V, 
 	// TreeBase 无外观，不像 ui.List 自带滚动容器的 Overflow(Scroll)：
 	// 必须由调用方补上，否则虚拟列表不裁剪（滚动后的行会画到容器外），
 	// 滚动条也不绘制。
-	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Scroll), s.Padding(0, tk.ScrollbarGutter))
+	lst.Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Scroll), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) }))
 	lst.Key(key).Label(label)
 	return lst
 }
@@ -200,7 +200,7 @@ func sideTreeRowView(tr ui.TreeRow, row *sideRow, open func() bool, menu func(*u
 			return
 		}
 		if depth > 0 {
-			ui.Box().Style(s.Width(float32(depth)*tk.Indent), s.NoShrink(true))
+			ui.Box().Style(s.Width(func() float32 { return float32(depth) * tk.Indent() }), s.NoShrink(true))
 		}
 		if row.branch {
 			a := ui.Box().Style(s.Width(tk.LetterW), s.Height(tk.LetterW), s.NoShrink(true))
@@ -331,7 +331,7 @@ func sideRowView(r ui.ListRow, row sideRow, open func() bool, toggle func(), men
 			return
 		}
 		if row.depth > 0 {
-			ui.Box().Style(s.Width(float32(row.depth)*tk.Indent), s.NoShrink(true))
+			ui.Box().Style(s.Width(func() float32 { return float32(row.depth) * tk.Indent() }), s.NoShrink(true))
 		}
 		if row.branch {
 			a := ui.ButtonBase().Label(headerToggleLabel(row)).Style(s.Width(tk.LetterW), s.Height(tk.LetterW)).Children(func() {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/url"
@@ -217,14 +218,11 @@ func (p *mdSession) modelPath(target string) string {
 	return target
 }
 
-// linkModifierHeld 报告点击/悬停链接时是否按住 Ctrl 或 Cmd：链接需修饰键
-// 点击才跳转；无窗口上下文（直接调用/测试）按已触发处理。
+// linkModifierHeld 报告点击链接时是否按住 Ctrl 或 Cmd：链接需修饰键点击才
+// 跳转。只在 markdown.Options.OnLink 点击回调内调用（框架在窗口事件上下文中
+// 调用 OnLink，ui.Current 有效）。
 func linkModifierHeld() bool {
-	c := currentUI()
-	if c == nil {
-		return true
-	}
-	return c.Modifiers()&(ui.Cmd|ui.Ctrl) != 0
+	return ui.Current().Modifiers()&(ui.Cmd|ui.Ctrl) != 0
 }
 
 // handleLink 实现 markdown.Options.OnLink：按住 Ctrl/Cmd 时相对/绝对文件
@@ -477,7 +475,7 @@ func (ws *workspace) refreshMDImages(hints []string) {
 		return
 	}
 	gen := ws.transportGen
-	loadAsyncView(ws, func() []mdRefreshResult {
+	loadAsyncView(ws, ws.rootTaskContext(), func(context.Context) []mdRefreshResult {
 		var out []mdRefreshResult
 		for _, t := range tasks {
 			st, err := mdStatFile(t.p.fs, t.ref.path)

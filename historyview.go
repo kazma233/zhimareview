@@ -49,9 +49,7 @@ func (ws *workspace) historyView() {
 		return
 	}
 
-	// 历史页已建好后再触发首次加载；Post 让 headless 的同步加载发生在
-	// 组件构建之后，不在 view body 里写信号。
-	ui.Current().Post(func() { ws.ensureHistoryLoaded() })
+	// 首次加载由 ws.view 根部的 Watch（mainTabSig + activeRepoSig）统一触发。
 
 	// 占「剩余高度」用 Fill（坑 14 族）：页面已是外层 Split 的整格高度，
 	// 再由内层 Split 分列表与详情；父级不是顶栏之下的 Column，不再叠加。
@@ -61,7 +59,7 @@ func (ws *workspace) historyView() {
 			// 工具行：搜索 + merge 开关。左右 ScrollbarGutter 与下方表头/列表
 			// 的对称内边距对齐（右侧同段兼作覆盖式滚动条槽），搜索框 Grow 吃掉
 			// 剩余宽度，过滤开关钉在行尾；上下各 6 呼吸空隙，与表头不贴死
-			ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Padding(6, tk.ScrollbarGutter, 6, tk.ScrollbarGutter), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(44), s.Padding(func() s.Edges { return s.Pad(6, tk.ScrollbarGutter(), 6, tk.ScrollbarGutter()) }), s.Gap(10), s.Align(s.Center)).Children(func() {
 				query := ui.NewSignal(ws.hist.query)
 				search := ui.SearchField(query).Placeholder("搜索标题 / 作者 / hash").
 					OnChange(func() {
@@ -121,7 +119,7 @@ func (ws *workspace) historyView() {
 					EndReached(func(int) { ws.loadMoreCommits() })
 				// List 两侧对称内边距让出滚动条轨道宽（右侧即条槽，左侧镜像），
 				// 行与选区底色不落到条下，表格内容区左右边距一致
-				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Key("commit-list")
+				lst.Style(s.Width(s.Fill), s.Grow(1), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Key("commit-list")
 				// Watch 在视图重建时会以 prev="" 跑一次初始值；把创建时的
 				// 选中键当作基线忽略，否则「加载详情 → bumpView → 重建 →
 				// 再次加载」会自激成 effect 循环。
@@ -190,7 +188,7 @@ func (ws *workspace) historyView() {
 				default:
 					// 详情滚动条同样画在框右缘：容器两侧对称内边距让出轨道宽
 					//（右侧同段即条槽），文件头与逐文件 diff 左右边距一致
-					ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tk.ScrollbarGutter)).Children(func() {
+					ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
 						ui.Column().Style(s.Width(s.Fill)).Children(func() {
 							for i := range ws.hist.files {
 								fp := &ws.hist.files[i]
@@ -225,7 +223,7 @@ func (ws *workspace) historyView() {
 func commitListHeader(tk tokens) {
 	// 与提交列表共用对称水平内边距：左右同宽（右侧同段即滚动条槽），
 	// 表头与行内容同缩进、列保持对齐
-	ui.Row().Style(s.Width(s.Fill), s.Height(22), s.Padding(0, tk.ScrollbarGutter), s.Gap(6), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(22), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) }), s.Gap(6), s.Align(s.Center), s.Background(tk.Surface)).Children(func() {
 		ui.Text("提交").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Width(commitHashW))
 		ui.Text("提交信息").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Grow(1))
 		ui.Text("作者").Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted), s.Width(commitAuthorW))
@@ -274,7 +272,7 @@ func (ws *workspace) commitRowView(r ui.ListRow, row git.CommitRow) {
 	line.ContextMenu(func(m *ui.Menu) {
 		m.Item("复制 hash").OnClick(func() {
 			c.WriteClipboard(row.Hash)
-			notifyTransient(noticeIDCopy, "已复制")
+			notifyTransient(c, noticeIDCopy, "已复制")
 		})
 		// 合并提交不可 revert：置灰并说明原因，不依赖详情加载的旁路状态
 		rev := m.Item("revert").Disabled(row.Merge)

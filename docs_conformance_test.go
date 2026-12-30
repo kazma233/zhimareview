@@ -24,7 +24,7 @@ func TestDirTreeTreeBaseSemantics(t *testing.T) {
 	ws.applyScanState(root, nil, nil)
 	ws.setLeftView(leftViewFiles)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleTree, "目录"); !ok {
@@ -97,7 +97,7 @@ func TestDiffLayoutPreferenceFollowsSharedSignal(t *testing.T) {
 func TestRefreshButtonRespectsReduceMotion(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.SetReduceMotion(true)
 	tt.Frame()
 	ws.setScanning(true)
@@ -112,7 +112,7 @@ func TestRefreshButtonRespectsReduceMotion(t *testing.T) {
 func TestRecentReloadKeepsSearchFocus(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.recent = []string{"/tmp/a", "/tmp/b"}
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Focus("搜索最近目录"); err != nil {

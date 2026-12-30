@@ -13,7 +13,7 @@ import (
 func errApp(t *testing.T) (*application, *ui.Tester) {
 	t.Helper()
 	a := restoreApplication(testSession(0, "/tmp/projA"))
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	return a, tt

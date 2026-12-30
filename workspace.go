@@ -117,6 +117,20 @@ type workspace struct {
 	// repoFailKeys 是处于读取失败态的仓库日志 key，供恢复时补 scan.repo_recover
 	repoFailKeys map[string]bool
 	activeRepo   string // 当前仓库：扫描默认值/历史页数据源/目录点击联动三方共享
+	// activeRepoSig 是 activeRepo 的响应式镜像（setActiveRepo 同步），供历史加载 Watch 订阅
+	activeRepoSig *ui.Signal[string]
+
+	// 后台读管线取消槽：taskRoot 随 workspace 关闭（shutdown）取消；各槽位
+	// 把取消绑定到业务生命周期而非视图组件——扫描重扫/增量采集互斥、历史
+	// 切仓库或详情切换、主区打开新文件/diff 或关闭会话时取消上一轮在途读。
+	taskRoot       context.Context
+	cancelTasks    context.CancelFunc
+	scanSlot       taskSlot
+	collectSlot    taskSlot
+	histListSlot   taskSlot
+	histReloadSlot taskSlot
+	histDetailSlot taskSlot
+	contentSlot    taskSlot
 
 	// 横切路由与开关
 	mainTab int // 0=工作区 1=提交历史（全页切换）
@@ -248,6 +262,21 @@ func newWorkspace(app *application) *workspace {
 	return ws
 }
 
+// setActiveRepo 同步当前仓库字段与响应式信号：历史加载 Watch 只订阅本信号，
+// 不订阅会被加载落地自身 bump 的 projects.rev，避免自激循环。仓库变化必须先
+// invalidateCommits 再 Set：取消后落地 apply 会被跳过，不复位 loading/清旧行
+// 会让 loading 悬挂或残留旧仓库列表。
+func (ws *workspace) setActiveRepo(repo string) {
+	if ws.activeRepo == repo {
+		return
+	}
+	ws.invalidateCommits()
+	ws.activeRepo = repo
+	if ws.activeRepoSig != nil {
+		ws.activeRepoSig.Set(repo)
+	}
+}
+
 // setMainTab 同步页面状态与 Tabs 信号；页面切换副作用也走 enterMainTab，
 // 与 UI Tabs 触发的 Watch 共用同一条路径。
 func (ws *workspace) setMainTab(v int) {
@@ -348,6 +377,13 @@ func (ws *workspace) setScanning(on bool) {
 // setMode 切换选择态/工作态。内容层只认 ws.rev，app.bump 只重建 tab 条，
 // 两态路由必须自己 bump 内容；tab 标题也要跟着模式变。
 func (ws *workspace) setMode(mode string) {
+	if mode != "work" {
+		// 退回选择态后旧扫描/采集不会再有结果落地，直接取消并复位扫描标记
+		ws.scanSlot.cancel()
+		ws.collectSlot.cancel()
+		ws.collectInFlight = false
+		ws.setScanning(false)
+	}
 	ws.mode = mode
 	ws.bumpView()
 	if ws.app != nil {
@@ -569,7 +605,7 @@ func (ws *workspace) sidebarToggleView(tk tokens) {
 // panelHeader 是侧栏面板头行：归属标识 + 范围统计。stats 是绑定函数，
 // 可在里面读面板 rev（扫描态与计数随扫描完成更新）；tail 是行尾控件。
 func panelHeader(tk tokens, label string, stats func() string, tail func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.ScrollbarGutter, 0, tk.ScrollbarGutter), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(func() s.Edges { return s.Pad(tk.Space(1.5)(), tk.ScrollbarGutter(), 0, tk.ScrollbarGutter()) }), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 		ui.Text(label).Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 		if stats != nil {
 			ui.Text(stats).Style(s.FontSize(tk.FontXS), s.TextColor(tk.Muted))
@@ -609,7 +645,7 @@ func (ws *workspace) leftSidebarHeader(tk tokens) {
 			return
 		}
 		// diff 视图：归属标识 + 文件数 + 行数增删（绿加/红减）+ 三档控件
-		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(tk.Space(1.5), tk.ScrollbarGutter, 0, tk.ScrollbarGutter), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(func() s.Edges { return s.Pad(tk.Space(1.5)(), tk.ScrollbarGutter(), 0, tk.ScrollbarGutter()) }), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 			ui.Text("diff").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 			ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
@@ -830,16 +866,22 @@ func (ws *workspace) landingView() {
 
 // view 是 tab 的根视图：按两态路由。
 func (ws *workspace) view() {
-	ui.Watch(ws.mainTabSig.Get, func(v, _ int) {
-		if v == 1 {
-			// 页面可能早已建好：切到历史页时再补一次触发；Post 让 headless
-			// 的同步加载发生在本次构建/事件之后。
-			ui.Current().Post(func() { ws.ensureHistoryLoaded() })
+	// activeRepoSig 以当前 activeRepo 起值（测试可能在 view 前直接给字段赋值），
+	// 后续变更统一经 setActiveRepo 同步信号。
+	ws.activeRepoSig = ui.NewSignal(ws.activeRepo)
+	type loadKey struct {
+		tab  int
+		repo string
+	}
+	ui.Watch(func() loadKey {
+		return loadKey{ws.mainTabSig.Get(), ws.activeRepoSig.Get()}
+	}, func(v, _ loadKey) {
+		// apply 在 Watch 所有权域执行（非 view body）：headless 下同步
+		// 落地的 loadAsync 写信号也不会触发构建期写信号诊断。
+		if v.tab != ws.mainTab {
+			ws.enterMainTab(v.tab)
 		}
-		if v == ws.mainTab {
-			return
-		}
-		ws.enterMainTab(v)
+		ws.ensureHistoryLoaded()
 	})
 	switch ws.mode {
 	case "work":

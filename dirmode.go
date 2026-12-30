@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"sort"
 	"strings"
@@ -68,7 +69,7 @@ func (ws *workspace) loadDir(abs string) {
 	fs := ws.fs
 	gen := ws.transportGen
 	readPath := ws.fsPath(abs)
-	loadAsync(ws, func() dirLoadResult {
+	loadAsync(ws, ws.rootTaskContext(), func(context.Context) dirLoadResult {
 		entries, err := readDirEntries(fs, abs, readPath)
 		return dirLoadResult{entries: entries, err: err}
 	}, func(res dirLoadResult) {
@@ -389,7 +390,7 @@ func (ws *workspace) reloadDirs(targets []string) {
 	fs := ws.fs
 	root := ws.root
 	gen := ws.transportGen
-	loadAsync(ws, func() []dirReload {
+	loadAsync(ws, ws.rootTaskContext(), func(context.Context) []dirReload {
 		out := make([]dirReload, 0, len(cached))
 		for i, target := range cached {
 			entries, err := readDirEntries(fs, target, readPaths[i])

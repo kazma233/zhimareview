@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 // 应用菜单（appmenu.go）：Cmd/Ctrl+W 关标签页、Cmd/Ctrl+Q 退出的模板接线
@@ -85,7 +84,7 @@ func TestAppMenuSettingsClick(t *testing.T) {
 	if !a.settings.open {
 		t.Fatal("settings menu item did not open modal")
 	}
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("记录日志") {
@@ -96,7 +95,7 @@ func TestAppMenuSettingsClick(t *testing.T) {
 // 「关闭标签页」菜单回调直接关闭激活 tab（1.0 回调在构建结束后执行）。
 func TestAppMenuCloseTabClick(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))
-	tt := ui.NewTester(a.view, 1180, 800)
+	tt := newTester(t, a.view, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 

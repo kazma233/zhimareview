@@ -87,7 +87,7 @@ func TestDiffFileLocateInFileList(t *testing.T) {
 	ws.openDiff(change)
 	waitDiffLoaded(t, ws)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -161,7 +161,7 @@ func TestDiffFlatListLocateInFileList(t *testing.T) {
 		t.Fatalf("flat rows missing target: %+v", ws.tree.flatRows)
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.RightClick(leaf); err != nil {
@@ -201,7 +201,7 @@ func TestDeletedFileHasNoLocateItem(t *testing.T) {
 		t.Fatalf("change = %+v, want deleted base.txt", ch)
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.RightClick("base.txt"); err != nil {
@@ -232,7 +232,7 @@ func TestLocateMissingFileClearsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.RightClick("gone.txt"); err != nil {
@@ -282,7 +282,7 @@ func TestLocateScrollsOffscreenRow(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.RightClick("target.txt"); err != nil {
@@ -339,7 +339,7 @@ func TestLocateStaleCacheDoesNotSelectBeforeRefresh(t *testing.T) {
 	}
 	q := &testQueue{}
 	ws.post = q.post
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -380,7 +380,7 @@ func TestLocateConsumesAfterAsyncDirLoads(t *testing.T) {
 	ws.toggleDir(root + "/deep")
 	ws.setLeftView(leftViewDiff)
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	q := &testQueue{}
@@ -435,7 +435,7 @@ func TestLocatePendingCancelledOnSwitchBack(t *testing.T) {
 	q := &testQueue{}
 	ws.post = q.post
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.RightClick("app.go"); err != nil {

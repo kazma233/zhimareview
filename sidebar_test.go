@@ -227,7 +227,7 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	repos := git.FindRepos(root)
 	ws.applyScanState(root, repos, git.CollectChanges(repos))
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
@@ -278,7 +278,7 @@ func TestDiffHeaderLineStats(t *testing.T) {
 		t.Fatalf("changes = %+v, want 2", ws.changes)
 	}
 
-	tt := newWorkspaceTester(ws, 1180, 800)
+	tt := newWorkspaceTester(t, ws, 1180, 800)
 	tt.Frame()
 	tt.Frame()
 
