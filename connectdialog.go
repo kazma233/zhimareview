@@ -301,12 +301,11 @@ func (ws *workspace) finishConnect(gen int, rp *fsx.Remote, r dialResult) {
 	bumpSig(&p.rev)
 	ws.closeServers()
 	// 重连/最近密码根路径：连接成功直接进入目标根（同一目标才有效，模态里
-	// 改过目标就回落浏览流程）
+	// 改过目标就回落浏览流程）。只有已建立过连接的同一根才保留会话走
+	// resume；重启恢复的未连接 tab（transportGen=0）按首次进入根重置落地。
 	if p.pendingRoot != "" {
 		if pr, ppath, perr := parseRootSpec(p.pendingRoot); perr == nil && sameRemote(pr, rp) {
-			// 当前就停在该根且连接不可用（断线手动重连）：同根恢复会话，
-			// 不重置目录/文件/diff 状态；否则是首次进入目标根。
-			if ws.mode == "work" && ws.root == p.pendingRoot && ws.conn.down() {
+			if ws.mode == "work" && ws.root == p.pendingRoot && ws.conn.down() && ws.transportGen != 0 {
 				ws.resumeRemoteRoot(pr, ppath, r.conn)
 			} else {
 				ws.applyRemoteRoot(pr, ppath, r.conn)
@@ -455,6 +454,22 @@ func connectDialogBody(ws *workspace, open *ui.Signal[bool]) {
 							p.rev.Get()
 							return connectAuth(p) != store.SSHAuthPassword
 						})
+					// 已保存密码档案弹窗直接落在密码框，用户可立刻输入；密钥
+					// 方式打开后切到密码方式也同样聚焦（AutoFocus 对初始隐藏
+					// 的元素不生效，切换经 Watch 显式聚焦）
+					if connectAuth(p) == store.SSHAuthPassword {
+						passEl.AutoFocus()
+					}
+					ui.Watch(p.authSig.Get, func(v, _ int) {
+						if v == 1 {
+							// 等本帧把密码框从 Hidden 放出后再聚焦
+							ui.AfterFrame(func() {
+								if p.open && connectAuth(p) == store.SSHAuthPassword {
+									passEl.Focus()
+								}
+							})
+						}
+					})
 				}
 				ui.Show(func() bool {
 					p.rev.Get()

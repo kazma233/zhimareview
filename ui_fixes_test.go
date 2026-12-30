@@ -332,34 +332,6 @@ func TestSearchReopenRefocusesInput(t *testing.T) {
 	}
 }
 
-// 顶栏连接徽标固定 124 宽槽位：重连状态出现不让左侧根路径移位。
-func TestRemoteConnectionBadgeKeepsPathStable(t *testing.T) {
-	a := restoreApplication(testSession(0, "/tmp/projA"))
-	ws := a.tabs[0]
-	ws.remote = &fsx.Remote{User: "u", Host: "h", Port: 22}
-	tt := ui.NewTester(a.view, 1180, 800)
-	tt.Frame()
-	tt.Frame()
-	before, ok := tt.Find("/tmp/projA")
-	if !ok {
-		t.Fatalf("root path missing: %q", tt.Texts())
-	}
-	ws.conn = connReconnecting
-	ws.bumpConnState()
-	tt.Frame()
-	tt.Frame()
-	if !tt.HasText("重连中…") {
-		t.Fatalf("reconnect badge missing: %q", tt.Texts())
-	}
-	after, ok := tt.Find("/tmp/projA")
-	if !ok {
-		t.Fatalf("root path missing after badge: %q", tt.Texts())
-	}
-	if abs32(before.X-after.X) > 0.5 || abs32(before.W-after.W) > 0.5 {
-		t.Fatalf("root path shifted by connection badge: %+v -> %+v", before, after)
-	}
-}
-
 // 未读错误红点占用固定槽位：状态变化不让相邻 tab 移位。
 func TestStatusSlotsDoNotShiftNeighbors(t *testing.T) {
 	a := restoreApplication(testSession(0, "/tmp/projA", "/tmp/sandbox"))

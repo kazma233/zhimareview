@@ -104,6 +104,23 @@ func TestConnectFormControlsSurviveBusyErrorAndAuthSwitch(t *testing.T) {
 	}
 }
 
+// 切到密码认证方式后密码输入框立即获得焦点（密钥方式打开的弹窗初始
+// 隐藏密码框，靠认证信号显式聚焦）。
+func TestConnectPasswordAuthFocusesPasswordInput(t *testing.T) {
+	ws := newWorkspace(nil)
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	ws.openConnect()
+	tt.Frame()
+	if err := tt.Click("密码认证"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.Focused("密码") {
+		t.Fatalf("password input not focused after switching to password auth: %v", tt.AccessAll())
+	}
+}
+
 // 连接校验错误通过 RoleAlert 实时播报，并用 Invalid/ErrorMessage 关联字段；
 // 空密码错误归密码框而不是目标框。
 func TestConnectValidationErrorAlertAndFieldLinks(t *testing.T) {

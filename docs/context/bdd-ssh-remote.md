@@ -65,9 +65,11 @@
   下层服务器列表，关闭/Esc/取消顶层后自动回到仍打开的服务器列表；连接成功
   时关闭连接与服务器列表再打开选择器/目标根；关闭下层模态会连带从顶向下
   关闭其上模态。
-- 最近列表/会话恢复按档案认证方式分流：密钥档案自动建连；密码档案直接打开
-  预填目标的密码模态（最近列表点击输入密码后直达目标根；重启恢复选中 tab
-  回到选择态并弹密码模态，成功后直达目标根，取消/关闭模态留在选择态 tab）。
+- 最近列表/会话恢复按档案认证方式分流：最近列表点击密钥档案自动建连、密码
+  档案直接打开预填目标的密码模态（输入密码后直达目标根）；重启恢复的远程
+  tab 不自动拨号也不自动弹密码模态，先保持 work 断线空状态与根目录名（会话
+  继续持久化），等用户点「重新连接」或顶栏刷新后再按档案发起密钥拨号/打开
+  密码模态；取消模态只留空状态，tab 名与会话保留。
   无档案的旧远程记录保持原行为（尝试默认密钥，失败自动开预填目标的连接
   模态）；连接成功后补建档案。
 - 主机密钥：`known_hosts` 已有的主机自动校验；未知主机首次连接显示 SHA256
@@ -88,10 +90,10 @@
   是认证失败且无档案，默认切到密码方式），输入密码连接成功后直接进入目标根，
   不绕浏览；模态里改过目标则回落浏览流程；成功后的认证方式写回档案
   （2026-12-17 修订，替代初版错误弹窗死端）。
-- 重启恢复的密钥档案建连失败（含根规格无法解析）：先弹「无法恢复远程工作区」
-  提醒模态交代原因，[重连] 转上述连接模态（目标预填续接），[取消]/Esc/点背景
-  关闭该 tab——恢复失败的 tab 留着只会重复失败（2026-12-20 修订）。密码档案
-  恢复不走该失败提醒，直接弹密码模态。
+- 重启恢复的远程 tab 不自动拨号，因此不会因拨号失败弹提醒；仅根规格无法
+  解析（Windows 盘符路径）时保持 work 断线空状态与根目录名并弹「无法恢复
+  远程工作区」提醒模态交代原因，[重连] 打开手动连接模态，[取消]/Esc/点背景
+  只收起模态留空状态（2026-12-30 修订：取消自动拨号/自动弹窗，取消不关 tab）。
 - 远程下不启动文件监听（本地 watch 语义不适用），刷新走 15s 轮询；
   git 扫描照常——远程发现/采集经 ssh:// 路由（切片 4）。
 
@@ -197,7 +199,7 @@ Then 不发起任何 SSH 拨号
 And 新建弹窗关闭，服务器列表模态仍打开并刷新出 root@example.com 行（密码徽标）
 And 服务器档案按规范化目标 root@example.com:22 保存（auth=password，无密码字段）
 When 在列表中点击该服务器
-Then 打开预填目标的密码模态，输入密码连接成功后才打开远程目录选择器
+Then 打开预填目标的密码模态，密码输入框自动聚焦，输入密码连接成功后才打开远程目录选择器
 ```
 
 #### Scenario: 关闭连接弹窗回到服务器列表
@@ -221,7 +223,7 @@ And 连接成功打开远程目录选择器，选择目录进入工作区不再�
 ```gherkin
 Given 已保存 u@h:2222 的密码认证档案（档案不含密码）
 When 入口页点击「连接远程…」并选择该服务器
-Then 不尝试空密码密钥拨号，直接打开密码模态
+Then 不尝试空密码密钥拨号，直接打开密码模态，密码输入框自动聚焦
 And SSH 地址与认证方式只读展示（不可编辑/切换），只有密码输入框可操作
 When 输入密码并连接成功
 Then 打开远程目录选择器
@@ -234,13 +236,19 @@ Then 再次要求输入密码
 ```gherkin
 Given 最近列表/会话记录远程根 ssh://u@h:2222/srv/proj
 And 该目标有密钥认证档案
-When 点击最近根或重启恢复
+When 点击最近根
 Then 自动以默认密钥建连，无模态；成功进入目标根
+When 重启恢复
+Then 不自动拨号，保持 work 断线空状态与根目录名；点重新连接才以默认密钥建连进入目标根
 Given 该目标有密码认证档案
 When 点击最近根
 Then 直接打开目标预填的密码模态，输入密码成功后直达目标根
 When 重启恢复
-Then 回到选择态并直接打开预填目标的密码模态（不弹失败提醒），成功后续接目标根
+Then 不自动弹密码模态，保持 work 断线空状态与根目录名
+When 点重新连接或顶栏刷新
+Then 打开预填目标的密码模态（密码框聚焦），成功后续接目标根
+When 取消密码模态后点击顶栏刷新
+Then 仍留在 work 空状态与 tab 名，刷新重新拉起同一目标的密码模态
 ```
 
 #### Scenario: 编辑服务器档案
@@ -348,15 +356,15 @@ When 重启后点击该最近行
 Then 重新建连并进入工作区；建连失败时自动打开连接模态（目标预填）重试，留在选择态
 ```
 
-#### Scenario: 重启恢复失败先交代原因再重连
+#### Scenario: 重启恢复的无法解析根规格先交代原因
 ```gherkin
-Given session.json 有远程根 tab，重启后自动拨号
-When 建连失败（或根规格无法解析）
-Then tab 回选择态，弹「无法恢复远程工作区」提醒模态显示原因
+Given session.json 有无法解析的远程根 tab（如 Windows 盘符远程路径）
+When 重启恢复
+Then tab 保持 work 断线空状态与根目录名，弹「无法恢复远程工作区」提醒模态显示原因
 When 点击 [重连]
-Then 打开连接模态（目标预填、pendingRoot 续接），连接成功直达目标根
+Then 打开手动连接模态（目标为空可手输，不预填 pendingRoot）
 When 点击 [取消]（或 Esc/点背景）
-Then 关闭该 tab（关最后一个回选择态）
+Then 只收起模态，tab 仍留在 work 空状态且不关闭
 ```
 
 #### Scenario: 本地行为零变化
@@ -366,23 +374,26 @@ When 选择/进入/浏览
 Then 行为与本轮实现前一致（spec 解析对纯路径原样透传）
 ```
 
-#### Scenario: 连接静默断链后自动重连（2026-12-23）
+#### Scenario: 连接静默断链后落断线态（2026-12-30 取消自动重连）
 ```gherkin
-Given 远程工作区连接已建立（密钥可达）
+Given 远程工作区连接已建立（密钥或密码档案）
 When 对端断开（ssh.Conn.Wait 返回）或 keepalive 连续失败判死（TCP 半开）
-Then 轮询停止、界面进入「重连中」态，读失败不再弹窗
-And 按 2/5/10/30/60s 退避自动重连，成功后同根落地：目录缓存、打开的文件/diff
-    会话与旧模型保留，重读打开内容、重扫、重启轮询
+Then 轮询停止、直接落显式断线态，不自动拨号、不弹错误弹窗
+And 仅主区空态显示「连接已断开」与「重新连接」入口（左侧 diff/目录栏
+    显示普通空态如无仓库/无改动/空目录，顶栏不显示连接状态徽标），模型保留
+When 用户点击重新连接
+Then 密钥档案发起一次手动拨号；密码档案打开预填当前根的密码模态
+And 成功后同根落地：目录缓存、打开的文件/diff 会话与旧模型保留，
+    重读打开内容、重扫、重启轮询
 ```
 
-#### Scenario: 自动重连用尽落显式断线态（2026-12-23）
+#### Scenario: 手动重连失败回落断线态（2026-12-30）
 ```gherkin
-Given 自动重连连续失败超过退避序列
-Then 界面显示「连接已断开」（主区空态/列表空态/顶栏徽标）与「重新连接」入口，
-     不弹死端错误弹窗，模型保留
-When 用户点击重新连接
-Then 密钥档案直接再跑一轮自动重连；密码档案打开预填当前根的密码模态，
-     连接成功后同根落地保留会话
+Given 连接已断开（密钥档案）
+When 用户点击重新连接且手动拨号失败
+Then 回落显式断线态，不自动重试、不弹错误弹窗，模型保留，空态仍可再次点重新连接
+When 用户再次点击且拨号成功
+Then 同根落地保留会话
 ```
 
 #### Scenario: 密码档案断线不自动重连（2026-12-23）
@@ -418,19 +429,20 @@ Then 不弹错误弹窗，保留上一版内容（列表不清空）
 And 切 tab / 窗口聚焦触发的自动刷新直接跳过
 ```
 
-#### Scenario: 断线态刷新触发重连（2026-12-23，用户决策）
+#### Scenario: 断线态刷新触发手动重连（2026-12-23，2026-12-30 修订）
 ```gherkin
-Given 连接已断开（自动重连放弃或密码档案断线）
+Given 连接已断开（任意档案）
 When 用户点顶栏「刷新」
-Then 密钥档案立即重试自动重连；密码档案打开预填当前根的密码模态
+Then 密钥档案发起一次手动拨号（失败留断线态，不自动重试）；
+     密码档案打开预填当前根的密码模态
 And 重连成功同根恢复会话，不重置目录/文件/diff 状态
 ```
 
-#### Scenario: SFTP 终态失活立即重连（2026-12-23，用户决策）
+#### Scenario: SFTP 终态失活立即落断线态（2026-12-23，2026-12-30 修订）
 ```gherkin
 Given 连接仍显示正常（keepalive 尚未判死）
 When 一次读取返回 sftp.ErrSSHFxConnectionLost（pkg/sftp 首败即标记连接关闭）
-Then 立即按断线处理进入重连，不等 keepalive 判死
+Then 立即按断线处理落显式断线态，不等 keepalive 判死，不自动拨号
 And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
 ```
 
@@ -457,7 +469,7 @@ And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
 | 密钥档案一键直达目录选择器 | `TestSavedKeyServerConnectsToPicker` / `TestSavedKeyServerUnknownHostConfirms` / `TestServerListCancelDiscardsInFlightKeyDial` |
 | 密码档案每次输入密码且不保存 | `TestSavedPasswordServerPromptsPassword` / `TestPasswordNeverPersisted` |
 | 密钥档案失败切密码并更新档案 | `TestKeyProfileAuthFailureSwitchPasswordUpdatesProfile` |
-| 最近/会话恢复按档案分流 | `TestRecentPasswordProfilePromptsPassword` / `TestRestorePasswordProfilePromptsPassword` / `TestRestoreKeyProfileAutoDials` |
+| 最近/会话恢复按档案分流 | `TestRecentPasswordProfilePromptsPassword` / `TestRestorePasswordProfileOpensPromptOnReconnect` / `TestRestoreKeyProfileManualReconnect` |
 | 无档案旧远程行为不变 | `TestRemoteRootRecentAndReconnect` / `TestReconnectRetryWithPassword` |
 | 移除服务器档案（悬停显示图标 + 二次确认） | `TestServerListRemoveKeepsOthersAndClosesNothing` / `TestServerListRemoveIconHoverOnly` |
 | 认证图标在目标文字最前面 | `TestServerListAuthIconPrecedesTarget` |
@@ -480,17 +492,20 @@ And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
 | 重连路径主机密钥口径与首连一致 | `TestRetryRemoteConnectKeyErrorsShowConfirmUI` |
 | Windows 盘符远程明确报错 | `TestUnsupportedRemoteDrivePath` |
 | 最近列表与会话恢复远程根 | `TestRemoteRootRecentAndReconnect` |
-| 重启恢复失败提醒模态与重连 | `TestRestoreRemoteFailModalAndRetry` |
-| 恢复失败取消关 tab | `TestRestoreRemoteFailCancelClosesTab` |
+| 重启恢复无法解析根规格提醒与重连 | `TestRestoreFailModalRetryOpensConnect` |
+| 恢复失败取消留空状态 | `TestRestoreRemoteFailCancelKeepsEmptyState` |
+| 重启恢复密码档案不自动弹窗、重连/刷新开模态 | `TestRestorePasswordProfileOpensPromptOnReconnect` / `TestRestorePasswordCancelKeepsTabAndRefreshReauth` |
+| 重启恢复密钥档案不自动拨号、手动重连 | `TestRestoreKeyProfileManualReconnect` |
 | 连接模态打开目标为空 | `TestConnectOpensEmpty` |
+| 密码模态/切密码认证聚焦密码框 | `TestRestorePasswordCancelKeepsTabAndRefreshReauth` / `TestConnectPasswordAuthFocusesPasswordInput` |
 | 主动 Close / 对端断开触发 Done | `TestSSHDoneSignalsClose` / `TestSSHDoneSignalsServerDisconnect` |
 | keepalive 判死主动断开 / 活连接不受影响 | `TestSSHKeepaliveDetectsDeadLink` / `TestSSHKeepaliveKeepsLiveConnection` |
 | 失活信号经主线程队列接线 | `TestWatchRemoteDonePostsDisconnect` |
-| 断链自动重连保留会话与模型 | `TestRemoteDisconnectAutoReconnect` |
-| 退避用尽落断线态 + 手动重连 | `TestRemoteDisconnectRetriesExhausted` |
+| 断链不自动重连、手动重连保留会话与模型 | `TestRemoteDisconnectStaysUntilManualReconnect` |
+| 手动重连失败回落断线态、再次点击成功 | `TestRemoteDisconnectManualReconnectFailureStaysDisconnected` |
 | 密码档案断线不自动拨号 | `TestRemoteDisconnectPasswordProfile` |
 | 断线期间读失败不弹窗 | `TestRemoteDisconnectSuppressesPollErrors` |
-| 断线态可见（空态 / 顶栏徽标） | `TestRemoteReconnectingStateVisible` / `TestRemoteDisconnectTopBarBadge` |
+| 断线态只在主区提示（左侧普通空态 / 无顶栏徽标） | `TestRemoteReconnectingStateVisible` / `TestRemoteDisconnectOpenFileStaysWithoutTopBarBadge` / `TestRemoteDisconnectOnlyMainShowsReconnect` |
 | 迟到重连结果作废 | `TestRemoteReconnectStaleTargetDiscarded` |
 | 旧连接迟到读作废 | `TestStaleFileReadDiscardedAfterReconnect` |
 | 扫描发现失败保留模型 | `TestScanFindFailureKeepsModel` |
@@ -499,8 +514,8 @@ And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
 | 首次打开失败的会话收尾（断线/非断线） | `TestFirstFileOpenFailureClosesSession` / `TestFirstFileOpenFailureDuringDisconnect` |
 | diff 首次打开失败呈现 | `TestFirstDiffOpenFailureStates` |
 | 断线期间历史刷新静默 | `TestDisconnectSuppressesHistoryRefresh` |
-| SFTP 终态失活立即重连 | `TestSFTPConnLostTriggersImmediateReconnect` |
-| 断线态刷新=重新连接 / 自动刷新跳过 | `TestRefreshWhenDisconnectedTriggersReconnect` / `TestRefreshOnDemandSkippedWhenDisconnected` |
+| SFTP 终态失活立即落断线态 | `TestSFTPConnLostTriggersImmediateDisconnect` |
+| 断线态刷新=手动重连 / 自动刷新跳过 | `TestRefreshWhenDisconnectedTriggersReconnect` / `TestRefreshOnDemandSkippedWhenDisconnected` |
 | 迟到读取失败作废 | `TestStaleReadFailureDiscardedAfterReconnect` |
 | 目录懒加载迟到作废 | `TestStaleDirLoadDiscardedAfterReconnect` |
 | 换成本地根后迟到重连作废 | `TestRemoteReconnectAfterLocalRootDiscarded` |

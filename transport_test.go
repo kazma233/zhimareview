@@ -1094,31 +1094,27 @@ func TestRemotePollRefresh(t *testing.T) {
 	}
 }
 
-// 重启恢复的远程拨号失败：出口是提醒模态（原因显式交代），[重连] 转连接
-// 模态（目标预填、pendingRoot 续接、类型化错误原样转交）——不再直接弹
-// 重连框。选择页入口（最近列表）的行为不变，由 TestRemoteRootRecentAndReconnect 钉住。
-func TestRestoreRemoteFailModalAndRetry(t *testing.T) {
+// 根规格无法解析的恢复提醒模态：[重连] 打开手动连接模态，不再预填远程
+// 目标（解析阶段未得到可用远程地址）。
+func TestRestoreFailModalRetryOpensConnect(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
-	ws.root = "ssh://u@h:2222/srv/proj"
-	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
-		return nil, errors.New("connection refused")
-	}
+	ws.root = "ssh://u@h/C:/Users/proj"
+	ws.holdRestoredRemote(nil, ws.root)
+	ws.restoreFailModal(errors.New("远程路径仅支持 POSIX"))
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
-
-	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
-	tt.Frame()
-	if ws.mode != "pick" {
-		t.Errorf("mode = %q, want pick after restore failure", ws.mode)
+	if ws.mode != "work" || ws.conn != connDisconnected || ws.tabTitle() != "proj" {
+		t.Errorf("mode=%q conn=%v title=%q, want work empty state keeping tab title",
+			ws.mode, ws.conn, ws.tabTitle())
 	}
 	if ws.restoreFail == nil {
-		t.Fatal("want restore fail modal after dial failure")
+		t.Fatal("want restore fail modal for unparseable root")
 	}
 	if ws.connect.open {
-		t.Fatal("retry modal must wait for the fail modal's 重连")
+		t.Fatal("connect modal must wait for the fail modal's 重连")
 	}
-	if !tt.HasText("无法恢复远程工作区") || !tt.HasText("connection refused") {
+	if !tt.HasText("无法恢复远程工作区") || !tt.HasText("远程路径仅支持 POSIX") {
 		t.Fatalf("texts = %q, want fail modal with reason", tt.Texts())
 	}
 
@@ -1130,61 +1126,54 @@ func TestRestoreRemoteFailModalAndRetry(t *testing.T) {
 		t.Error("fail modal state should clear on 重连")
 	}
 	if !ws.connect.open {
-		t.Fatal("want connect modal after 重连")
+		t.Fatal("want manual connect modal after 重连")
 	}
-	if ws.connect.target != "u@h:2222" {
-		t.Errorf("target = %q, want prefilled from failed remote", ws.connect.target)
-	}
-	if ws.connect.pendingRoot != "ssh://u@h:2222/srv/proj" {
-		t.Errorf("pendingRoot = %q, want the failed root", ws.connect.pendingRoot)
+	if ws.connect.target != "" || ws.connect.pendingRoot != "" {
+		t.Errorf("target=%q pending=%q, want empty manual connect", ws.connect.target, ws.connect.pendingRoot)
 	}
 }
 
-// 提醒模态取消（按钮/Esc/点背景同路）关 tab：恢复失败的 tab 留着只会
-// 重复失败；关最后一个 tab 回选择态（closeTab 既有语义）。
-func TestRestoreRemoteFailCancelClosesTab(t *testing.T) {
+// 提醒模态取消（按钮/Esc/点背景同路）只收起模态：恢复的 tab 留在 work
+// 空状态，保留名字与会话，不关闭也不落回选择页。
+func TestRestoreRemoteFailCancelKeepsEmptyState(t *testing.T) {
 	a := newApplication(t.TempDir())
 	ws := a.newTabWorkspace()
-	ws.root = "ssh://u@h:2222/srv/proj"
+	ws.root = "ssh://u@h/C:/Users/proj"
 	ws.setMode("work")
 	a.tabs = []*workspace{ws}
 	a.active = 0
-	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
-		return nil, errors.New("connection refused")
-	}
+	ws.holdRestoredRemote(nil, ws.root)
+	ws.restoreFailModal(errors.New("远程路径仅支持 POSIX"))
 	tt := ui.NewTester(func() {
 		ui.DynamicOn(ws.rev.Get, func(int) { ws.view() })
 	}, 1180, 800)
 	tt.Frame()
-
-	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
-	tt.Frame()
 	if ws.restoreFail == nil {
-		t.Fatal("want restore fail modal after dial failure")
+		t.Fatal("want restore fail modal")
 	}
 
 	if err := tt.Click("取消"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	tt.Frame()
 	if ws.restoreFail != nil {
 		t.Error("fail modal state should clear on 取消")
 	}
-	if !ws.closed {
-		t.Error("workspace should be shut down with its tab")
+	if ws.closed {
+		t.Error("workspace must stay open after cancel")
 	}
-	if len(a.tabs) != 1 || a.tabs[0].mode != "pick" {
-		t.Fatalf("tabs = %d mode %q, want fresh pick tab after closing last one",
-			len(a.tabs), a.tabs[len(a.tabs)-1].mode)
+	if len(a.tabs) != 1 || a.tabs[0] != ws || ws.mode != "work" || ws.tabTitle() != "proj" {
+		t.Fatalf("after cancel: tabs=%d mode=%q title=%q, want same work tab",
+			len(a.tabs), ws.mode, ws.tabTitle())
 	}
-}
-
-// setReconnectDelays 注入短退避序列；测试结束后复原。
-func setReconnectDelays(t *testing.T, delays ...time.Duration) {
-	t.Helper()
-	old := reconnectDelays
-	reconnectDelays = delays
-	t.Cleanup(func() { reconnectDelays = old })
+	if ws.conn != connDisconnected || !tt.HasText("连接已断开") {
+		t.Fatalf("conn=%v texts=%q, want disconnect empty state", ws.conn, tt.Texts())
+	}
+	if tt.HasText("选择目录…") {
+		t.Fatal("cancel must not fall back to picker")
+	}
+	ws.shutdown()
 }
 
 // remoteWorkFixture 构造一个已在远程工作态的 workspace（假连接、根
@@ -1210,9 +1199,9 @@ func remoteWorkFixture(t *testing.T) (*workspace, *fakeFS, []git.Repo, []git.Cha
 	return ws, f, ws.repos, ws.changes
 }
 
-// 断链后自动重连成功：同根落地，模型与打开会话保留，轮询恢复。
-func TestRemoteDisconnectAutoReconnect(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond, time.Millisecond)
+// 断线不自动重连：保持断线态、模型与打开会话；用户点击重新连接后才拨号，
+// 成功后同根落地保留会话并重启轮询。
+func TestRemoteDisconnectStaysUntilManualReconnect(t *testing.T) {
 	ws, oldConn, repos, changes := remoteWorkFixture(t)
 	ws.openFile("ssh://u@h:2222/srv/proj/a.txt")
 	if ws.dirs.file == nil || ws.dirs.file.kind != "text" {
@@ -1233,8 +1222,29 @@ func TestRemoteDisconnectAutoReconnect(t *testing.T) {
 
 	ws.handleRemoteDisconnect(ws.root, oldConn)
 
+	if dials != 0 {
+		t.Fatalf("dials = %d, want 0 before user clicks reconnect", dials)
+	}
+	if ws.conn != connDisconnected {
+		t.Errorf("conn = %v, want disconnected", ws.conn)
+	}
+	if ws.fs != fsx.FS(oldConn) || oldConn.closes != 0 {
+		t.Errorf("connection should stay put until manual reconnect (fs=%T closes=%d)", ws.fs, oldConn.closes)
+	}
+	if ws.pollCancel != nil {
+		t.Error("poll should stop while disconnected")
+	}
+	if !slices.Equal(ws.repos, repos) || !slices.Equal(ws.changes, changes) {
+		t.Errorf("model = %v/%v, want preserved while disconnected", ws.repos, ws.changes)
+	}
+	if ws.dirs.file == nil || ws.dirs.file.content != "v1\n" {
+		t.Fatalf("file session should stay intact while disconnected: %+v", ws.dirs.file)
+	}
+
+	ws.reconnectManually()
+
 	if dials != 1 {
-		t.Fatalf("dials = %d, want 1 auto reconnect", dials)
+		t.Fatalf("dials = %d, want 1 after manual reconnect", dials)
 	}
 	if ws.conn.down() {
 		t.Errorf("reconnecting = %v disconnected = %v, want settled work state", ws.conn == connReconnecting, ws.conn == connDisconnected)
@@ -1271,10 +1281,9 @@ func TestRemoteDisconnectAutoReconnect(t *testing.T) {
 	}
 }
 
-// 自动重连连续失败：用尽退避后落显式断线态，不弹错误弹窗，空态给出
-// 重连入口；手动重连再跑一轮。
-func TestRemoteDisconnectRetriesExhausted(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond, time.Millisecond)
+// 手动重连失败回落显式断线态：不弹错误弹窗、不自动重试，模型与空态
+// 重连入口保留；用户再次点击成功后才恢复。
+func TestRemoteDisconnectManualReconnectFailureStaysDisconnected(t *testing.T) {
 	ws, conn, repos, _ := remoteWorkFixture(t)
 	var dials int
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
@@ -1287,11 +1296,11 @@ func TestRemoteDisconnectRetriesExhausted(t *testing.T) {
 	ws.handleRemoteDisconnect(ws.root, conn)
 	tt.Frame()
 
-	if dials != 2 {
-		t.Fatalf("dials = %d, want all delays attempted", dials)
+	if dials != 0 {
+		t.Fatalf("dials = %d, want no auto reconnect", dials)
 	}
-	if !ws.conn.down() || ws.conn != connDisconnected {
-		t.Fatalf("state = reconnecting %v disconnected %v, want disconnected", ws.conn == connReconnecting, ws.conn == connDisconnected)
+	if ws.conn != connDisconnected {
+		t.Fatalf("conn = %v, want disconnected", ws.conn)
 	}
 	// 断线不弹死端错误：失败由断线态空态呈现
 	if ws.errOpen || ws.err != nil {
@@ -1308,17 +1317,32 @@ func TestRemoteDisconnectRetriesExhausted(t *testing.T) {
 		t.Error("disconnected empty state should offer reconnect")
 	}
 
-	// 手动重连：密钥可达远程直接再跑一轮
-	dials = 0
+	// 手动重连失败：留在断线态，不自动重试，仍可再次点击
+	ws.reconnectManually()
+	if dials != 1 {
+		t.Fatalf("manual dials = %d, want 1", dials)
+	}
+	if ws.conn != connDisconnected {
+		t.Fatalf("conn = %v, want disconnected after failed manual reconnect", ws.conn)
+	}
+	if ws.errOpen || ws.err != nil {
+		t.Errorf("manual failure should not pop a dialog: %+v", ws.err)
+	}
+	tt.Frame()
+	if !tt.HasText("重新连接") {
+		t.Error("disconnected empty state should still offer reconnect after failure")
+	}
+
+	// 再次手动重连成功
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
 		dials++
 		return &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}}, nil
 	}
 	ws.reconnectManually()
-	if dials != 1 {
-		t.Fatalf("manual dials = %d, want 1", dials)
+	if dials != 2 {
+		t.Fatalf("manual dials = %d, want 2", dials)
 	}
-	if ws.conn == connDisconnected {
+	if ws.conn.down() {
 		t.Error("manual reconnect success should clear disconnected")
 	}
 }
@@ -1326,7 +1350,6 @@ func TestRemoteDisconnectRetriesExhausted(t *testing.T) {
 // 密码档案断线：不自动拨号（密码永不缓存），直接落断线态；手动重连开
 // 预填当前根的密码模态。
 func TestRemoteDisconnectPasswordProfile(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond)
 	ws, conn, _, _ := remoteWorkFixture(t)
 	ws.rememberSSHServer(&fsx.Remote{User: "u", Host: "h", Port: 2222}, store.SSHAuthPassword)
 	var dials int
@@ -1404,7 +1427,7 @@ func TestRemoteReconnectStaleTargetDiscarded(t *testing.T) {
 
 	// 目标路径不同（用户已在同一远程上换了根）
 	otherPath := &fakeFS{home: "/home/u"}
-	ws.applyReconnect(gen, 0, ws.remote, "/another/path", otherPath, nil)
+	ws.applyReconnect(gen, ws.remote, "/another/path", otherPath, nil, 0)
 	if otherPath.closes != 1 {
 		t.Errorf("path-mismatch conn closes = %d, want 1", otherPath.closes)
 	}
@@ -1414,7 +1437,7 @@ func TestRemoteReconnectStaleTargetDiscarded(t *testing.T) {
 
 	// 目标远程不同（用户切到了另一台服务器）
 	otherRemote := &fakeFS{home: "/home/u"}
-	ws.applyReconnect(gen, 0, &fsx.Remote{User: "u", Host: "other", Port: 2222}, ws.pureRoot(), otherRemote, nil)
+	ws.applyReconnect(gen, &fsx.Remote{User: "u", Host: "other", Port: 2222}, ws.pureRoot(), otherRemote, nil, 0)
 	if otherRemote.closes != 1 {
 		t.Errorf("remote-mismatch conn closes = %d, want 1", otherRemote.closes)
 	}
@@ -1424,7 +1447,7 @@ func TestRemoteReconnectStaleTargetDiscarded(t *testing.T) {
 	// 世代推进后迟到的成功同样作废
 	newer := &fakeFS{home: "/home/u"}
 	ws.reconnectGen++
-	ws.applyReconnect(gen, 0, ws.remote, ws.pureRoot(), newer, nil)
+	ws.applyReconnect(gen, ws.remote, ws.pureRoot(), newer, nil, 0)
 	if newer.closes != 1 {
 		t.Errorf("stale-gen conn closes = %d, want 1", newer.closes)
 	}
@@ -1484,9 +1507,8 @@ func TestStaleDirLoadDiscardedAfterReconnect(t *testing.T) {
 	_ = oldConn
 }
 
-// 换成本地根后迟到的自动重连结果作废（换根推进世代）。
+// 换成本地根后迟到的手动重连结果作废（换根推进世代）。
 func TestRemoteReconnectAfterLocalRootDiscarded(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond)
 	ws, conn, _, _ := remoteWorkFixture(t)
 	stale := &fakeFS{home: "/home/u"}
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return stale, nil }
@@ -1494,7 +1516,7 @@ func TestRemoteReconnectAfterLocalRootDiscarded(t *testing.T) {
 	root := ws.root
 
 	ws.enterLocalRoot("/tmp/local")
-	ws.applyReconnect(gen, 0, &fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj", stale, nil)
+	ws.applyReconnect(gen, &fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj", stale, nil, 0)
 
 	if stale.closes != 1 {
 		t.Errorf("stale conn closes = %d, want 1", stale.closes)
@@ -1654,40 +1676,85 @@ func TestFirstDiffOpenFailureStates(t *testing.T) {
 	}
 }
 
-// 打开着文件时断线：顶栏徽标可见（主区仍显示上一版内容，不能只靠空态）。
-func TestRemoteDisconnectTopBarBadge(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond)
+// 打开着文件时断线：顶栏不再重复断线徽标，打开内容保留（无空态时刷新仍
+// 可重连）。
+func TestRemoteDisconnectOpenFileStaysWithoutTopBarBadge(t *testing.T) {
 	ws, conn, _, _ := remoteWorkFixture(t)
 	ws.openFile("ssh://u@h:2222/srv/proj/a.txt")
-	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
-		return nil, errors.New("connection refused")
-	}
 	tt := newWorkspaceTester(ws, 1180, 800)
 	tt.Frame()
 
 	ws.handleRemoteDisconnect(ws.root, conn)
 	tt.Frame()
 
-	if !tt.HasText("连接已断开") {
-		t.Error("top bar badge should show disconnect while a file stays open")
+	if ws.conn != connDisconnected {
+		t.Errorf("conn = %v, want disconnected", ws.conn)
+	}
+	if tt.HasText("连接已断开") {
+		t.Error("top bar/empty state should not duplicate disconnect while file content stays open")
 	}
 	if ws.dirs.file == nil {
 		t.Error("open file should be preserved during disconnect")
 	}
 }
 
+// 断线时只在主区空态保留连接提示与重新连接入口：左侧 diff/目录栏走
+// 普通空态（无仓库/无改动/空目录），顶栏不再重复断线或重连徽标。
+func TestRemoteDisconnectOnlyMainShowsReconnect(t *testing.T) {
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = "ssh://u@h:2222/srv/proj"
+	ws.remote = &fsx.Remote{User: "u", Host: "h", Port: 2222}
+	ws.conn = connDisconnected
+	ws.bumpConnState()
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasExactText("连接已断开") || !tt.HasText("重新连接") {
+		t.Fatalf("main empty state should offer reconnect: %q", tt.Texts())
+	}
+	if !tt.HasText("没有找到 git 仓库") {
+		t.Fatalf("left diff pane should show its normal empty state: %q", tt.Texts())
+	}
+	if n := countExactText(tt, "连接已断开"); n != 1 {
+		t.Fatalf("disconnect prompt shown %d times, want only main center once: %q", n, tt.Texts())
+	}
+
+	ws.setLeftView(leftViewFiles)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasExactText("空目录") {
+		t.Fatalf("left dir pane should show its normal empty state: %q", tt.Texts())
+	}
+	if tt.HasText("连接远程中…") {
+		t.Fatalf("dir pane should not show connection state prompt: %q", tt.Texts())
+	}
+	if n := countExactText(tt, "连接已断开"); n != 1 {
+		t.Fatalf("disconnect prompt shown %d times after dir switch, want only main center once: %q", n, tt.Texts())
+	}
+}
+
+func countExactText(tt *ui.Tester, want string) int {
+	n := 0
+	for _, s := range tt.Texts() {
+		if s == want {
+			n++
+		}
+	}
+	return n
+}
+
 // 失活信号经主线程队列投递到 handleRemoteDisconnect（生产路径的接线）：
-// 信号触发 → 入队 → 排干后进入重连。
+// 信号触发 → 入队 → 排干后落断线态，不自动拨号。
 func TestWatchRemoteDonePostsDisconnect(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond)
 	q := &testQueue{}
 	ws, conn, _, _ := remoteWorkFixture(t)
 	ws.post = q.post
-	newConn := &fakeFS{home: "/home/u", done: make(chan struct{}), dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}}
-	dialed := make(chan struct{}, 1)
+	var dials int
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
-		dialed <- struct{}{}
-		return newConn, nil
+		dials++
+		return nil, errors.New("must not auto dial")
 	}
 	ws.watchRemoteDone()
 
@@ -1699,19 +1766,15 @@ func TestWatchRemoteDonePostsDisconnect(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// 队列接线：失活 → handleRemoteDisconnect 入队；重连结果经同一条队列
-	// 回主线程落地。反复排干直到新连接落地（dial 在后台 goroutine 执行）。
-	for ws.fs != fsx.FS(newConn) {
-		if time.Now().After(deadline) {
-			t.Fatalf("reconnect should land via the main queue, fs = %T", ws.fs)
-		}
-		q.drain()
-		time.Sleep(time.Millisecond)
+	q.drain()
+	if ws.conn != connDisconnected {
+		t.Fatalf("conn = %v, want disconnected after queued disconnect", ws.conn)
 	}
-	select {
-	case <-dialed:
-	default:
-		t.Fatal("reconnect dial should have run")
+	if dials != 0 {
+		t.Fatalf("dials = %d, want no auto reconnect", dials)
+	}
+	if ws.fs != fsx.FS(conn) {
+		t.Error("connection should stay until user clicks reconnect")
 	}
 }
 
@@ -1742,19 +1805,18 @@ func TestDisconnectSuppressesHistoryRefresh(t *testing.T) {
 	}
 }
 
-// SFTP 终态失活（fsx.IsConnLost）在读失败落地时立即按断线处理并触发重连，
-// 不等 keepalive 判死。
-func TestSFTPConnLostTriggersImmediateReconnect(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond)
+// SFTP 终态失活（fsx.IsConnLost）在读失败落地时立即落断线态（等待用户
+// 点击重新连接），不等 keepalive 判死。
+func TestSFTPConnLostTriggersImmediateDisconnect(t *testing.T) {
 	ws, oldConn, repos, _ := remoteWorkFixture(t)
 	// 模拟半开：连接还在（Done 未触发），SFTP 层已判终态失活
 	oldConn.fileErrs = map[string]error{"/srv/proj/a.txt": fmt.Errorf("read /srv/proj/a.txt: %w", sftp.ErrSSHFxConnectionLost)}
 	ws.openFile("ssh://u@h:2222/srv/proj/a.txt")
-	if ws.conn == connIdle {
-		t.Fatal("SFTP connection-lost read failure should immediately enter reconnect")
+	if ws.conn != connDisconnected {
+		t.Fatalf("conn = %v, want immediate disconnected state", ws.conn)
 	}
 	if !slices.Equal(ws.repos, repos) {
-		t.Error("model should stay put during reconnect")
+		t.Error("model should stay put while disconnected")
 	}
 	_ = oldConn
 }
@@ -1796,10 +1858,9 @@ func TestStaleFileReadDiscardedAfterReconnect(t *testing.T) {
 	}
 }
 
-// 重连中的可见状态与轮询短路：从失活入口驱动（不手写状态），重连结果
-// 经主线程队列落地前处于 connReconnecting。
+// 手动重连中的可见状态与轮询短路：断线后保持断线态，点击重连进入
+// connReconnecting；拨号结果经主线程队列落地前保持该状态。
 func TestRemoteReconnectingStateVisible(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond)
 	q := &testQueue{}
 	ws, oldConn, _, _ := remoteWorkFixture(t)
 	ws.openFile("ssh://u@h:2222/srv/proj/a.txt") // post 尚未接管：同步打开
@@ -1818,13 +1879,18 @@ func TestRemoteReconnectingStateVisible(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	ws.handleRemoteDisconnect(ws.root, oldConn)
 	tt.Frame()
+	if ws.conn != connDisconnected {
+		t.Fatalf("conn = %v, want disconnected before manual reconnect", ws.conn)
+	}
 
+	ws.reconnectManually()
+	tt.Frame()
 	if ws.conn != connReconnecting {
 		t.Fatalf("conn = %v, want reconnecting while the dial is in flight", ws.conn)
 	}
-	// 内容区空态只留 spinner，文字由顶栏徽标唯一承担
-	if !tt.HasText("重连中…") {
-		t.Error("top bar badge should show 重连中… while reconnecting")
+	// 顶栏不再重复连接状态；重连中主区空态只留 spinner
+	if tt.HasText("重连中…") {
+		t.Error("top bar reconnect status should be removed")
 	}
 	// 轮询短路：重连中不发起任何读取（后端起一次重读会让读计数增长）
 	dirsBefore, filesBefore := oldConn.dirReads, oldConn.fileReads
@@ -1848,9 +1914,8 @@ func TestRemoteReconnectingStateVisible(t *testing.T) {
 	}
 }
 
-// 断线态下点顶栏刷新 = 重新连接（用户决策）：密钥档案立即重试。
+// 断线态下点顶栏刷新 = 手动重新连接：密钥档案立即拨号（失败留断线态）。
 func TestRefreshWhenDisconnectedTriggersReconnect(t *testing.T) {
-	setReconnectDelays(t, time.Millisecond)
 	ws, oldConn, _, _ := remoteWorkFixture(t)
 	newConn := &fakeFS{home: "/home/u", done: make(chan struct{}), dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}},
 		files: map[string][]byte{"/srv/proj/a.txt": []byte("v1\n")}}
@@ -1909,7 +1974,7 @@ func TestFirstFileOpenFailureClosesSession(t *testing.T) {
 }
 
 // 断线中首次打开失败：保持加载态（等重连后的重读接管），不弹窗；主区
-// 保持加载态不弹错，顶栏徽标显示重连中。
+// 保持加载态不弹错，顶栏不再重复连接状态提示。
 func TestFirstFileOpenFailureDuringDisconnect(t *testing.T) {
 	ws, _, _, _ := remoteWorkFixture(t)
 	ws.dirs.file = &fileView{abs: "ssh://u@h:2222/srv/proj/a.txt", loading: true, focusPending: true}
@@ -1925,7 +1990,7 @@ func TestFirstFileOpenFailureDuringDisconnect(t *testing.T) {
 	tt := newWorkspaceTester(ws, 1180, 800)
 	ws.bumpMain()
 	tt.Frame()
-	if !tt.HasText("重连中…") {
-		t.Error("top bar badge should show 重连中… instead of a stuck spinner")
+	if tt.HasText("重连中…") {
+		t.Error("top bar reconnect status should be removed")
 	}
 }

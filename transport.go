@@ -126,7 +126,7 @@ func (ws *workspace) chooseDirConnected(spec string, fs fsx.FS) {
 
 // enterLocalRoot 进入本地工作区根（原 chooseDir 本地行为）。换到本地根
 // 同时收掉远程断线/重连状态：在途重连结果按世代作废（applyReconnect 的
-// 目标守卫也会拦，这里推进世代让下一轮退避直接停）。
+// 目标守卫也会拦，这里推进世代让迟到结果直接丢弃）。
 func (ws *workspace) enterLocalRoot(path string) {
 	ws.fs = fsx.NewLocal()
 	ws.remote = nil
@@ -181,23 +181,14 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 			return
 		}
 		ws.connecting = false
-		restore := ws.restoreDial
-		ws.restoreDial = false
 		attrs := []any{"host_id", hostID(remote), "port", remote.Port, "auth", auth,
-			"restore", restore, "duration_ms", time.Since(start).Milliseconds()}
+			"duration_ms", time.Since(start).Milliseconds()}
 		if r.err != nil {
 			logConnectFailure(remote, r.err, attrs...)
-			ws.setMode("pick")
-			ws.loadRecent()
-			if restore {
-				// 恢复失败的出口：提醒模态（重连/取消关 tab）。恢复的
-				// tab 没有选择页上下文，直接弹重连框缺少失败原因的显式
-				// 交代，用户也无法「先看看错误再决定」
-				ws.restoreFailModal(remote, path, r.err)
-				return
-			}
 			// 重连失败不给死端错误弹窗：回选择态并直接开连接模态（目标
 			// 预填、错误行内显示），密码型远程输入密码即可直接进入目标根
+			ws.setMode("pick")
+			ws.loadRecent()
 			ws.retryRemoteConnect(remote, path, r.err)
 			return
 		}
@@ -207,38 +198,44 @@ func (ws *workspace) dialAndEnter(remote *fsx.Remote, path string, password stri
 	})
 }
 
-// restoreRemoteRoot 是重启恢复入口：与选择页入口同一建连管线，失败的
-// 出口不同（提醒模态，取消关 tab）；密码档案不先拨密钥，直接回选择态并
-// 弹出预填目标的密码模态（成功后 pendingRoot 续接目标根）。
+// restoreRemoteRoot 是重启恢复入口：不自动拨号、不自动弹认证/失败模态，
+// 远程 tab 先停在 work 断线空状态（根目录名与会话保留），等用户点「重新
+// 连接」或顶栏刷新后再建连/认证。
 func (ws *workspace) restoreRemoteRoot(remote *fsx.Remote, path string) {
-	if sv, ok := ws.findSSHServer(remote); ok && sv.Auth == store.SSHAuthPassword {
-		ws.setMode("pick")
-		ws.loadRecent()
-		ws.openPasswordPrompt(remote, remote.EncodeRoot(path))
-		return
-	}
-	ws.restoreDial = true
-	ws.dialAndEnter(remote, path, "")
+	ws.holdRestoredRemote(remote, remote.EncodeRoot(path))
 }
 
-// restoreFailInfo 是恢复失败提醒模态的状态：err 展示原因，也供重连按钮
-// 原样转交 retryRemoteConnect（未知主机指纹等类型化错误依赖它）；remote
-// 为 nil 表示根规格无法解析，重连只能手输目标。
+// holdRestoredRemote 让重启恢复的远程 tab 在认证/建连完成前保持 work 态：
+// 顶部 tab 沿用根目录名、会话继续持久化；连接不可用显示空状态，顶栏刷新
+// 可按档案重新拉起认证/重连。
+func (ws *workspace) holdRestoredRemote(remote *fsx.Remote, root string) {
+	if root != "" {
+		ws.root = root
+	}
+	ws.remote = remote
+	ws.connecting = false
+	ws.conn = connDisconnected
+	ws.setMode("work")
+	if ws.app != nil {
+		ws.app.syncTitle()
+	}
+	ws.bumpConnState()
+}
+
+// restoreFailInfo 是根规格无法解析时提醒模态的状态。
 type restoreFailInfo struct {
-	remote *fsx.Remote
-	path   string
-	err    error
+	err error
 }
 
 // restoreFailModal 记录恢复失败并弹提醒模态。
-func (ws *workspace) restoreFailModal(remote *fsx.Remote, path string, err error) {
-	ws.restoreFail = &restoreFailInfo{remote: remote, path: path, err: err}
+func (ws *workspace) restoreFailModal(err error) {
+	ws.restoreFail = &restoreFailInfo{err: err}
 	bumpSig(&ws.restoreFailRev)
 }
 
-// restoreFailDialog 挂载恢复失败提醒模态：[重连] 转连接模态（类型化错误
-// 原样转交，未知主机指纹等确认流程不断），[取消]/Esc/点背景关 tab——
-// 恢复失败的工作区留在 tab 列表里只会重复失败。
+// restoreFailDialog 挂载根规格无法解析的提醒模态：[重连] 打开手动连接
+// 模态，[取消]/Esc/点背景收起模态——恢复的 tab 保持 work 空状态（名字/
+// 会话保留），可稍后再点重连。
 func restoreFailDialog(ws *workspace) {
 	ui.DynamicOn(ws.restoreFailRev.Get, func(int) {
 		f := ws.restoreFail
@@ -250,9 +247,7 @@ func restoreFailDialog(ws *workspace) {
 		ui.Watch(open.Get, func(v, _ bool) {
 			if !v && ws.restoreFail != nil {
 				ws.restoreFail = nil
-				if ws.app != nil {
-					ws.app.closeTabOf(ws)
-				}
+				bumpSig(&ws.restoreFailRev)
 			}
 		})
 		showDialog(open, dialogOptions{
@@ -269,10 +264,6 @@ func restoreFailDialog(ws *workspace) {
 				ui.PrimaryButton("重连").OnClick(func() {
 					ws.restoreFail = nil
 					bumpSig(&ws.restoreFailRev)
-					if f.remote != nil {
-						ws.retryRemoteConnect(f.remote, f.path, f.err)
-						return
-					}
 					ws.openConnect()
 				})
 			},
@@ -341,97 +332,80 @@ func (ws *workspace) noteTransportFailure(err error) bool {
 	return false
 }
 
-// reconnectDelays 是自动重连的指数退避序列；用尽落显式断线态等手动。
-// 包级变量供测试注入短间隔。
-var reconnectDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute}
-
-// connectResult 是一次重连管线的后台结果。
+// connectResult 是一次手动重连拨号的后台结果。
 type connectResult struct {
 	conn fsx.FS
 	err  error
 }
 
 // handleRemoteDisconnect 是连接失活的统一入口（经 post 回主线程调用）：
-// 守卫（tab 已关 / 连接已被替换 / 非工作态）后停轮询、进重连管线。
-// 密码档案没有可自动重放的凭据（密码永不缓存），直接落显式断线态，
-// 由手动重连开密码模态；密钥可达远程自动重连。
+// 守卫（tab 已关 / 连接已被替换 / 非工作态）后停轮询，直接落显式断线态，
+// 不自动重连——等用户在空态点击「重新连接」或顶栏刷新后再尝试。
 func (ws *workspace) handleRemoteDisconnect(root string, conn fsx.FS) {
 	if ws.closed || ws.mode != "work" || ws.root != root || ws.fs != conn {
 		return // tab 已关/已换根/连接已被替换：本次失活通知过期
 	}
 	if ws.conn.down() {
-		return // 重连已在途或已放弃：不重复进入
+		return // 已处于断线/重连状态：不重复进入
 	}
-	logWarn("transport", "remote.disconnect", "远程连接失活", "host_id", hostID(ws.remote), "port", ws.remote.Port)
+	logWarn("transport", "remote.disconnect", "远程连接失活，等待手动重连",
+		"host_id", hostID(ws.remote), "port", ws.remote.Port)
 	ws.stopPoll()
 	if sv, ok := ws.findSSHServer(ws.remote); ok && sv.Auth == store.SSHAuthPassword {
 		logInfo("transport", "remote.disconnect.need_password", "密码档案断线，等待手动重连",
 			"host_id", hostID(ws.remote), "port", ws.remote.Port)
-		ws.conn = connDisconnected
-		ws.bumpConnState()
-		return
 	}
-	ws.startReconnect(0)
+	ws.conn = connDisconnected
+	ws.bumpConnState()
 }
 
-// startReconnect 进入自动重连管线：置 connReconnecting（界面进「重连中」
-// 态，轮询错误静默），按 reconnectDelays[attempt] 退避后后台建连。attempt
-// 用尽落 connDisconnected 等手动重连。密钥可达远程的自动重连（密码永不缓存，
-// 密码型远程由档案分流直接开密码模态，不走这里）。
-func (ws *workspace) startReconnect(attempt int) {
-	if attempt >= len(reconnectDelays) {
-		logError("transport", "remote.reconnect.exhausted", "自动重连失败，等待手动重连",
-			"host_id", hostID(ws.remote), "port", ws.remote.Port, "attempts", len(reconnectDelays))
-		ws.conn = connDisconnected
-		ws.bumpConnState()
-		return
-	}
+// dialReconnect 发起一次用户触发的重连拨号（密钥档案）：置 connReconnecting
+// （主区空态 spinner、轮询短路），后台拨号落地由 applyReconnect 收尾。失败
+// 回到显式断线态等用户再次点击，不自动重试。
+func (ws *workspace) dialReconnect(remote *fsx.Remote, path string) {
+	ws.reconnectGen++
+	gen := ws.reconnectGen
 	ws.conn = connReconnecting
 	ws.bumpConnState()
-	remote := ws.remote
-	path := ws.pureRoot()
-	delay := reconnectDelays[attempt]
-	gen := ws.reconnectGen
-	logInfo("transport", "remote.reconnect.start", "自动重连", "host_id", hostID(remote), "port", remote.Port,
-		"attempt", attempt+1, "delay_ms", delay.Milliseconds())
 	dial := ws.dialRemote
 	if dial == nil {
 		dial = defaultDialRemote
 	}
-	if ws.post == nil {
-		// headless：同步执行退避后的建连与落地，测试断言无竞态
-		time.Sleep(delay)
-		conn, err := dial(remote, "", false)
-		ws.applyReconnect(gen, attempt, remote, path, conn, err)
-		return
-	}
+	start := time.Now()
+	logInfo("transport", "remote.reconnect.start", "手动重连", "host_id", hostID(remote), "port", remote.Port)
 	loadAsync(ws, func() connectResult {
-		time.Sleep(delay)
 		conn, err := dial(remote, "", false)
 		return connectResult{conn: conn, err: err}
 	}, func(r connectResult) {
-		ws.applyReconnect(gen, attempt, remote, path, r.conn, r.err)
+		ws.applyReconnect(gen, remote, path, r.conn, r.err, time.Since(start).Milliseconds())
 	})
 }
 
-// applyReconnect 落地一次重连尝试。世代守卫：期间 tab 关闭、用户换根或
-// 手动重连启动（gen 推进）时，迟到的结果作废并显式关闭连接。目标守卫：
-// 目标根/远程与发起时不一致（换成本地根或另一个远程）同样作废——否则
-// 迟到连接会被挂到已经不属于它的工作区上。成功经 resumeRemoteRoot 同根
-// 落地（会话保留）；失败退避后下一轮或落断线态。
-func (ws *workspace) applyReconnect(gen, attempt int, remote *fsx.Remote, path string, conn fsx.FS, err error) {
+// applyReconnect 落地一次手动重连结果。世代守卫：期间 tab 关闭、用户换根或
+// 再次触发重连（gen 推进）时迟到结果作废并显式关闭连接；目标守卫：目标根/
+// 远程与发起时不一致同样作废。成功经 resumeRemoteRoot 同根落地保留会话，
+// 首次连接（transportGen=0）走 applyRemoteRoot 重置根状态；失败回落显式
+// 断线态等用户再次点击。
+func (ws *workspace) applyReconnect(gen int, remote *fsx.Remote, path string, conn fsx.FS, err error, durationMs int64) {
 	if ws.closed || gen != ws.reconnectGen ||
 		ws.remote == nil || !sameRemote(ws.remote, remote) || ws.pureRoot() != path {
 		discardDialConn(conn)
 		return
 	}
-	attrs := []any{"host_id", hostID(remote), "port", remote.Port, "attempt", attempt + 1}
+	attrs := []any{"host_id", hostID(remote), "port", remote.Port, "duration_ms", durationMs}
 	if err != nil {
 		logConnectFailure(remote, err, attrs...)
-		ws.startReconnect(attempt + 1)
+		ws.conn = connDisconnected
+		ws.bumpConnState()
 		return
 	}
-	logInfo("transport", "remote.reconnect.ok", "自动重连成功", attrs...)
+	logInfo("transport", "remote.reconnect.ok", "手动重连成功", attrs...)
+	if ws.transportGen == 0 {
+		// 重启恢复的 tab 从未连过：按首次进入根落地，清掉重启等待期间
+		// 可能碰过的目录/模型状态
+		ws.applyRemoteRoot(remote, path, conn)
+		return
+	}
 	ws.resumeRemoteRoot(remote, path, conn)
 }
 
@@ -467,7 +441,7 @@ func (ws *workspace) resumeRemoteRoot(remote *fsx.Remote, path string, conn fsx.
 		ws.reloadOpenFile()
 	}
 	if ws.dirViewVisible() {
-		ws.reloadDirs(ws.dirReloadTargets(ws.root))
+		ws.ensureDirView()
 	}
 	// 断线期间卡片的分支状态读失败会留下错误态：标记过期，渲染帧补读。
 	ws.projects.statusStale = true
@@ -496,19 +470,24 @@ func (ws *workspace) watchRemoteDone() {
 	}()
 }
 
-// reconnectManually 是断线态的手动重连入口：密钥档案直接跑一轮自动重连
-// （退避从 0 开始）；密码档案开预填当前根的密码模态，成功经 pendingRoot
-// 续接进同根（resumeRemoteRoot 语义，见 connectRemote 的落地分支）。
+// reconnectManually 是断线态的手动重连入口：密钥档案立即发起一次拨号
+// （失败留断线态等用户再点）；密码档案开预填当前根的密码模态，成功经
+// pendingRoot 续接进同根（resumeRemoteRoot 语义，见 connectRemote 的落地
+// 分支）；根规格无法解析的恢复 tab 没有目标，转为手动连接模态。
 func (ws *workspace) reconnectManually() {
 	if ws.conn != connDisconnected {
+		return
+	}
+	if ws.remote == nil {
+		// 根规格无法解析的恢复 tab 没有可重连目标：重新打开手动连接
+		ws.openConnect()
 		return
 	}
 	if sv, ok := ws.findSSHServer(ws.remote); ok && sv.Auth == store.SSHAuthPassword {
 		ws.openPasswordPrompt(ws.remote, ws.root)
 		return
 	}
-	ws.reconnectGen++
-	ws.startReconnect(0)
+	ws.dialReconnect(ws.remote, ws.pureRoot())
 }
 
 // applyRemoteRoot 落地远程连接并进工作态。模型路径统一 ssh:// 规格
@@ -609,7 +588,7 @@ func sameRemote(a, b *fsx.Remote) bool {
 
 // rememberRoot 写最近列表（异步；headless 测试由 store 层单测覆盖）。
 func (ws *workspace) rememberRoot(spec string) {
-	if ws.app == nil {
+	if ws.app == nil || ws.post == nil {
 		return
 	}
 	go func() {

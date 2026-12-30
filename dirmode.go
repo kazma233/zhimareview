@@ -61,7 +61,7 @@ type dirLoadResult struct {
 // 失败的目录即使有旧缓存也重试：失败不覆盖缓存，但要让下一次扫描有机会恢复。
 // fs 在发起时捕获：后台 goroutine 不读 workspace 状态，连接切换不污染在途读取。
 func (ws *workspace) loadDir(abs string) {
-	if ws.dirCacheValid(abs) || ws.dirs.loading[abs] {
+	if ws.conn.down() || ws.dirCacheValid(abs) || ws.dirs.loading[abs] {
 		return
 	}
 	ws.dirs.loading[abs] = true
@@ -370,6 +370,9 @@ type dirReload struct {
 // 网络 I/O；落地按根对齐，期间换根的结果作废。目录内容没变的跳过，
 // 避免无变化的重绘。
 func (ws *workspace) reloadDirs(targets []string) {
+	if ws.conn.down() {
+		return
+	}
 	// 发起侧只取已缓存目录并捕获 fs 与传输路径（读 workspace 状态必须
 	// 在主线程；连接切换不污染在途读取）
 	var cached []string

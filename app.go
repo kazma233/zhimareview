@@ -208,15 +208,13 @@ func openAppWindow() {
 			ws.loadRecent()
 			continue
 		}
-		// 恢复入口按根规格分流：本地根走监听+扫描（原行为），远程根按档案
-		// 认证方式由 restoreRemoteRoot 分流（密钥自动建连；密码档案回选择态
-		// 直接弹密码模态，不落盘）；无法解析的远程根（Windows 盘符路径）与
-		// 密钥拨号失败同一提醒模态，重连只能手输目标
+		// 恢复入口按根规格分流：本地根走监听+扫描（原行为）；远程根只
+		// 恢复 tab 与断线空状态（不自动拨号/弹认证框，等用户点击重新连接
+		// 或刷新）；无法解析的远程根（Windows 盘符路径）弹提醒模态交代原因
 		remote, path, perr := parseRootSpec(ws.root)
 		if perr != nil {
-			ws.setMode("pick")
-			ws.loadRecent()
-			ws.restoreFailModal(nil, "", perr)
+			ws.holdRestoredRemote(nil, ws.root)
+			ws.restoreFailModal(perr)
 			continue
 		}
 		if remote == nil {
@@ -393,17 +391,6 @@ func (a *application) closeTab(i int) {
 }
 
 // tabChanged 是 tab 集合或激活项变化后的统一钩子：窗口标题与会话跟随。
-// closeTabOf 关闭 ws 所在的 tab：恢复失败的取消路径用（workspace 手里
-// 只有 app 句柄，没有自己的下标）。找不到（已关）不动。
-func (a *application) closeTabOf(ws *workspace) {
-	for i, t := range a.tabs {
-		if t == ws {
-			a.closeTab(i)
-			return
-		}
-	}
-}
-
 func (a *application) tabChanged() {
 	// 切走时关掉旧 tab 的错误弹窗并标记已读：切回来不再弹（红点也消失），
 	// 错误内容仍留在该 tab 上
