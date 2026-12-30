@@ -307,6 +307,7 @@ And 小文件保持原有内容不被截断
 | 诊断包交互 | `TestSettingsExportDiagnostics` |
 | 错误诊断 ID 只记一次 | `TestErrorDiagnosticIDLoggedOnceAndCopied` |
 | recordErr 记一次 | `TestRecordErrLogsUIError` |
+| 恢复失败日志 | `TestRestoreFailModalLogsEvent` |
 | 启动摘要/设置事件 | `TestInitAppLoggingWritesStartupAndSettings` |
 | SSH 连接失败脱敏 | `TestConnectFailureLogSanitized` |
 | 失败冷却/恢复 | `TestFailureTrackerCooldownAndRecovery` |

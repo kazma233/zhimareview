@@ -681,60 +681,54 @@ func TestRestorePasswordCancelKeepsTabAndRefreshReauth(t *testing.T) {
 		t.Fatalf("restore should show disconnect empty state, not picker: %q", tt.Texts())
 	}
 
+	// 刷新打开聚焦的密码模态，取消回空状态；再次刷新仍能重开。
+	for i := 0; i < 2; i++ {
+		if err := tt.Click("刷新"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+		if !ws.connect.open || ws.connect.pendingRoot != spec || ws.connect.auth != store.SSHAuthPassword {
+			t.Fatalf("round %d connect=%+v, want password modal opened by refresh", i, ws.connect)
+		}
+		if dials != 0 {
+			t.Fatalf("round %d dials = %d, want 0 before typing password", i, dials)
+		}
+		if !tt.Focused("密码") {
+			t.Fatalf("round %d password input should be focused: %v", i, tt.AccessAll())
+		}
+		if err := tt.Click("取消"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+		if ws.connect.open {
+			t.Fatalf("round %d connect modal should close on cancel", i)
+		}
+		if ws.mode != "work" || ws.tabTitle() != "Downloads" || ws.conn != connDisconnected {
+			t.Fatalf("round %d after cancel: mode=%q title=%q conn=%v, want work empty state",
+				i, ws.mode, ws.tabTitle(), ws.conn)
+		}
+		if _, ok := tt.AccessByRole(ui.RoleTab, "标签页 Downloads"); !ok {
+			t.Fatalf("round %d tab title lost after cancel: %v", i, tt.AccessAll())
+		}
+		if !tt.HasText("连接已断开") || tt.HasText("选择目录…") {
+			t.Fatalf("round %d cancel should leave disconnect empty state: %q", i, tt.Texts())
+		}
+		if sess := a.sessionState(); len(sess.Tabs) != 1 || sess.Tabs[0].Root != spec {
+			t.Fatalf("round %d session after cancel = %+v, want remote tab persisted", i, sess)
+		}
+	}
+
+	// 最后一次刷新后输入密码连接成功。
 	if err := tt.Click("刷新"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if !ws.connect.open || ws.connect.pendingRoot != spec || ws.connect.auth != store.SSHAuthPassword {
-		t.Fatalf("connect=%+v, want password modal opened by refresh", ws.connect)
+	if !ws.connect.open {
+		t.Fatal("connect modal should open for final password entry")
 	}
-	if dials != 0 {
-		t.Fatalf("dials = %d, want 0 before typing password", dials)
-	}
-	if !tt.Focused("密码") {
-		t.Fatalf("password input should be focused when password prompt opens: %v", tt.AccessAll())
-	}
-
-	if err := tt.Click("取消"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if ws.connect.open {
-		t.Fatal("connect modal should close on cancel")
-	}
-	if ws.mode != "work" || ws.tabTitle() != "Downloads" || ws.conn != connDisconnected {
-		t.Fatalf("after cancel: mode=%q title=%q conn=%v, want work empty state", ws.mode, ws.tabTitle(), ws.conn)
-	}
-	if _, ok := tt.AccessByRole(ui.RoleTab, "标签页 Downloads"); !ok {
-		t.Fatalf("tab title lost after cancel: %v", tt.AccessAll())
-	}
-	if !tt.HasText("连接已断开") {
-		t.Fatalf("cancel should leave the disconnect empty state: %q", tt.Texts())
-	}
-	if tt.HasText("选择目录…") {
-		t.Fatal("cancel must not fall back to picker")
-	}
-	if sess := a.sessionState(); len(sess.Tabs) != 1 || sess.Tabs[0].Root != spec {
-		t.Fatalf("session after cancel = %+v, want remote tab persisted", sess)
-	}
-
-	if err := tt.Click("刷新"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if !ws.connect.open || ws.connect.pendingRoot != spec || ws.connect.auth != store.SSHAuthPassword {
-		t.Fatalf("connect=%+v, want password modal reopened by refresh", ws.connect)
-	}
-	if dials != 0 {
-		t.Fatalf("dials = %d, want 0 before typing password again", dials)
-	}
-	if !tt.Focused("密码") {
-		t.Fatalf("password input should refocus when modal reopens: %v", tt.AccessAll())
-	}
-
 	ws.connect.pass = "pw"
 	ws.connectRemote()
 	tt.Frame()
@@ -746,9 +740,9 @@ func TestRestorePasswordCancelKeepsTabAndRefreshReauth(t *testing.T) {
 	ws.shutdown()
 }
 
-// 重启恢复密钥档案：不自动拨号，先保持 work 断线空状态；用户点重新连接
-// 后才以默认密钥建连进入目标根，无模态。
-func TestRestoreKeyProfileManualReconnect(t *testing.T) {
+// 重启恢复密钥档案：后台主动以默认密钥拨号一次，成功直接进入目标根，
+// 无模态。
+func TestRestoreKeyProfileAutoTriesOnce(t *testing.T) {
 	spec := "ssh://u@h:2222/srv/proj"
 	ws := newWorkspace(nil)
 	ws.localServers = []store.SSHServer{{User: "u", Host: "h", Port: 2222, Auth: store.SSHAuthKeys}}
@@ -764,17 +758,96 @@ func TestRestoreKeyProfileManualReconnect(t *testing.T) {
 		return f, nil
 	}
 	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
-	if dials != 0 || ws.mode != "work" || ws.conn != connDisconnected || ws.tabTitle() != "proj" {
-		t.Fatalf("after restore: dials=%d mode=%q conn=%v title=%q, want disconnected empty state",
-			dials, ws.mode, ws.conn, ws.tabTitle())
-	}
-	ws.reconnectManually()
 	if dials != 1 || pass != "" || trust {
-		t.Errorf("manual reconnect dials=%d pass=%q trust=%v, want one key dial", dials, pass, trust)
+		t.Errorf("restore dials=%d pass=%q trust=%v, want one key dial", dials, pass, trust)
 	}
 	if ws.mode != "work" || ws.root != spec || ws.connect.open || ws.restoreFail != nil || ws.conn.down() {
-		t.Fatalf("mode=%q root=%q connect=%v restoreFail=%v conn=%v, want work after manual reconnect",
+		t.Fatalf("mode=%q root=%q connect=%v restoreFail=%v conn=%v, want work after restore dial",
 			ws.mode, ws.root, ws.connect.open, ws.restoreFail, ws.conn)
+	}
+}
+
+// 重启恢复密钥档案主动尝试失败：只拨一次就保留断线空状态（不弹窗、不自动
+// 重试），用户点重新连接再试。
+func TestRestoreKeyProfileAutoTryFailureStaysDisconnected(t *testing.T) {
+	spec := "ssh://u@h:2222/srv/proj"
+	ws := newWorkspace(nil)
+	ws.localServers = []store.SSHServer{{User: "u", Host: "h", Port: 2222, Auth: store.SSHAuthKeys}}
+	ws.setMode("work")
+	ws.root = spec
+	dials := 0
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		dials++
+		return nil, errors.New("connection refused")
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
+	tt.Frame()
+	if dials != 1 {
+		t.Fatalf("dials = %d, want exactly one startup attempt", dials)
+	}
+	if ws.mode != "work" || ws.conn != connDisconnected || ws.tabTitle() != "proj" {
+		t.Fatalf("mode=%q conn=%v title=%q, want disconnected empty state", ws.mode, ws.conn, ws.tabTitle())
+	}
+	if ws.connect.open || ws.restoreFail != nil || ws.errOpen {
+		t.Fatalf("connect=%v restoreFail=%v errOpen=%v, want no popup on failed startup try",
+			ws.connect.open, ws.restoreFail, ws.errOpen)
+	}
+	if !tt.HasText("连接已断开") || !tt.HasText("重新连接") {
+		t.Fatalf("want disconnect empty state with reconnect: %q", tt.Texts())
+	}
+
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}}
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		dials++
+		return f, nil
+	}
+	ws.reconnectManually()
+	if dials != 2 || ws.conn.down() || ws.root != spec || ws.connect.open {
+		t.Fatalf("after manual reconnect: dials=%d conn=%v root=%q connect=%v",
+			dials, ws.conn, ws.root, ws.connect.open)
+	}
+}
+
+// 重启恢复无档案旧记录：同样后台尝试一次默认密钥；失败只留断线空状态
+// （不弹连接模态、不重试），成功进入目标根并补建密钥档案。
+func TestRestoreNoProfileAutoTriesOnceAndCreatesProfile(t *testing.T) {
+	spec := "ssh://u@h:2222/srv/proj"
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.root = spec
+	dials := 0
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		dials++
+		return nil, errors.New("connection refused")
+	}
+	tt := newWorkspaceTester(ws, 1180, 800)
+	tt.Frame()
+	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
+	tt.Frame()
+	if dials != 1 {
+		t.Fatalf("dials = %d, want one startup attempt", dials)
+	}
+	if ws.mode != "work" || ws.conn != connDisconnected || ws.connect.open || ws.restoreFail != nil || ws.errOpen {
+		t.Fatalf("mode=%q conn=%v connect=%v restoreFail=%v errOpen=%v, want disconnected empty state",
+			ws.mode, ws.conn, ws.connect.open, ws.restoreFail, ws.errOpen)
+	}
+	if !tt.HasText("连接已断开") || !tt.HasText("重新连接") {
+		t.Fatalf("want disconnect empty state: %q", tt.Texts())
+	}
+
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}}
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) {
+		dials++
+		return f, nil
+	}
+	ws.reconnectManually()
+	if dials != 2 || ws.conn.down() || ws.root != spec {
+		t.Fatalf("after reconnect: dials=%d conn=%v root=%q", dials, ws.conn, ws.root)
+	}
+	if sv, ok := ws.findSSHServer(&fsx.Remote{User: "u", Host: "h", Port: 2222}); !ok || sv.Auth != store.SSHAuthKeys {
+		t.Fatalf("server profile = %+v ok=%v, want key profile created after successful connect", sv, ok)
 	}
 }
 

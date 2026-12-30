@@ -37,8 +37,9 @@ workspace 状态（唯一写点 transport.go；`enterLocalRoot` 同步收尾）�
   重连拨号在途，轮询短路、读失败静默、主区空态 spinner） /
   `connDisconnected`（断线态，等用户点「重新连接」或刷新）。`down()`
   是「连接不可用」的唯一谓词。三态取代两个 bool：组合里那个非法态被消掉。
-- `connRev`：连接状态变化信号。主区/文件/diff 空态订阅它，不借项目卡/扫描
-  的 rev 顺带刷新；左侧栏空态保持普通提示，顶栏不显示连接徽标。
+- `connRev`：连接状态变化信号。主区 landing 空态订阅它（diff/文件加载态
+  随 `mainRev` 重建时直接读 `conn.down()`），不借项目卡/扫描的 rev 顺带
+  刷新；左侧栏空态保持普通提示，顶栏不显示连接徽标。
 - `reconnectGen`：重连世代。手动重连、换根与重连落地（`resumeRemoteRoot`）
   推进；迟到结果作废，落地还核对目标根/远程未变。
 - `transportGen`：连接世代。换根与重连落地推进；在途的**文件/目录读取
@@ -68,9 +69,10 @@ workspace 状态（唯一写点 transport.go；`enterLocalRoot` 同步收尾）�
    失活监听。与 `applyRemoteRoot`（进新根、重置目录会话）是两条路径；
    密码模态 `pendingRoot` 续接时，若当前已停在该根的断线态且
    `transportGen != 0` 则显式走 resume（connectdialog 分流），否则走重置进入。
-6. 重启恢复的远程 tab 不自动拨号/不自动弹密码模态（`restoreRemoteRoot` →
-   `holdRestoredRemote`），直接保持 `connDisconnected` 空状态与根目录名，
-   等用户点击重新连接或刷新后按上条分流。
+6. 重启恢复的远程 tab 不自动弹密码模态（`restoreRemoteRoot` →
+   `holdRestoredRemote`），先保持 `connDisconnected` 空状态与根目录名；
+   密钥档案/无档案旧记录后台主动拨号尝试一次（成功进入，失败留断线空状态
+   不弹窗不重试）；密码档案等用户点击重新连接或刷新后按上条分流打开密码模态。
 
 ## 失败呈现
 
@@ -106,8 +108,8 @@ workspace 状态（唯一写点 transport.go；`enterLocalRoot` 同步收尾）�
 ## BDD 场景
 
 见 [bdd-ssh-remote.md](bdd-ssh-remote.md)：静默断链落断线态、手动重连失败
-回落断线态、重启恢复不自动建连、密码档案不自动重连、扫描失败不清模型、
-迟到结果作废。
+回落断线态、重启恢复密钥尝试一次/密码档案不自动弹窗、密码档案不自动重连、
+扫描失败不清模型、迟到结果作废。
 
 ## 测试映射
 
@@ -131,6 +133,7 @@ workspace 状态（唯一写点 transport.go；`enterLocalRoot` 同步收尾）�
 | 断线态刷新=手动重连 / 自动刷新跳过 | `TestRefreshWhenDisconnectedTriggersReconnect` / `TestRefreshOnDemandSkippedWhenDisconnected` |
 | 迟到读取失败作废 | `TestStaleReadFailureDiscardedAfterReconnect` |
 | 目录懒加载迟到作废 | `TestStaleDirLoadDiscardedAfterReconnect` |
+| 断线期间目录读取短路、重连后恢复目录视图 | `TestDisconnectSkipsDirLoadsAndResumesAfterReconnect` |
 | 换成本地根后迟到重连作废 | `TestRemoteReconnectAfterLocalRootDiscarded` |
 | 首次打开失败的会话收尾 | `TestFirstFileOpenFailureClosesSession` / `TestFirstFileOpenFailureDuringDisconnect` |
 | diff 首次打开失败呈现 | `TestFirstDiffOpenFailureStates` |
@@ -140,6 +143,7 @@ workspace 状态（唯一写点 transport.go；`enterLocalRoot` 同步收尾）�
 - 远程 git 命令（`SSH.Output`）在断链瞬间可能返回执行错误而非失败分类码；
   这些错误只在弹窗路径暴露，断链态下已静默。已打开 diff 的重读失败保留
   上一版（既有口径）。
-- 不自动重连、不自动尝试密码（2026-12-30 用户决策，断线态等手动点击）。
+- 运行中连接失活不自动重连、不自动尝试密码（2026-12-30 用户决策，断线态
+  等手动点击）；重启恢复仅密钥档案/无档案旧记录后台主动尝试一次。
 - 失活检测依赖 keepalive 周期（默认 30s）：半开连接最多约 1 分半（2 次
   失败 × 30s + 10s 超时）才被判定，期间轮询读失败按静默处理。

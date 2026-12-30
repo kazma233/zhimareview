@@ -393,6 +393,29 @@ func TestRecordErrLogsUIError(t *testing.T) {
 	}
 }
 
+// 根规格无法解析的恢复失败落 remote.restore.fail（不含原始路径），并弹
+// 提醒模态展示原因。
+func TestRestoreFailModalLogsEvent(t *testing.T) {
+	dir := t.TempDir()
+	startTestLogging(t, dir, store.LoggingPrefs{})
+	ws := newWorkspace(nil)
+	ws.restoreFailModal(errors.New("远程路径仅支持 POSIX: C:/secret"))
+	if ws.restoreFail == nil {
+		t.Fatal("restore fail modal state should be set")
+	}
+	raw, err := os.ReadFile(appLog.LogPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "C:/secret") {
+		t.Fatalf("log leaked raw error path:\n%s", raw)
+	}
+	evs := eventsNamed(readLogEvents(t, appLog.LogPath()), "remote.restore.fail")
+	if len(evs) != 1 || evs[0]["component"] != "transport" || evs[0]["err_kind"] == "" {
+		t.Fatalf("remote.restore.fail events = %v, want one with component/err_kind", evs)
+	}
+}
+
 // 启动摘要与设置事件：app_start 带版本/runtime/pid/run_id/日志级别；
 // 切换级别/开关写 logging.* 事件。
 func TestInitAppLoggingWritesStartupAndSettings(t *testing.T) {

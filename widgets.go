@@ -753,7 +753,7 @@ func connDownHint(ws *workspace) string {
 	return "无法连接 " + remoteBadge(ws.remote) + "，重连后会话内容保留"
 }
 
-// reconnectButton 是断线态的主动作（空态用；顶栏紧凑徽标用 ButtonBase）。
+// reconnectButton 是断线态的主动作（主区空态用）。
 func (ws *workspace) reconnectButton() ui.Element {
 	return ui.Button(connReconnectLabel).OnClick(func() { ws.reconnectManually() })
 }

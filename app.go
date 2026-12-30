@@ -208,9 +208,10 @@ func openAppWindow() {
 			ws.loadRecent()
 			continue
 		}
-		// 恢复入口按根规格分流：本地根走监听+扫描（原行为）；远程根只
-		// 恢复 tab 与断线空状态（不自动拨号/弹认证框，等用户点击重新连接
-		// 或刷新）；无法解析的远程根（Windows 盘符路径）弹提醒模态交代原因
+		// 恢复入口按根规格分流：本地根走监听+扫描（原行为）；远程根先
+		// 恢复 tab 与断线空状态（密码档案等用户点击重新连接或刷新；密钥
+		// 档案/无档案旧记录后台主动拨号尝试一次）；无法解析的远程根
+		// （Windows 盘符路径）弹提醒模态交代原因
 		remote, path, perr := parseRootSpec(ws.root)
 		if perr != nil {
 			ws.holdRestoredRemote(nil, ws.root)

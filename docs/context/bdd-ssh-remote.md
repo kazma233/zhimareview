@@ -67,11 +67,12 @@
   关闭其上模态。
 - 最近列表/会话恢复按档案认证方式分流：最近列表点击密钥档案自动建连、密码
   档案直接打开预填目标的密码模态（输入密码后直达目标根）；重启恢复的远程
-  tab 不自动拨号也不自动弹密码模态，先保持 work 断线空状态与根目录名（会话
-  继续持久化），等用户点「重新连接」或顶栏刷新后再按档案发起密钥拨号/打开
-  密码模态；取消模态只留空状态，tab 名与会话保留。
-  无档案的旧远程记录保持原行为（尝试默认密钥，失败自动开预填目标的连接
-  模态）；连接成功后补建档案。
+  tab 不自动弹密码模态：密钥档案/无档案旧记录后台主动拨号尝试一次（成功
+  进入目标根，失败保留 work 断线空状态与根目录名，不弹窗不重试），密码
+  档案先保持 work 断线空状态与根目录名（会话继续持久化），等用户点
+  「重新连接」或顶栏刷新后再打开预填密码模态；取消模态只留空状态，tab 名
+  与会话保留。无档案的旧远程记录同样先尝试默认密钥，失败只留断线空状态
+  （不弹窗、不重试），连接成功后补建档案。
 - 主机密钥：`known_hosts` 已有的主机自动校验；未知主机首次连接显示 SHA256
   指纹，勾选「信任此主机并写入 known_hosts」（默认勾选）后点「信任并连接」，
   连接成功写入 `known_hosts`，下次连接不再确认；取消勾选则仅本次信任、不写盘。
@@ -90,10 +91,11 @@
   是认证失败且无档案，默认切到密码方式），输入密码连接成功后直接进入目标根，
   不绕浏览；模态里改过目标则回落浏览流程；成功后的认证方式写回档案
   （2026-12-17 修订，替代初版错误弹窗死端）。
-- 重启恢复的远程 tab 不自动拨号，因此不会因拨号失败弹提醒；仅根规格无法
-  解析（Windows 盘符路径）时保持 work 断线空状态与根目录名并弹「无法恢复
-  远程工作区」提醒模态交代原因，[重连] 打开手动连接模态，[取消]/Esc/点背景
-  只收起模态留空状态（2026-12-30 修订：取消自动拨号/自动弹窗，取消不关 tab）。
+- 重启恢复的远程 tab 不自动弹密码模态/拨号失败提醒（密钥档案与无档案旧记录
+  后台尝试一次，失败留断线空状态）；仅根规格无法解析（Windows 盘符路径）时
+  保持 work 断线空状态与根目录名并弹「无法恢复远程工作区」提醒模态交代原因，
+  [重连] 打开手动连接模态，[取消]/Esc/点背景只收起模态留空状态
+  （2026-12-30 修订：取消自动弹窗/自动重试，取消不关 tab）。
 - 远程下不启动文件监听（本地 watch 语义不适用），刷新走 15s 轮询；
   git 扫描照常——远程发现/采集经 ssh:// 路由（切片 4）。
 
@@ -239,7 +241,7 @@ And 该目标有密钥认证档案
 When 点击最近根
 Then 自动以默认密钥建连，无模态；成功进入目标根
 When 重启恢复
-Then 不自动拨号，保持 work 断线空状态与根目录名；点重新连接才以默认密钥建连进入目标根
+Then 后台主动以默认密钥尝试一次：成功直接进入目标根；失败保留 work 断线空状态与根目录名，不弹窗不重试
 Given 该目标有密码认证档案
 When 点击最近根
 Then 直接打开目标预填的密码模态，输入密码成功后直达目标根
@@ -469,7 +471,8 @@ And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
 | 密钥档案一键直达目录选择器 | `TestSavedKeyServerConnectsToPicker` / `TestSavedKeyServerUnknownHostConfirms` / `TestServerListCancelDiscardsInFlightKeyDial` |
 | 密码档案每次输入密码且不保存 | `TestSavedPasswordServerPromptsPassword` / `TestPasswordNeverPersisted` |
 | 密钥档案失败切密码并更新档案 | `TestKeyProfileAuthFailureSwitchPasswordUpdatesProfile` |
-| 最近/会话恢复按档案分流 | `TestRecentPasswordProfilePromptsPassword` / `TestRestorePasswordProfileOpensPromptOnReconnect` / `TestRestoreKeyProfileManualReconnect` |
+| 最近/会话恢复按档案分流 | `TestRecentPasswordProfilePromptsPassword` / `TestRestorePasswordProfileOpensPromptOnReconnect` / `TestRestoreKeyProfileAutoTriesOnce` |
+| 无档案旧远程恢复 | `TestRestoreNoProfileAutoTriesOnceAndCreatesProfile` |
 | 无档案旧远程行为不变 | `TestRemoteRootRecentAndReconnect` / `TestReconnectRetryWithPassword` |
 | 移除服务器档案（悬停显示图标 + 二次确认） | `TestServerListRemoveKeepsOthersAndClosesNothing` / `TestServerListRemoveIconHoverOnly` |
 | 认证图标在目标文字最前面 | `TestServerListAuthIconPrecedesTarget` |
@@ -495,7 +498,8 @@ And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
 | 重启恢复无法解析根规格提醒与重连 | `TestRestoreFailModalRetryOpensConnect` |
 | 恢复失败取消留空状态 | `TestRestoreRemoteFailCancelKeepsEmptyState` |
 | 重启恢复密码档案不自动弹窗、重连/刷新开模态 | `TestRestorePasswordProfileOpensPromptOnReconnect` / `TestRestorePasswordCancelKeepsTabAndRefreshReauth` |
-| 重启恢复密钥档案不自动拨号、手动重连 | `TestRestoreKeyProfileManualReconnect` |
+| 重启恢复密钥档案主动尝试一次 | `TestRestoreKeyProfileAutoTriesOnce` / `TestRestoreKeyProfileAutoTryResetsRootState` |
+| 重启恢复密钥尝试失败留断线态、手动重连 | `TestRestoreKeyProfileAutoTryFailureStaysDisconnected` |
 | 连接模态打开目标为空 | `TestConnectOpensEmpty` |
 | 密码模态/切密码认证聚焦密码框 | `TestRestorePasswordCancelKeepsTabAndRefreshReauth` / `TestConnectPasswordAuthFocusesPasswordInput` |
 | 主动 Close / 对端断开触发 Done | `TestSSHDoneSignalsClose` / `TestSSHDoneSignalsServerDisconnect` |
@@ -518,6 +522,7 @@ And 裸 EOF/exec 错误不升级为断线（可能只属于单条会话）
 | 断线态刷新=手动重连 / 自动刷新跳过 | `TestRefreshWhenDisconnectedTriggersReconnect` / `TestRefreshOnDemandSkippedWhenDisconnected` |
 | 迟到读取失败作废 | `TestStaleReadFailureDiscardedAfterReconnect` |
 | 目录懒加载迟到作废 | `TestStaleDirLoadDiscardedAfterReconnect` |
+| 断线期间目录读取短路、重连后恢复目录视图 | `TestDisconnectSkipsDirLoadsAndResumesAfterReconnect` |
 | 换成本地根后迟到重连作废 | `TestRemoteReconnectAfterLocalRootDiscarded` |
 | 扫描失败按根隔离 | `TestScanFindFailureKeepsModel` |
 | 本地零变化 | 既有全部本地用例（回归网）+ spec 解析透传 `TestParseRootSpec` |

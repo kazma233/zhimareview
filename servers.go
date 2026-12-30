@@ -67,6 +67,13 @@ func (ws *workspace) findSSHServer(rp *fsx.Remote) (store.SSHServer, bool) {
 	return store.SSHServer{}, false
 }
 
+// isPasswordProfile 报告目标是否有密码认证档案：密码不落盘，认证与重连
+// 分流都按这一条判定。
+func (ws *workspace) isPasswordProfile(rp *fsx.Remote) bool {
+	sv, ok := ws.findSSHServer(rp)
+	return ok && sv.Auth == store.SSHAuthPassword
+}
+
 // saveSSHServer 按规范化目标保存/更新服务器档案；replaceKey 非空且与
 // 新目标不同时先删掉旧档案（编辑改目标）。auth 来自本次实际连接方式
 // （"key"/"password" 与 store 常量都认）。
@@ -227,7 +234,7 @@ func (ws *workspace) selectServer(sv store.SSHServer) {
 		return
 	}
 	rp := remoteFromServer(sv)
-	if sv.Auth == store.SSHAuthPassword {
+	if ws.isPasswordProfile(rp) {
 		ws.openPasswordPrompt(rp, "")
 		return
 	}

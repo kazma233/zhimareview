@@ -162,8 +162,8 @@ type workspace struct {
 	// connReconnecting 手动重连在途（轮询短路、读失败静默、主区空态 spinner）；
 	// connDisconnected 断线/密码档案等待用户手动重连（空态给重连入口）。
 	conn connState
-	// connRev 通知连接状态变化：断线提示分散在主区/diff 列表/目录列表/
-	// 顶栏四处，各视图订阅它重画，不借项目卡/树的扫描信号。
+	// connRev 通知连接状态变化：主区 landing 空态订阅它重画，不借项目卡/树
+	// 的扫描信号。
 	connRev *ui.Signal[int]
 	// reconnectGen 是重连世代，手动重连、换根与重连落地推进它，作废在途
 	// 的迟到结果。transportGen 是连接世代：换根与重连落地推进，在途的
@@ -175,9 +175,9 @@ type workspace struct {
 	// 连接——否则关 tab 时的在途建连会把连接注册、轮询启动泄漏在已移除
 	// 的 workspace 上（连接永远不关、轮询永远不停）。唯一写点：shutdown。
 	closed bool
-	// restoreFail 非空时挂根规格无法解析的提醒模态：重连打开手动连接模态，
-	// 取消只收起模态留空状态。
-	restoreFail    *restoreFailInfo
+	// restoreFail 非空时挂根规格无法解析的提醒模态（错误文本）：重连打开
+	// 手动连接模态，取消只收起模态留空状态。
+	restoreFail    *string
 	restoreFailRev *ui.Signal[int]
 	// dialRemote 可替换的建连函数（测试注入）；nil 用默认。
 	dialRemote func(*fsx.Remote, string, bool) (fsx.FS, error)

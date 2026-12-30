@@ -1131,6 +1131,12 @@ func TestRestoreFailModalRetryOpensConnect(t *testing.T) {
 	if ws.connect.target != "" || ws.connect.pendingRoot != "" {
 		t.Errorf("target=%q pending=%q, want empty manual connect", ws.connect.target, ws.connect.pendingRoot)
 	}
+	// 取消提醒模态后再点重新连接：没有可重连目标，转为手动连接模态。
+	ws.closeConnect()
+	ws.reconnectManually()
+	if !ws.connect.open || ws.connect.target != "" || ws.connect.pendingRoot != "" {
+		t.Errorf("reconnect with nil remote: connect=%+v, want manual connect modal", ws.connect)
+	}
 }
 
 // 提醒模态取消（按钮/Esc/点背景同路）只收起模态：恢复的 tab 留在 work
@@ -1427,7 +1433,7 @@ func TestRemoteReconnectStaleTargetDiscarded(t *testing.T) {
 
 	// 目标路径不同（用户已在同一远程上换了根）
 	otherPath := &fakeFS{home: "/home/u"}
-	ws.applyReconnect(gen, ws.remote, "/another/path", otherPath, nil, 0)
+	ws.applyReconnect(gen, ws.remote, "/another/path", otherPath, nil, 0, false)
 	if otherPath.closes != 1 {
 		t.Errorf("path-mismatch conn closes = %d, want 1", otherPath.closes)
 	}
@@ -1437,7 +1443,7 @@ func TestRemoteReconnectStaleTargetDiscarded(t *testing.T) {
 
 	// 目标远程不同（用户切到了另一台服务器）
 	otherRemote := &fakeFS{home: "/home/u"}
-	ws.applyReconnect(gen, &fsx.Remote{User: "u", Host: "other", Port: 2222}, ws.pureRoot(), otherRemote, nil, 0)
+	ws.applyReconnect(gen, &fsx.Remote{User: "u", Host: "other", Port: 2222}, ws.pureRoot(), otherRemote, nil, 0, false)
 	if otherRemote.closes != 1 {
 		t.Errorf("remote-mismatch conn closes = %d, want 1", otherRemote.closes)
 	}
@@ -1447,7 +1453,7 @@ func TestRemoteReconnectStaleTargetDiscarded(t *testing.T) {
 	// 世代推进后迟到的成功同样作废
 	newer := &fakeFS{home: "/home/u"}
 	ws.reconnectGen++
-	ws.applyReconnect(gen, ws.remote, ws.pureRoot(), newer, nil, 0)
+	ws.applyReconnect(gen, ws.remote, ws.pureRoot(), newer, nil, 0, false)
 	if newer.closes != 1 {
 		t.Errorf("stale-gen conn closes = %d, want 1", newer.closes)
 	}
@@ -1516,7 +1522,7 @@ func TestRemoteReconnectAfterLocalRootDiscarded(t *testing.T) {
 	root := ws.root
 
 	ws.enterLocalRoot("/tmp/local")
-	ws.applyReconnect(gen, &fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj", stale, nil, 0)
+	ws.applyReconnect(gen, &fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj", stale, nil, 0, false)
 
 	if stale.closes != 1 {
 		t.Errorf("stale conn closes = %d, want 1", stale.closes)
@@ -1700,6 +1706,84 @@ func TestRemoteDisconnectOpenFileStaysWithoutTopBarBadge(t *testing.T) {
 
 // 断线时只在主区空态保留连接提示与重新连接入口：左侧 diff/目录栏走
 // 普通空态（无仓库/无改动/空目录），顶栏不再重复断线或重连徽标。
+// 断线期间 loadDir/reloadDirs 短路不发起注定失败的读取；重连落地
+// resumeRemoteRoot 经 ensureDirView 恢复目录视图（缓存缺失也能首读）。
+func TestDisconnectSkipsDirLoadsAndResumesAfterReconnect(t *testing.T) {
+	f := &fakeFS{
+		home: "/home/u",
+		done: make(chan struct{}),
+		dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}},
+	}
+	ws := newWorkspace(nil)
+	ws.chooseDirConnected("ssh://u@h:2222/srv/proj", f)
+	ws.setLeftView(leftViewFiles)
+	if len(ws.dirs.cache[ws.root]) == 0 {
+		t.Fatalf("root dir should be loaded on file view activation: %+v", ws.dirs.cache)
+	}
+
+	ws.handleRemoteDisconnect(ws.root, f)
+	dirReads := f.dirReads
+	// 断线期间不发起新的目录读取，也不重读已有缓存
+	ws.dirs.cache = map[string][]fsEntry{}
+	ws.loadDir(ws.root)
+	ws.reloadDirs([]string{ws.root})
+	if f.dirReads != dirReads {
+		t.Fatalf("dir reads during disconnect = %d, want %d (must short-circuit)", f.dirReads, dirReads)
+	}
+	if ws.dirs.loading[ws.root] {
+		t.Fatal("loadDir during disconnect must not mark loading")
+	}
+
+	newConn := &fakeFS{
+		home: "/home/u",
+		done: make(chan struct{}),
+		dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("fresh")}},
+	}
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return newConn, nil }
+	ws.reconnectManually()
+	if ws.conn.down() {
+		t.Fatalf("conn = %v, want settled after reconnect", ws.conn)
+	}
+	if len(ws.dirs.cache[ws.root]) == 0 || ws.dirs.cache[ws.root][0].name != "fresh" {
+		t.Fatalf("dir cache after reconnect = %+v, want fresh first read via ensureDirView", ws.dirs.cache[ws.root])
+	}
+	ws.shutdown()
+}
+
+// 重启恢复首次连接成功（transportGen == 0）按首次进入根重置落地：清掉
+// 空状态期间可能残留的目录状态，不误走 resume 保留旧缓存。
+func TestRestoreKeyProfileAutoTryResetsRootState(t *testing.T) {
+	spec := "ssh://u@h:2222/srv/proj"
+	ws := newWorkspace(nil)
+	ws.localServers = []store.SSHServer{{User: "u", Host: "h", Port: 2222, Auth: store.SSHAuthKeys}}
+	ws.setMode("work")
+	ws.root = spec
+	ws.setLeftView(leftViewFiles)
+	ws.dirs.cache[ws.root] = []fsEntry{{name: "stale", abs: spec + "/stale", folder: true}}
+	ws.dirs.expanded[ws.root+"/stale"] = true
+	ws.dirs.fail[ws.root] = "stale failure"
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}}
+	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return f, nil }
+
+	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
+	if ws.conn.down() || ws.root != spec {
+		t.Fatalf("conn=%v root=%q, want connected work state", ws.conn, ws.root)
+	}
+	if len(ws.dirs.cache[ws.root]) != 1 || ws.dirs.cache[ws.root][0].name != "src" {
+		t.Fatalf("dir cache = %+v, want reset then loaded fresh", ws.dirs.cache[ws.root])
+	}
+	if len(ws.dirs.expanded) != 0 {
+		t.Fatalf("expanded dirs = %v, want reset", ws.dirs.expanded)
+	}
+	if ws.dirs.fail[ws.root] != "" {
+		t.Fatalf("dir failure = %q, want cleared by reset", ws.dirs.fail[ws.root])
+	}
+	if ws.pollCancel == nil {
+		t.Fatal("poll should start after restore connect")
+	}
+	ws.shutdown()
+}
+
 func TestRemoteDisconnectOnlyMainShowsReconnect(t *testing.T) {
 	ws := newWorkspace(nil)
 	ws.setMode("work")
