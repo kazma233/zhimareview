@@ -51,18 +51,20 @@ func readDirEntries(fs fsx.FS, dir, readPath string) ([]fsEntry, error) {
 	return append(folders, files...), nil
 }
 
-// dirLoadResult 打包一次目录读取的条目与错误：失败不写缓存，下一次扫描
-// 仍会重试（文件视图据 fail 显示错误空态，而不是停在「加载中…」）。
+// dirLoadResult 打包一次目录读取的条目与错误：失败不写缓存并记 fail
+// （文件视图据它显示错误空态，而不是停在「加载中…」），自动刷新跳过失败层，
+// 只有显式入口经 advanceDirChains(true) 重试一次。
 type dirLoadResult struct {
 	entries []fsEntry
 	err     error
 }
 
-// loadDir 懒加载一个目录的直接子项；已有缓存或正在加载时不重复。上次读取
-// 失败的目录即使有旧缓存也重试：失败不覆盖缓存，但要让下一次扫描有机会恢复。
-// fs 在发起时捕获：后台 goroutine 不读 workspace 状态，连接切换不污染在途读取。
+// loadDir 懒加载一个目录的直接子项；已有有效缓存或正在加载时不重复。
+// 上次读取失败的目录即使有旧缓存也重试：失败不覆盖缓存，显式入口经
+// advanceDirChains 重试后可恢复。fs 在发起时捕获：后台 goroutine 不读
+// workspace 状态，连接切换不污染在途读取。
 func (ws *workspace) loadDir(abs string) {
-	if ws.conn.down() || ws.dirCacheValid(abs) || ws.dirs.loading[abs] {
+	if ws.conn.down() || ws.dirs.dirCacheValid(abs) || ws.dirs.loading[abs] {
 		return
 	}
 	ws.dirs.loading[abs] = true
@@ -94,30 +96,55 @@ func (ws *workspace) applyDir(abs string, res dirLoadResult) {
 	} else {
 		delete(ws.dirs.fail, abs)
 		ws.dirs.cache[abs] = res.entries
+		if abs == ws.root {
+			ws.consumeRootAutoExpand()
+		}
 	}
 	ws.dirs.rebuildRows(ws.root, ws.changes)
 	bumpSig(&ws.dirs.rev)
 	ws.settleDirLocate()
+	ws.advanceDirChains(false)
 }
 
-// toggleDir 展开/收起目录；无缓存先触发懒加载（到货后重建行）。
-func (ws *workspace) toggleDir(abs string) {
-	if ws.dirs.expanded[abs] {
-		ws.dirs.expanded[abs] = false
-		ws.dirs.rebuildRows(ws.root, ws.changes)
-		bumpSig(&ws.dirs.rev)
+// consumeRootAutoExpand 在根首次成功读取时按单链规则自动展开唯一子目录一
+// 次；之后刷新/切回不再自动展开，用户收起后也不会自动恢复。只改展开态，
+// 后续链加载由 advanceDirChains 负责。
+func (ws *workspace) consumeRootAutoExpand() {
+	d := &ws.dirs
+	if !d.rootAutoPending {
 		return
 	}
-	ws.dirs.expanded[abs] = true
-	ws.loadDir(abs)
-	ws.dirs.rebuildRows(ws.root, ws.changes)
-	bumpSig(&ws.dirs.rev)
+	d.rootAutoPending = false
+	if !d.flat {
+		return
+	}
+	if top, ok := singleChildDir(d.cache[ws.root]); ok && !d.expanded[top.abs] {
+		d.expanded[top.abs] = true
+	}
 }
 
-// dirPane 是文件列表视图与文件查看的状态。唯一写点：loadDir/applyDir/
-// toggleDir 的缓存与展开态、rebuildRows 的拍平行、openFile/applyFile 的
-// 文件态、渲染帧里的选区（selList 经 newSelList 构造，坑 11 的 -1 起步由
-// selList 承载）。目录数据仍归本分区统一维护，视图只决定是否挂载与读取。
+// toggleDir 展开/收起目录；无缓存先触发懒加载（到货后重建行）。flat 模式
+// 下展开链首会把整条单目录链一起展开，收起只隐藏整链。
+func (ws *workspace) toggleDir(abs string) {
+	d := &ws.dirs
+	if d.expanded[abs] {
+		d.expanded[abs] = false
+		d.rebuildRows(ws.root, ws.changes)
+		bumpSig(&d.rev)
+		return
+	}
+	d.expanded[abs] = true
+	d.rebuildRows(ws.root, ws.changes)
+	bumpSig(&d.rev)
+	ws.advanceDirChains(true)
+}
+
+// dirPane 是文件列表视图与文件查看的状态。目录缓存/展开态/行派生由
+// dirmode.go 的 loadDir/applyDir/toggleDir/syncDirExpanded/advanceDirChains/
+// rebuildRows 与 dirlocate.go 的定位入口维护，文件态由 openFile/applyFile
+// 维护，选区由渲染帧经 selList 写入（selList 经 newSelList 构造，坑 11 的
+// -1 起步由 selList 承载）。目录数据仍归本分区统一维护，视图只决定是否
+// 挂载与读取。
 type dirPane struct {
 	rev        *ui.Signal[int]
 	rootLoaded string
@@ -125,9 +152,19 @@ type dirPane struct {
 	loading    map[string]bool
 	fail       map[string]string // abs → 最近一次读取错误；成功读取即删除
 	expanded   map[string]bool
-	rows       []sideRow
-	rowsSig    *ui.Signal[[]sideRow]
-	list       selList
+	// flat 是单目录链压缩模式（默认 true）：展开中的目录若可见条目恰好只有
+	// 一个目录且没有文件，并入同一行并沿链继续加载；关闭时逐级分行展开。
+	flat    bool
+	flatSig *ui.Signal[bool]
+	// rootAutoPending 标记根首读的单链自动展开还没消费：只在第一次成功
+	// 读到根条目时评估一次，之后刷新/切回不再自动展开。
+	rootAutoPending bool
+	// advancing/advanceAgain 防止 headless 同步 loadDir 落地时重入推进循环。
+	advancing    bool
+	advanceAgain bool
+	rows         []sideRow
+	rowsSig      *ui.Signal[[]sideRow]
+	list         selList
 	// treeRoots 是 TreeBase 的完整目录层级；expandedSet 与 expanded 互为镜像
 	treeRoots    []*sideRow
 	treeRootsSig *ui.Signal[[]*sideRow]
@@ -150,14 +187,14 @@ func (ws *workspace) dirViewVisible() bool {
 }
 
 // dirCacheValid 报告目录已有成功读取的缓存（失败标记会妨碍复用）。
-func (ws *workspace) dirCacheValid(abs string) bool {
-	_, cached := ws.dirs.cache[abs]
-	return cached && ws.dirs.fail[abs] == ""
+func (d *dirPane) dirCacheValid(abs string) bool {
+	_, cached := d.cache[abs]
+	return cached && d.fail[abs] == ""
 }
 
 // dirRefreshable 报告目录有可复用的成功缓存且没有在途读取，可以发起重读。
-func (ws *workspace) dirRefreshable(abs string) bool {
-	return ws.dirCacheValid(abs) && !ws.dirs.loading[abs]
+func (d *dirPane) dirRefreshable(abs string) bool {
+	return d.dirCacheValid(abs) && !d.loading[abs]
 }
 
 // resetDirState 在新根上清空目录缓存/展开态并重建空行（可复用数据统一重置，
@@ -167,6 +204,9 @@ func (ws *workspace) resetDirState(root string) {
 	ws.dirs.loading = map[string]bool{}
 	ws.dirs.fail = map[string]string{}
 	ws.dirs.expanded = map[string]bool{}
+	ws.dirs.rootAutoPending = true
+	ws.dirs.advancing = false
+	ws.dirs.advanceAgain = false
 	ws.dirs.rootLoaded = root
 	ws.clearDirLocate()
 	ws.dirs.rebuildRows(root, ws.changes)
@@ -194,13 +234,16 @@ func (ws *workspace) ensureDirView() {
 			}
 		}
 		ws.reloadDirs(refresh)
+		ws.advanceDirChains(true)
 		return
 	}
 	if _, cached := ws.dirs.cache[ws.root]; cached {
 		ws.reloadDirs(targets)
+		ws.advanceDirChains(true)
 		return
 	}
 	ws.loadDir(ws.root)
+	ws.advanceDirChains(true)
 }
 
 // dirReloadTargets 是一轮目录重读的统一目标集：根 + 已展开且有缓存的目录；
@@ -216,6 +259,154 @@ func (ws *workspace) dirReloadTargets(root string) []string {
 		}
 	}
 	return targets
+}
+
+// dirChainStep 是压缩链上的一级目录：abs 是绝对路径，name 是相对上一级的
+// 显示名（段间用 / 拼成行标签）。
+type dirChainStep struct {
+	abs  string
+	name string
+}
+
+// dirChain 是从链首起沿缓存合并出的单目录链；flat 关闭时链只有自身。steps
+// 按从外到内排列：首项是链首，末项是最后一个已纳入的目录（其缓存可能尚未
+// 读取）。
+type dirChain struct {
+	steps []dirChainStep
+}
+
+func (c dirChain) top() string { return c.steps[0].abs }
+func (c dirChain) end() string { return c.steps[len(c.steps)-1].abs }
+func (c dirChain) label() string {
+	names := make([]string, len(c.steps))
+	for i, s := range c.steps {
+		names[i] = s.name
+	}
+	return strings.Join(names, "/")
+}
+
+// singleChildDir 报告一层条目是否恰好只有一个目录且没有文件；根单链自动
+// 展开与 dirChain 共用同一口径。
+func singleChildDir(entries []fsEntry) (fsEntry, bool) {
+	if len(entries) != 1 || !entries[0].folder {
+		return fsEntry{}, false
+	}
+	return entries[0], true
+}
+
+// dirChainFrom 从 top 起沿已缓存的单目录层延伸：当前层恰好只有一个目录且
+// 没有文件时并入同一行，直到空目录、文件、多条目、未缓存层或读取失败。
+// 未缓存层本身仍纳入链末端（上层已确认它是唯一目录），由推进逻辑负责加载；
+// 失败层的旧缓存不再用于继续压缩或推进。
+func (d *dirPane) dirChainFrom(top, name string) dirChain {
+	c := dirChain{steps: []dirChainStep{{abs: top, name: name}}}
+	if !d.flat {
+		return c
+	}
+	for d.dirCacheValid(c.end()) {
+		next, ok := singleChildDir(d.cache[c.end()])
+		if !ok || next.abs == c.end() {
+			return c
+		}
+		c.steps = append(c.steps, dirChainStep{abs: next.abs, name: next.name})
+	}
+	return c
+}
+
+// setDirFlat 切换单目录链压缩模式：重建行派生并让展开中的链继续按需加载。
+func (ws *workspace) setDirFlat(on bool) {
+	if ws.dirs.flat == on {
+		return
+	}
+	ws.dirs.flat = on
+	if ws.dirs.flatSig.Peek() != on {
+		ws.dirs.flatSig.Set(on)
+	}
+	ws.dirs.rebuildRows(ws.root, ws.changes)
+	bumpSig(&ws.dirs.rev)
+	ws.advanceDirChains(true)
+}
+
+// advanceDirChains 让展开中的目录链按单目录规则继续：打开的行沿缓存延伸，
+// 中间目录补记展开态，下一层未缓存则懒加载。入口（applyDir/applyReloadDirs/
+// ensureDirView/toggleDir/syncDirExpanded/locate/flat 切换）统一走这里；隐藏
+// 视图、断线、失败目录都会停住，不形成自动重试风暴。retryFailed 只由显式
+// 入口传 true，且在一次推进里对每个失败层最多重试一次。
+func (ws *workspace) advanceDirChains(retryFailed bool) {
+	d := &ws.dirs
+	if d.advancing {
+		d.advanceAgain = true
+		return
+	}
+	d.advancing = true
+	defer func() { d.advancing = false }()
+	for {
+		d.advanceAgain = false
+		if !ws.dirViewVisible() || ws.conn.down() {
+			return
+		}
+		changed := false
+		var toLoad []string
+		seen := map[string]bool{}
+		addLoad := func(abs string) {
+			if abs == "" || seen[abs] || d.loading[abs] || d.dirCacheValid(abs) {
+				return
+			}
+			if d.fail[abs] != "" && !retryFailed {
+				return
+			}
+			seen[abs] = true
+			toLoad = append(toLoad, abs)
+		}
+		if d.fail[ws.root] != "" {
+			addLoad(ws.root)
+		}
+		var walk func(parent string)
+		walk = func(parent string) {
+			if d.fail[parent] != "" {
+				return
+			}
+			for _, e := range d.cache[parent] {
+				if !e.folder || !d.expanded[e.abs] {
+					continue
+				}
+				c := d.dirChainFrom(e.abs, e.name)
+				// 链打开时中间目录也记展开：刷新目标、定位与切回逐级模式都
+				// 依赖这份状态。
+				for _, step := range c.steps {
+					if !d.expanded[step.abs] {
+						d.expanded[step.abs] = true
+						changed = true
+					}
+				}
+				if !d.dirCacheValid(c.end()) {
+					addLoad(c.end())
+					continue
+				}
+				walk(c.end())
+			}
+		}
+		walk(ws.root)
+		if changed {
+			d.rebuildRows(ws.root, ws.changes)
+			bumpSig(&d.rev)
+		}
+		if len(toLoad) == 0 {
+			if !d.advanceAgain {
+				return
+			}
+			continue
+		}
+		for _, abs := range toLoad {
+			ws.loadDir(abs)
+		}
+		// 重试失败层只在本次显式入口生效一次：headless 同步失败会重入
+		// 推进循环，后续轮次不得再次自动重试形成风暴。
+		retryFailed = false
+		if !d.advanceAgain {
+			return
+		}
+	}
 }
 
 // rebuildRows 把目录缓存按展开态拍平成渲染行，并聚合各目录的改动状态。
@@ -248,16 +439,25 @@ func (d *dirPane) rebuildRows(root string, changes []git.Change) {
 
 	var build func(abs string, depth int) []*sideRow
 	build = func(abs string, depth int) []*sideRow {
+		if d.fail[abs] != "" {
+			// 失败层的旧缓存不继续派生行/压缩链，等显式重试恢复
+			return nil
+		}
 		entries := d.cache[abs]
 		nodes := make([]*sideRow, 0, len(entries))
 		for _, e := range entries {
 			row := &sideRow{id: e.abs, label: e.name, abs: e.abs, depth: depth}
 			if e.folder {
+				c := d.dirChainFrom(e.abs, e.name)
+				// 行身份用链首保持展开/选中稳定；菜单目标用链末端与可见路径一致
+				row.id = c.top()
+				row.label = c.label()
+				row.abs = c.end()
 				row.branch = true
-				if a, ok := agg[e.abs]; ok {
+				if a, ok := agg[c.end()]; ok {
 					row.rank, row.count = a.rank, a.count
 				}
-				row.kids = build(e.abs, depth+1)
+				row.kids = build(c.end(), depth+1)
 				if row.kids == nil {
 					// 空目录/尚未读取的目录必须给非 nil 切片：TreeBase 据此保留展开箭头
 					row.kids = []*sideRow{}
@@ -321,7 +521,6 @@ func (ws *workspace) syncDirExpanded() {
 		inSet[abs] = true
 	}
 	changed := false
-	var toLoad []string
 	for abs, on := range d.expanded {
 		if on && !inSet[abs] {
 			d.expanded[abs] = false
@@ -331,16 +530,13 @@ func (ws *workspace) syncDirExpanded() {
 	for abs := range inSet {
 		if !d.expanded[abs] {
 			d.expanded[abs] = true
-			toLoad = append(toLoad, abs)
 			changed = true
 		}
 	}
 	if changed {
 		d.rebuildRows(ws.root, ws.changes)
 		bumpSig(&d.rev)
-		for _, abs := range toLoad {
-			ws.loadDir(abs)
-		}
+		ws.advanceDirChains(true)
 	}
 }
 
@@ -379,7 +575,9 @@ func (ws *workspace) reloadDirs(targets []string) {
 	var cached []string
 	readPaths := make([]string, 0, len(targets))
 	for _, target := range targets {
-		if _, ok := ws.dirs.cache[target]; ok {
+		// 失败层只走显式重试（ensureDirView/toggle/locate/flat 切换的
+		// advanceDirChains(true)），自动 watch/poll 不反复重读。
+		if ws.dirs.dirCacheValid(target) {
 			cached = append(cached, target)
 			readPaths = append(readPaths, ws.fsPath(target))
 		}
@@ -445,4 +643,5 @@ func (ws *workspace) applyReloadDirs(root string, res []dirReload) {
 		bumpSig(&ws.dirs.rev)
 	}
 	ws.settleDirLocate()
+	ws.advanceDirChains(false)
 }

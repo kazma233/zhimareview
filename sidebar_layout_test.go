@@ -11,6 +11,24 @@ import (
 	"zhimareview/internal/git"
 )
 
+// assertHeaderControlSameHeight 断言左栏头行分段控件（整框）与右侧开关同高
+// 同顶边：两者并排，任一高出一截都显得没对齐。
+func assertHeaderControlSameHeight(t *testing.T, tt *ui.Tester, toggle string) {
+	t.Helper()
+	group, ok := tt.AccessByRole(ui.RoleRadioGroup, "左栏视图")
+	if !ok {
+		t.Fatalf("left view segment missing: %v", tt.AccessAll())
+	}
+	ctl, ok := tt.AccessByRole(ui.RoleToggleButton, toggle)
+	if !ok {
+		t.Fatalf("left header toggle %q missing: %v", toggle, tt.AccessAll())
+	}
+	if abs32(group.Bounds.H-ctl.Bounds.H) > 0.5 {
+		t.Errorf("%s height = %.2f, segment height = %.2f, want equal",
+			toggle, ctl.Bounds.H, group.Bounds.H)
+	}
+}
+
 // 左栏默认 diff 视图；右侧文件视图只在切换后挂载，隐藏时不渲染也不读取目录。
 func TestLeftSidebarViewSwitch(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
@@ -45,31 +63,32 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	if !tt.HasText("base.txt") || !tt.HasText("未暂存") {
 		t.Fatalf("diff rows missing in default view: %q", tt.Texts())
 	}
-	// 三档分段控件替代原来的两个 icon 按钮；默认选中 diff树，三档
+	// 两档分段控件（差异/目录）+ 右侧上下文开关；默认选中差异，控件
 	// 完整落在左栏头行内（不被窄栏裁掉、不撑高头行）
-	checkSegmentsFit := func() {
+	checkHeaderFit := func() {
 		t.Helper()
-		for _, label := range []string{"diff树", "diff列表", "目录"} {
+		for _, label := range []string{"差异", "目录", "diff 布局"} {
 			info, ok := tt.AccessNamed(label)
 			if !ok {
-				t.Fatalf("left view segment %q missing", label)
+				t.Fatalf("left header control %q missing", label)
 			}
 			r := info.Bounds
 			if r.X < 0 || r.X+r.W > ws.leftSizeSig.Peek() {
-				t.Errorf("segment %q bounds = %+v, want inside left sidebar width %.0f", label, r, ws.leftSizeSig.Peek())
+				t.Errorf("%q bounds = %+v, want inside left sidebar width %.0f", label, r, ws.leftSizeSig.Peek())
 			}
 			if r.Y < 44-1 || r.Y+r.H > 44+30+1 {
-				t.Errorf("segment %q bounds = %+v, want inside 30px header row below 44px top bar", label, r)
+				t.Errorf("%q bounds = %+v, want inside 30px header row below 44px top bar", label, r)
 			}
 		}
+		assertHeaderControlSameHeight(t, tt, "diff 布局")
 	}
-	assertLeftViewMode(t, tt, "diff树")
-	checkSegmentsFit()
-	// 扫描中的统计文案不把三档挤出侧栏
+	assertLeftViewMode(t, tt, "差异")
+	checkHeaderFit()
+	// 扫描中的统计文案不把控件挤出侧栏
 	ws.setScanning(true)
 	bumpSig(&ws.tree.rev)
 	tt.Frame()
-	checkSegmentsFit()
+	checkHeaderFit()
 	ws.setScanning(false)
 	bumpSig(&ws.tree.rev)
 	tt.Frame()
@@ -88,6 +107,7 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 		t.Fatalf("leftView = %q, want files", ws.leftView)
 	}
 	assertLeftViewMode(t, tt, "目录")
+	assertHeaderControlSameHeight(t, tt, "flat 模式")
 	if !slices.Contains(tt.Texts(), "文件") {
 		t.Fatalf("file header missing after switch: %q", tt.Texts())
 	}
@@ -124,9 +144,9 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	}
 	assertLeftViewMode(t, tt, "目录")
 
-	// 切回 diff树：文件视图完全卸载，层级树恢复
-	if err := tt.Click("diff树"); err != nil {
-		t.Fatalf("click diff树: %v", err)
+	// 切回差异：文件视图完全卸载，层级树恢复
+	if err := tt.Click("差异"); err != nil {
+		t.Fatalf("click 差异: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -136,27 +156,40 @@ func TestLeftSidebarViewSwitch(t *testing.T) {
 	if slices.Contains(tt.Texts(), "文件") || tt.HasText("tree-only.txt") {
 		t.Fatalf("file view still rendered after switching back: %q", tt.Texts())
 	}
-	assertLeftViewMode(t, tt, "diff树")
+	assertLeftViewMode(t, tt, "差异")
 
-	// 切 diff列表：平铺列表，再切回 diff树
-	if err := tt.Click("diff列表"); err != nil {
-		t.Fatalf("click diff列表: %v", err)
+	// 差异右侧的「列表」开关：按下切平铺列表，再按回层级树，分段保持差异
+	layoutToggle := func() ui.AccessInfo {
+		t.Helper()
+		info, ok := tt.AccessByRole(ui.RoleToggleButton, "diff 布局")
+		if !ok {
+			t.Fatalf("diff layout toggle missing: %v", tt.AccessAll())
+		}
+		return info
 	}
+	if layoutToggle().Checked {
+		t.Fatal("diff layout toggle should be unpressed in tree layout")
+	}
+	tt.ClickAt(layoutToggle().Bounds.Center())
 	tt.Frame()
 	tt.Frame()
-	if ws.leftView != leftViewDiff || !ws.tree.layout {
-		t.Fatalf("leftView=%q layout=%v, want diff flat list", ws.leftView, ws.tree.layout)
+	if !ws.tree.layout {
+		t.Fatal("clicking 列表 did not switch to flat list")
 	}
-	assertLeftViewMode(t, tt, "diff列表")
-	if err := tt.Click("diff树"); err != nil {
-		t.Fatalf("click diff树 again: %v", err)
+	if !layoutToggle().Checked {
+		t.Error("diff layout toggle should be pressed in list layout")
 	}
+	assertLeftViewMode(t, tt, "差异")
+	tt.ClickAt(layoutToggle().Bounds.Center())
 	tt.Frame()
 	tt.Frame()
 	if ws.tree.layout {
-		t.Fatal("clicking diff树 did not switch back to tree")
+		t.Fatal("clicking 列表 again did not switch back to tree")
 	}
-	assertLeftViewMode(t, tt, "diff树")
+	if layoutToggle().Checked {
+		t.Error("diff layout toggle should be unpressed back in tree layout")
+	}
+	assertLeftViewMode(t, tt, "差异")
 }
 
 // 文件视图隐藏时 watch 的目录重读不触发；切回文件视图时统一刷新旧缓存，

@@ -211,8 +211,8 @@ func TestBuildChangesTreeCompressesDirChains(t *testing.T) {
 	}
 }
 
-// 左栏头行三档分段控件（原布局/视图两个 icon 按钮）：diff树/diff列表
-// 切换平铺与层级结构，选中态跟随当前模式；头行同时保留归属「diff」与
+// 左栏头行两档分段控件（差异/目录）与差异右侧的列表开关：开关按下切平铺
+// 列表、松开回层级树，分段始终停在「差异」；头行同时保留归属「diff」与
 // 改动计数。
 func TestSidebarLayoutToggle(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
@@ -236,29 +236,43 @@ func TestSidebarLayoutToggle(t *testing.T) {
 	}
 	// 面板头行：归属标识 + 变更数（1 个变更）
 	assertPanelStat(t, tt, "diff", "1")
-	assertLeftViewMode(t, tt, "diff树")
+	assertLeftViewMode(t, tt, "差异")
 
-	// 切 diff列表 → 平铺列表
-	if err := tt.Click("diff列表"); err != nil {
-		t.Fatalf("click diff列表: %v", err)
+	toggle := func() ui.AccessInfo {
+		t.Helper()
+		info, ok := tt.AccessByRole(ui.RoleToggleButton, "diff 布局")
+		if !ok {
+			t.Fatalf("diff layout toggle missing: %v", tt.AccessAll())
+		}
+		return info
 	}
+	if toggle().Checked {
+		t.Fatal("diff layout toggle should be unpressed in tree layout")
+	}
+
+	// 按下「列表」→ 平铺列表
+	tt.ClickAt(toggle().Bounds.Center())
 	tt.Frame()
 	tt.Frame()
 	if !ws.tree.layout {
-		t.Fatal("clicking diff列表 did not switch to flat list")
+		t.Fatal("clicking 列表 did not switch to flat list")
 	}
-	assertLeftViewMode(t, tt, "diff列表")
+	assertLeftViewMode(t, tt, "差异")
+	if !toggle().Checked {
+		t.Error("diff layout toggle should be pressed in list layout")
+	}
 
-	// 切回 diff树 → 层级树
-	if err := tt.Click("diff树"); err != nil {
-		t.Fatal(err)
-	}
+	// 再按一次 → 层级树
+	tt.ClickAt(toggle().Bounds.Center())
 	tt.Frame()
 	tt.Frame()
 	if ws.tree.layout {
-		t.Fatal("clicking diff树 did not switch back to tree")
+		t.Fatal("clicking 列表 again did not switch back to tree")
 	}
-	assertLeftViewMode(t, tt, "diff树")
+	assertLeftViewMode(t, tt, "差异")
+	if toggle().Checked {
+		t.Error("diff layout toggle should be unpressed back in tree layout")
+	}
 }
 
 // diff 头行同时展示文件数与行数增删：绿加、红减，仅数字（带符号）；

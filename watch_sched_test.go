@@ -144,7 +144,8 @@ func TestHandleFsEventsReloadDiffKeepsState(t *testing.T) {
 	}
 }
 
-// watch 重读 diff 两侧变化：缓冲重建、模型更新为新内容。
+// watch 重读 diff 两侧变化：复用 DiffState 并 Reset 缓冲保留滚动，模型更新
+// 为新内容。
 func TestHandleFsEventsReloadDiffAppliesChange(t *testing.T) {
 	root := filepath.ToSlash(t.TempDir())
 	gitInit(t, root)
@@ -164,8 +165,11 @@ func TestHandleFsEventsReloadDiffAppliesChange(t *testing.T) {
 	write(t, root+"/changed.txt", "v1\nv2\nv3\n")
 	ws.handleFsEvents(root, []string{"."})
 
-	if ws.diffv.ed.New == buf {
-		t.Fatal("diff buffers not rebuilt on changed content")
+	if ws.diffv.ed.New != buf {
+		t.Fatal("diff buffers rebuilt on changed content, want reused for scroll preservation")
+	}
+	if got := ws.diffv.ed.New.String(); got != "v1\nv2\nv3\n" {
+		t.Fatalf("buffer = %q, want updated", got)
 	}
 	if ws.diffv.sides.newValue != "v1\nv2\nv3\n" {
 		t.Fatalf("newValue = %q, want updated", ws.diffv.sides.newValue)
@@ -189,8 +193,8 @@ func TestHandleFsEventsReloadDirs(t *testing.T) {
 	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
+	// 根下只有 sub 且无文件：flat 默认根单链自动展开并缓存 sub。
 	ws.setLeftView(leftViewFiles)
-	ws.toggleDir(sub) // 展开 → 缓存 sub 子项
 
 	if err := os.WriteFile(filepath.Join(sub, "new.txt"), []byte("y"), 0o644); err != nil {
 		t.Fatal(err)

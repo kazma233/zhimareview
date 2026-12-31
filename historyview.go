@@ -188,7 +188,7 @@ func (ws *workspace) historyView() {
 				default:
 					// 详情滚动条同样画在框右缘：容器两侧对称内边距让出轨道宽
 					//（右侧同段即条槽），文件头与逐文件 diff 左右边距一致
-					ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
+					ui.ScrollView().TrackScroll(ws.hist.detailScroll).Style(s.Width(s.Fill), s.Grow(1), s.Padding(func() s.Edges { return s.Pad(0, tk.ScrollbarGutter()) })).Children(func() {
 						ui.Column().Style(s.Width(s.Fill)).Children(func() {
 							for i := range ws.hist.files {
 								fp := &ws.hist.files[i]

@@ -375,6 +375,9 @@ func TestLocateConsumesAfterAsyncDirLoads(t *testing.T) {
 	ws.setMode("work")
 	ws.root = root
 	ws.applyScanState(root, nil, nil)
+	// 本用例守住定位在异步逐层加载下的消费，关掉 flat 避免链推进同步预取
+	// 掉 deep/dir。
+	ws.setDirFlat(false)
 	// 预加载根与 deep（保留含部分的旧行），deep/dir 留给定位时异步加载。
 	ws.setLeftView(leftViewFiles)
 	ws.toggleDir(root + "/deep")
@@ -448,7 +451,7 @@ func TestLocatePendingCancelledOnSwitchBack(t *testing.T) {
 	if ws.leftView != leftViewFiles || ws.dirs.locate.target == "" {
 		t.Fatalf("before cancel: leftView=%q locate=%q", ws.leftView, ws.dirs.locate.target)
 	}
-	if err := tt.Click("diff树"); err != nil {
+	if err := tt.Click("差异"); err != nil {
 		t.Fatalf("switch back to diff: %v", err)
 	}
 	tt.Frame()

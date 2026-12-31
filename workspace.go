@@ -68,8 +68,8 @@ type workspace struct {
 	// 不 bump 整页。
 	leftView    leftViewKind
 	leftViewSig *ui.Signal[leftViewKind]
-	// leftModeSig 是左栏三档分段控件（diff树/diff列表/目录）的持久状态，
-	// 与 leftView + tree.layout 同步；切档不再重建整个头行。
+	// leftModeSig 是左栏两档分段控件（差异/目录）的持久状态，与 leftView
+	// 同步；diff 内树/列表布局由 tree.layoutSig 单独承接。
 	leftModeSig *ui.Signal[int]
 	// rightCollapsed 是右栏项目区是否收起；镜像同步供测试/逻辑读取，
 	// rightCollapsedSig 绑外层 Split.Collapsed 与顶栏切换按钮。
@@ -214,7 +214,7 @@ func newWorkspace(app *application) *workspace {
 		mode:              "pick",
 		leftView:          leftViewDiff,
 		leftViewSig:       ui.NewSignal(leftViewDiff),
-		leftModeSig:       ui.NewSignal(leftModeTree),
+		leftModeSig:       ui.NewSignal(leftModeDiff),
 		localDiffSig:      ui.NewSignal(0),
 		now:               time.Now,
 		rightCollapsedSig: ui.NewSignal(false),
@@ -232,17 +232,20 @@ func newWorkspace(app *application) *workspace {
 		rightSizeSig:      ui.NewSignal(float32(320)),
 		diffv:             diffPane{ed: &editor.DiffState{}, mdScroll: ui.NewScrollState()},
 		tree:              changeTreePane{rev: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), flatRowsSig: ui.NewSignalFunc([]sideRow(nil), nil), layoutSig: ui.NewSignal(false), list: newSelList(), flatList: newSelList(), treeRootsSig: ui.NewSignalFunc([]*sideRow(nil), nil), expanded: ui.NewSet[string]()},
-		hist:              historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal("")},
+		hist:              historyPane{rev: ui.NewSignal(0), detailRev: ui.NewSignal(0), commitsSig: ui.NewSignalFunc([]git.CommitRow(nil), nil), splitSig: ui.NewSignal(float32(420)), sel: -1, showMerges: true, selSig: ui.NewSignal(""), detailScroll: ui.NewScrollState()},
 		dirs: dirPane{
-			rev:          ui.NewSignal(0),
-			cache:        map[string][]fsEntry{},
-			loading:      map[string]bool{},
-			fail:         map[string]string{},
-			expanded:     map[string]bool{},
-			rowsSig:      ui.NewSignalFunc([]sideRow(nil), nil),
-			list:         newSelList(),
-			treeRootsSig: ui.NewSignalFunc([]*sideRow(nil), nil),
-			expandedSet:  ui.NewSet[string](),
+			rev:             ui.NewSignal(0),
+			cache:           map[string][]fsEntry{},
+			loading:         map[string]bool{},
+			fail:            map[string]string{},
+			expanded:        map[string]bool{},
+			flat:            true,
+			flatSig:         ui.NewSignal(true),
+			rootAutoPending: true,
+			rowsSig:         ui.NewSignalFunc([]sideRow(nil), nil),
+			list:            newSelList(),
+			treeRootsSig:    ui.NewSignalFunc([]*sideRow(nil), nil),
+			expandedSet:     ui.NewSet[string](),
 		},
 		search:       searchPane{rev: ui.NewSignal(0), openSig: ui.NewSignal(false), focusTick: ui.NewSignal(0), rowsSig: ui.NewSignalFunc([]sideRow(nil), nil), selList: newSelList(), treeRootsSig: ui.NewSignalFunc([]*sideRow(nil), nil), expandedSet: ui.NewSet[string]()},
 		projects:     repoPane{rev: ui.NewSignal(0), structureRev: ui.NewSignal(0), scroll: ui.NewScrollState()},
@@ -323,15 +326,12 @@ func (ws *workspace) setLeftView(view leftViewKind) {
 	ws.syncLeftModeSig()
 }
 
-// leftMode 是从 leftView/layout 派生的三档分段选中值。
+// leftMode 是从 leftView 派生的两档分段选中值：差异 / 目录。
 func (ws *workspace) leftMode() int {
 	if ws.leftView == leftViewFiles {
 		return leftModeFiles
 	}
-	if ws.tree.layout {
-		return leftModeList
-	}
-	return leftModeTree
+	return leftModeDiff
 }
 
 func (ws *workspace) syncLeftModeSig() {
@@ -634,17 +634,23 @@ func (ws *workspace) leftSidebarView() {
 	})
 }
 
-// leftSidebarHeader 统一左栏头行：标签/改动统计 + 三档分段控件（diff树 /
-// diff列表 / 目录）替代原两个 icon 按钮；模式变化同时驱动左栏内容分支。
+// leftSidebarHeader 统一左栏头行：标签/改动统计 + 两档分段控件（差异 /
+// 目录）；分段右侧是当前视图的上下文开关——差异视图是树/列表布局开关，
+// 文件视图是 flat 开关。
 func (ws *workspace) leftSidebarHeader(tk tokens) {
-	// 只按文件/ diff 两个页头分支重建；diff 内树/列表切换由 leftModeSig 绑定，
-	// 不重造头行与分段控件，焦点保持在原控件。
+	// 只按文件/ diff 两个页头分支重建；diff 内树/列表切换由 tree.layoutSig
+	// 绑定，不重造头行与分段控件，焦点保持在原控件。
 	ui.DynamicOn(func() bool { return ws.leftViewSig.Get() == leftViewFiles }, func(files bool) {
 		if files {
-			panelHeader(tk, "文件", nil, func() { ws.leftViewSegment(tk) })
+			panelHeader(tk, "文件", nil, func() {
+				ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center)).Children(func() {
+					ws.leftViewSegment(tk)
+					ws.dirFlatToggle(tk)
+				})
+			})
 			return
 		}
-		// diff 视图：归属标识 + 文件数 + 行数增删（绿加/红减）+ 三档控件
+		// diff 视图：归属标识 + 文件数 + 行数增删（绿加/红减）+ 分段 + 列表开关
 		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(func() s.Edges { return s.Pad(tk.Space(1.5)(), tk.ScrollbarGutter(), 0, tk.ScrollbarGutter()) }), s.Gap(tk.Space(1.5)), s.Align(s.Center)).Children(func() {
 			ui.Text("diff").Style(s.FontSize(tk.FontSM), s.FontWeight(600), s.TextColor(tk.Muted))
 			ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center)).Children(func() {
@@ -664,7 +670,10 @@ func (ws *workspace) leftSidebarHeader(tk tokens) {
 				}).Style(s.FontSize(tk.FontXS), s.TextColor(tk.StatusDel))
 			})
 			ui.Spacer()
-			ws.leftViewSegment(tk)
+			ui.Row().Style(s.Gap(tk.Space(1)), s.Align(s.Center)).Children(func() {
+				ws.leftViewSegment(tk)
+				ws.diffLayoutToggle(tk)
+			})
 		})
 	})
 }

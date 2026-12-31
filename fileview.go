@@ -27,7 +27,9 @@ type fileView struct {
 	// anchor 是 Markdown 预览要定位到的锚点（链接带 #片段 打开时带）：
 	// 首次预览落地滚动后清掉，watch 重载不再重复跳
 	anchor string
-	bitmap *ui.Bitmap
+	// img 是图片预览的解码结果（位图或 SVG）；unsupported 是 SVG 解析出的
+	// 不支持特性列表，位图为空，空时不渲染底部提示行
+	img imageSide
 	// imgZoom 是图片预览的缩放/平移状态；内容变化时在 applyFile 归位
 	imgZoom imageZoom
 	// focusPending 标记这次打开还没落过焦点（watch 同内容重读不重复抢）；
@@ -68,12 +70,17 @@ func (ws *workspace) fileMainView() {
 			} else {
 				loadingState()
 			}
-		case v.kind == "image" && v.bitmap != nil:
+		case v.kind == "image" && v.img.src != nil:
 			// 可缩放图片（滚轮/捏合缩放、拖拽平移、双击重置）。非 Clip/滚动
 			// 的列不许收缩（min-content=图片自然高），高图会把列底撑出
 			// pane；Grow 才是「头部之下的剩余高度」契约（坑 14）
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Background(tk.Surface)).Children(func() {
-				zoomImageView(v.bitmap, &v.imgZoom, &ws.dirs.fileZoomHandle, "图片预览")
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Background(tk.Surface)).Children(func() {
+					zoomImageView(v.img.src, &v.imgZoom, &ws.dirs.fileZoomHandle, "图片预览")
+				})
+				if len(v.img.unsupported) > 0 {
+					svgUnsupportedFooter(tk, v.img.unsupported)
+				}
 			})
 			if v.focusPending {
 				v.focusPending = false
@@ -302,11 +309,6 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 	}
 	// watch 重载时内容没变就不动状态：每次投递都会 bump 视图，
 	// 重复应用相同内容会让界面持续闪烁
-	head := content
-	if len(head) > 8192 {
-		head = head[:8192]
-	}
-	binary := isBinary(string(head))
 	same := err == nil && !ws.dirs.file.loading && ws.dirs.file.kind != "" && ws.dirs.file.content == string(content)
 	if same {
 		// 内容没变（watch 重载）：仍按新请求跳到目标行
@@ -336,24 +338,29 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 		return
 	}
 	// 原始字节全存（文本供 Markdown 预览，二进制供重读比对跳过重解码）
+	prevKind := ws.dirs.file.kind
 	ws.dirs.file.content = string(content)
 	// 内容变化即归位图片缩放：缩放属于旧内容，新内容从适配态重新看
 	ws.dirs.file.imgZoom.reset()
-	if binary {
-		// 二进制：图片扩展名走预览，其余明确提示不支持。先归到不支持，
-		// 解码成功才升级为 image——否则上一份内容解出的 kind 会被沿用
+	if isImagePath(abs) {
+		// 图片扩展名先分流：SVG 是文本形态（无 NUL）也必须走矢量预览，
+		// 不能落进源码编辑器；解码失败与二进制图片同落 unsupported。
 		ws.mdPreview = false
-		ws.dirs.file.kind = "unsupported"
-		ws.dirs.file.bitmap = nil
-		if isImagePath(abs) {
-			if bmp, derr := ui.DecodeBitmap(content); derr == nil {
-				ws.dirs.file.kind = "image"
-				ws.dirs.file.bitmap = bmp
-			}
-		}
-		if ws.dirs.file.kind != "image" {
+		ws.dirs.file.resetUnsupported()
+		if side := decodeImageSide(abs, content); side.src != nil {
+			ws.dirs.file.kind = "image"
+			ws.dirs.file.img = side
+		} else {
 			ws.dirs.file.focusPending = false
 		}
+		ws.bumpMain()
+		return
+	}
+	if isBinary(string(content)) {
+		// 非图片二进制明确提示不支持，并清掉上一份图片/文本状态
+		ws.mdPreview = false
+		ws.dirs.file.resetUnsupported()
+		ws.dirs.file.focusPending = false
 		ws.bumpMain()
 		return
 	}
@@ -361,16 +368,23 @@ func (ws *workspace) applyFile(abs string, content []byte, err error) {
 		ws.dirs.file.mdScroll = ui.NewScrollState()
 	}
 	ws.dirs.file.kind = "text"
-	ws.dirs.file.bitmap = nil
-	// 官方编辑器只读查看：按文件名选语言做语法高亮，未知扩展名为纯文本
-	st := &editor.State{
-		Buffer:          editor.NewBuffer(string(content)),
-		ReadOnly:        true,
-		LineNumbers:     editor.LineNumbersOn,
-		NoScrollPastEnd: true,
+	ws.dirs.file.img = imageSide{}
+	// 同一文件仍是文本：复用官方编辑器状态并 Reset 缓冲，保留滚动、光标
+	// 与折叠按行映射到新内容；首次打开或从图片/不支持切回文本才新建状态。
+	if prevKind == "text" && ws.dirs.file.ed != nil && ws.dirs.file.ed.Buffer != nil {
+		ws.dirs.file.ed.Buffer.Reset(string(content))
+		ws.dirs.file.ed.Buffer.SetLanguage(editor.LanguageFor(abs))
+	} else {
+		// 官方编辑器只读查看：按文件名选语言做语法高亮，未知扩展名为纯文本
+		st := &editor.State{
+			Buffer:          editor.NewBuffer(string(content)),
+			ReadOnly:        true,
+			LineNumbers:     editor.LineNumbersOn,
+			NoScrollPastEnd: true,
+		}
+		st.Buffer.SetLanguage(editor.LanguageFor(abs))
+		ws.dirs.file.ed = st
 	}
-	st.Buffer.SetLanguage(editor.LanguageFor(abs))
-	ws.dirs.file.ed = st
 	if isMarkdownPath(abs) {
 		// 同会话内容重载复用 Options（已解码图片不重拉）；换文件/换连接才重建
 		v := ws.dirs.file
@@ -412,16 +426,10 @@ func (ws *workspace) relPath(abs string) string {
 	return filepath.ToSlash(rel)
 }
 
-// imageExtensions 支持预览的图片扩展名（ui.DecodeBitmap 支持的格式）。
-var imageExtensions = map[string]bool{
-	"png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true, "bmp": true,
-}
-
-// isImagePath 按扩展名判断是否可作图片预览。
-func isImagePath(path string) bool {
-	dot := strings.LastIndex(path, ".")
-	if dot == -1 {
-		return false
-	}
-	return imageExtensions[strings.ToLower(path[dot+1:])]
+// resetUnsupported 清掉上一份图片/文本状态并归到不支持：解码失败与二进制
+// 图片共用同一占位口径，不能沿用旧的 kind/编辑器。
+func (v *fileView) resetUnsupported() {
+	v.kind = "unsupported"
+	v.img = imageSide{}
+	v.ed = nil
 }

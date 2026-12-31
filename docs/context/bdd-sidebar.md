@@ -6,10 +6,11 @@
 
 ## 范围与边界
 
-- 做：工作区页左栏 `diff` / 文件列表视图切换与 diff 树/列表布局切换合并为
-  左栏头行三档分段控件 `diff树 / diff列表 / 目录`（默认 diff树，原两个 icon
-  按钮替换）；可反复切换；右栏项目卡可收起，按钮在工作区/提交历史共用顶栏行
-  的最右端。
+- 做：工作区页左栏 `diff` / 文件列表视图用左栏头行两档分段控件
+  `差异 / 目录`（默认差异）切换；分段右侧是当前视图的上下文开关——差异为
+  列表图标开关（无边框/底色，按下变 Accent 色；按下平铺列表、松开层级树），
+  文件为 flat 图标开关；
+  可反复切换；右栏项目卡可收起，按钮在工作区/提交历史共用顶栏行的最右端。
 - 不做：历史页不改布局（提交列表/详情保持原样，不提供文件树）；不持久化
   左栏视图与右栏收起状态（按 tab 运行态，切 tab 保留、重启不恢复）；不改
   diff 树/列表布局的既有语义与偏好落盘口径。
@@ -21,17 +22,21 @@
 
 ## 交互契约
 
-- 左栏头行：diff 视图显示「diff」+ 改动统计 + 头部三档分段控件；文件视图
-  显示「文件」+ 同一三档分段控件（不显示改动统计）。diff 的改动统计=文件数
+- 左栏头行：diff 视图显示「diff」+ 改动统计 + 两档分段控件 + 分段右侧的
+  列表图标开关；文件视图显示「文件」+ 同一两档分段控件 + 分段右侧的
+  flat 图标开关（不显示改动统计）。diff 的改动统计=文件数
   + 行数增删：绿 `+N`（StatusAdd）/红 `-N`（StatusDel），只显示带符号数字；
   扫描中统计保持计数不变（不再显示「扫描中…/刷新中…」文字，扫描态统一由
   顶栏刷新按钮的转圈与禁用呈现）；数据来自 `git.Change.Added/Deleted`（unstaged/
   staged 按分区 numstat，未跟踪文本按内容行数计新增、二进制 0），模型变化经
-  `tree.rev` 重算。分段控件选项为
-  `diff树 / diff列表 / 目录`，无障碍 Label 为「左栏视图」：选「diff树」切回
-  diff 视图并落层级树；选「diff列表」切回 diff 视图并落平铺列表；选「目录」切到
-  文件列表视图（按需激活目录）。三档内边距收窄以与头行标签/
-  统计同排不溢出（窄栏下仍需完整落在头行内）。
+  `tree.rev` 重算。分段控件选项为 `差异 / 目录`，无障碍 Label 为「左栏视图」：
+  选「差异」切回 diff 视图（树/列表布局保持当前选择）；选「目录」切到文件列表
+  视图（按需激活目录）。分段右侧的列表图标开关按下=平铺列表、松开=层级树（只
+  写 `tree.layoutSig`，无文字、无边框/底色、按下只换图标色，无障碍 Label
+  「diff 布局」）；flat 图标开关按下=单目录链压缩成一行、松开=逐级分行展开并
+  保留已展开层级（同上无边框/底色，无障碍 Label「flat 模式」，默认按下）。分段内边距收窄以与头行标签/统计同排不溢出（窄栏下分段与右侧开关
+  仍需完整落在头行内）；分段整框与右侧开关共用 `leftHeaderControlH`，并排时
+  同高同顶边（右侧按钮不得高出分段一截）。
 - 默认左栏为 diff 视图；切换同步更新 `leftView` 镜像与 `leftViewSig`，重建
   左栏头行与内容分支，不 bump 整页；隐藏分支用 `ui.Show` 只构建激活分支，不
   创建 `treeList`、空态与信号订阅。
@@ -47,9 +52,9 @@
   文件（git 状态 D）不提供该菜单项；文件树自身右键不重复；父目录刷新后目标
   仍不存在、祖先读取失败（优先于旧缓存行判定）或切回 diff 视图时清理待定位
   状态，不无限等待。
-- 左栏三档分段控件的 diff树/diff列表 在每次选择后更新
-  `ws.tree.layoutSig`（目录档保留 layout，不重置），支持连续多次往返切换，
-  选中态跟随当前分支。
+- 差异视图的列表图标开关在每次切换后更新 `ws.tree.layoutSig`，支持连续多次
+  往返切换，按下态跟随当前布局；两档分段的选中态只跟随 `leftView`，与布局无关
+  （切到目录再切回差异保留布局）。
 - 右栏：只剩项目卡（含头行统计与「全部 fetch」入口），占满右栏高度；顶栏
   「工作区 / 提交历史」行最右图标按钮文案随状态为「隐藏项目栏」/「显示项目栏」，
   无障碍 Label 与 tooltip 同文案。
@@ -69,7 +74,8 @@
 ```gherkin
 Given 工作区有 git 仓库与改动文件
 When 进入工作区页
-Then 左栏默认是 diff 视图，头行三档控件选中「diff树」（头行「diff」+ 改动统计 + 三档控件）
+Then 左栏默认是 diff 视图，两档分段选中「差异」，右侧列表图标开关松开（层级树）
+（头行「diff」+ 改动统计 + 分段 + 列表图标开关）
 And 文件视图不渲染（「文件」头行与文件树行不出现）
 And 不发起目录读取（dirs.cache 为空）
 ```
@@ -77,7 +83,7 @@ And 不发起目录读取（dirs.cache 为空）
 #### Scenario: 切换到文件列表视图并按需加载目录
 ```gherkin
 Given 工作区默认 diff 视图且未读取目录
-When 点击左栏头行三档控件的「目录」
+When 点击左栏头行两档分段的「目录」
 Then 左栏切到文件列表视图，头行显示「文件」且分段选中「目录」
 And 激活入口统一加载根目录（已有缓存则刷新根与已展开目录）并显示真实文件树
 And 原 diff 视图卸载，其行不渲染
@@ -86,12 +92,15 @@ And 原 diff 视图卸载，其行不渲染
 #### Scenario: 切回 diff 视图并切换树/列表布局
 ```gherkin
 Given 左栏在文件列表视图
-When 点击「diff树」
-Then 左栏切回 diff 视图并显示层级树，文件视图完全卸载，分段选中「diff树」
-When 点击「diff列表」
-Then 切到平铺列表，分段选中「diff列表」
-When 再点击「diff树」
-Then 切回层级树，分段选中「diff树」
+When 点击「差异」
+Then 左栏切回 diff 视图并恢复布局（默认层级树），文件视图完全卸载，分段选中「差异」
+And 头行右侧是列表图标开关，松开态对应层级树
+When 点击列表图标
+Then 切到平铺列表，开关变为按下态，分段仍选中「差异」
+When 再点击列表图标
+Then 切回层级树，开关回到松开态，分段仍选中「差异」
+When 切到「目录」再切回「差异」
+Then 保留刚才的树/列表布局选择
 ```
 
 #### Scenario: 文件视图隐藏时不触发目录重读、切回时统一刷新
@@ -101,6 +110,51 @@ When 切回 diff 视图后收到文件监听事件（或远程轮询）
 Then 不发起目录重读，旧缓存保持不变
 When 再切回文件列表视图
 Then 统一刷新根与已展开缓存目录，显示最新目录内容
+```
+
+#### Scenario: 文件视图 flat 图标开关与单目录链压缩
+```gherkin
+Given 根下有目录 chain（内含 chain/mid/deep/file.txt）与文件 other.txt
+When 点击左栏头行「目录」切到文件列表视图
+Then flat 图标开关默认按下，根层显示 chain 与 other.txt
+When 展开 chain 行
+Then 行标签压缩为 chain/mid/deep 并显示 file.txt，行 id 取链首 chain、abs 取链末端 deep
+And 右键复制路径/名称与暂存目录作用于链末端
+When 点击 flat 图标开关松开
+Then 逐级分行显示 chain、mid、deep 并保留已展开层级
+And 两档分段在左、flat 图标开关在右，都完整落在窄栏头行内
+```
+
+#### Scenario: 根单链仅首读自动展开一次
+```gherkin
+Given flat 开启且根下只有唯一目录 top（内含 top/mid/file.txt）且无文件
+When 首次激活文件视图
+Then top/mid 自动展开并显示 file.txt
+When 用户收起 top 后切走再切回文件视图
+Then 不自动重新打开该链
+Given 首读时根下有多条目
+When 之后刷新使根下只剩唯一目录
+Then 不自动展开该目录（只首读评估一次）
+```
+
+#### Scenario: 目录链刷新拆链/延长与失败停止
+```gherkin
+Given chain 已压缩展开且链中间层已有缓存
+When 中间层新增文件或目录后刷新
+Then 链在中间层拆开并显示新增条目
+And 末端变为唯一子目录时链延长并继续加载
+When 链下一层或已缓存中间层读取失败
+Then 停止推进且自动 watch/poll 不重试失败层，旧缓存不继续压缩或派生子行
+When 用户显式重新展开、切回文件视图或切换 flat
+Then 失败层每次显式入口最多重试一次，恢复后链重新压缩
+```
+
+#### Scenario: SSH 远程目录链与本地同管线
+```gherkin
+Given 远程根存在单目录链且文件视图激活
+When 中间层变化后远程轮询
+Then 按本地同一规则拆链/延长并刷新链上各级
+And 隐藏文件视图时轮询不重读目录，切回文件视图统一刷新
 ```
 
 #### Scenario: diff 文件行右键定位到文件列表
@@ -186,7 +240,7 @@ Then 顶栏收起按钮、项目卡与历史搜索框都在窗口内，无溢出
 | 场景 | 测试 |
 |---|---|
 | 默认 diff、不挂载文件视图、不读目录 | `TestWorkView` / `TestLeftSidebarViewSwitch` |
-| 左栏三档分段切换 diff树/diff列表/目录（顺序）、无旧 icon、窄栏不溢出 | `TestLeftSidebarViewSwitch` / `TestSidebarLayoutToggle` |
+| 左栏两档分段（差异/目录）切换、差异右侧列表开关切换树/列表（顺序）、无旧 icon、窄栏不溢出 | `TestLeftSidebarViewSwitch` / `TestSidebarLayoutToggle` |
 | diff 头行文件数 + 绿加/红减行数统计（含重扫更新）与 git 行数采集 | `TestDiffHeaderLineStats` / `TestCollectChangesLineStats` |
 | 隐藏不重读目录、切回统一刷新（根 + 已展开目录） | `TestHiddenFileViewSkipsDirReload` |
 | 历史页按隐藏跳过目录重读、返回工作区刷新 | `TestHistoryPageSkipsDirReloadAndRefreshesOnReturn` |
@@ -194,6 +248,7 @@ Then 顶栏收起按钮、项目卡与历史搜索框都在窗口内，无溢出
 | 目录数据仍统一维护（隐藏时共享 changes 派生重建） | `TestHiddenFileViewSharesDirRows` |
 | 文件视图加载/空态/错误态 | `TestDirPaneLoadingStateCentered` / `TestDirPaneEmptyDirState` / `TestDirPaneLoadErrorRetries` |
 | 目录树懒加载与展开/分行滚动 | `TestDirTreeRowToggle` / `TestSidebarScrollsDirTree` |
+| 单链压缩/flat 图标开关/根单链首读自动展开/刷新拆链延长/SSH/定位/失败停止/暂存末端 | `TestDirChainCompressExpandCollapseAndMenu` / `TestDirFlatToggleButton` / `TestDirRootSingleChainAutoExpandAndCollapseSticks` / `TestDirRootSingleChainAutoExpandOnlyFirstRead` / `TestDirChainRefreshSplitsAndExtends` / `TestDirChainLocateFile` / `TestDirChainRemoteSSH` / `TestDirChainStopsOnReadFailure` / `TestDirChainCachedReloadFailureStopsAndRecovers` / `TestDirChainMenuStagesEnd` |
 | 从 diff 文件行定位到文件列表（树/平铺、居中滚动、选中、不重复菜单、不改主区） | `TestDirFileChain` / `TestDiffFileLocateInFileList` / `TestDiffFlatListLocateInFileList` / `TestLocateScrollsOffscreenRow` |
 | 删除/不存在文件不定位、加载中取消 | `TestDeletedFileHasNoLocateItem` / `TestLocateMissingFileClearsPending` / `TestLocatePendingCancelledOnSwitchBack` |
 | 定位等待父目录刷新、异步落地后消费、失败清 pending | `TestLocateStaleCacheDoesNotSelectBeforeRefresh` / `TestLocateConsumesAfterAsyncDirLoads` / `TestLocateClearsPendingOnAncestorFailure` |

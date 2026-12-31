@@ -84,10 +84,10 @@ func assertContentModeChoice(t *testing.T, tt *ui.Tester, label string, disabled
 	}
 }
 
-// assertLeftViewMode 断言左栏三档分段控件只有目标档选中（三档始终可用）。
+// assertLeftViewMode 断言左栏两档分段控件只有目标档选中（两档始终可用）。
 func assertLeftViewMode(t *testing.T, tt *ui.Tester, want string) {
 	t.Helper()
-	for _, label := range []string{"diff树", "diff列表", "目录"} {
+	for _, label := range []string{"差异", "目录"} {
 		info, ok := tt.AccessNamed(label)
 		if !ok {
 			t.Fatalf("left view segment %q missing: %q", label, tt.Texts())
@@ -99,9 +99,9 @@ func assertLeftViewMode(t *testing.T, tt *ui.Tester, want string) {
 			t.Errorf("%s checked = %v, want selected %q", label, got, want)
 		}
 	}
-	// 期望顺序：diff树 → diff列表 → 目录（从左到右）
+	// 期望顺序：差异 → 目录（从左到右）
 	var prevRight float32
-	for _, label := range []string{"diff树", "diff列表", "目录"} {
+	for _, label := range []string{"差异", "目录"} {
 		info, _ := tt.AccessNamed(label)
 		if prevRight > 0 && info.Bounds.X < prevRight-1 {
 			t.Errorf("segment %q starts at X=%.1f before previous ends at %.1f", label, info.Bounds.X, prevRight)

@@ -48,9 +48,16 @@ type historyPane struct {
 	restore       string
 	detailText    string
 	detailLoading bool
+	// detailLoaded 标记当前 detailHash 的补丁已成功落地；空补丁提交的
+	// detailText 也是空串，不能用它判断加载完成。
+	detailLoaded bool
 	// files/diffs 是选中提交补丁的逐文件官方 diff 视图状态
 	files []editor.FilePatch
 	diffs []editor.DiffState
+	// detailScroll 是提交详情外层滚动位置：同一提交重读/切布局时保留，
+	// 换到不同提交从顶部开始；detailHash 记当前滚动位置所属提交。
+	detailScroll *ui.ScrollState
+	detailHash   string
 	// gen 是列表加载世代：loadCommits 递增、追加页捕获，在途结果凭世代
 	// 落地——fetch/pull 后的重载不会被旧分页结果追加污染
 	gen int
@@ -278,6 +285,7 @@ func (ws *workspace) refilterCommits() {
 func (ws *workspace) clearDetail() {
 	ws.histDetailSlot.cancel()
 	ws.hist.detailLoading = false
+	ws.hist.detailLoaded = false
 	ws.hist.detailText = ""
 	ws.hist.files = nil
 	ws.hist.diffs = nil
@@ -405,6 +413,16 @@ func (ws *workspace) setHistSel(i int) {
 // loadCommitDetail 加载选中提交的补丁，按文件拆成官方 diff 视图
 // （SetPatch 保留 git 的 hunk 边界与原文件行号）。
 func (ws *workspace) loadCommitDetail(row git.CommitRow) {
+	// 同提交已加载完成（如例行刷新恢复同一选中）：补丁由 hash 唯一决定，
+	// 不重读、不闪 loading，滚动位置保持
+	if ws.hist.detailHash == row.Hash && ws.hist.detailLoaded && !ws.hist.detailLoading {
+		return
+	}
+	if ws.hist.detailHash != row.Hash {
+		ws.hist.detailHash = row.Hash
+		ws.hist.detailScroll = ui.NewScrollState()
+	}
+	ws.hist.detailLoaded = false
 	ws.hist.detailText = ""
 	ws.hist.detailLoading = true
 	ws.bumpHistDetail()
@@ -439,6 +457,7 @@ func (ws *workspace) applyCommitDetail(repo string, row git.CommitRow, patch str
 		return
 	}
 	ws.hist.detailText = patch
+	ws.hist.detailLoaded = true
 	ws.setCommitPatch(patch)
 	ws.bumpHistDetail()
 }

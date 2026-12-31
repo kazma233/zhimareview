@@ -11,7 +11,8 @@
 > 2026-12-11：依赖升级到 MyGo 1.0.0-beta.11；beta.7–11 无本项目所用 API 的
 > 破坏性变更。tab 拖拽排序与关闭钮改用框架 `TabsBase.Reorder`/`OnClose`；
 > 统一/分栏切换复用同一 `DiffState`（beta.7 修复重挂绘制），内容变化仍换新
-> 状态以重置会话态。`go build`、`go vet`、`go tool mygo vet`、
+> 状态以重置会话态（2026-12-30 修订：内容变化改为复用同一 `DiffState` 并
+> Reset 两侧缓冲保留滚动/展开/选区，见顶部同日条目）。`go build`、`go vet`、`go tool mygo vet`、
 > `go test -race ./...` 与 `go tool mygo build` 均通过；窗口内渲染与交互需人工冒烟。
 >
 > 2026-12-13：依赖升级到 MyGo 1.0.0-beta.12；无本项目所用 API 的破坏性变更。
@@ -99,6 +100,23 @@
 > `go tool mygo vet .`、`go build -tags e2e ./...`、`go test ./...`、
 > `CGO_ENABLED=0 go test ./...` 与 `go tool mygo build -skip-dmg` 全部通过。
 > 窗口内渲染与交互需人工冒烟。
+
+2026-12-31（左栏头行改两档分段 + 上下文开关）：左栏头行由三档分段
+`diff树 / diff列表 / 目录` 改为两档 `差异 / 目录`；分段右侧是当前视图的
+上下文开关——差异视图为列表图标开关（lucide list，无文字，按下平铺列表、
+松开层级树，只写 `tree.layoutSig`，无障碍 Label「diff 布局」），文件视图为 flat
+图标开关（lucide folder-minus，目录加/减号表示收起中间层级，无障碍 Label
+「flat 模式」）；两者都是 `ui.ToggleBase`（无边框、无底色）的 icon toggle，
+无文字按钮，按下只把图标换成 Accent 色，hover 换成正文色。两档分段只
+跟随 `leftView`，`leftModeSig` 取值
+收敛为 `leftModeDiff / leftModeFiles`；`setTreeLayout` 不再连带写分段信号。
+两个开关共用 `leftHeaderIconToggleStyle`（按下态、尺寸、hover 同一份），分段
+整框与右侧开关共用 `leftHeaderControlH`（`RowH - Space(0.5)`）同高同顶边，窄栏
+仍完整落在 30px 头行内。该条取代 2026-12-21 修二十六/二十七与 2026-12-30
+条目里「三档控件」及「flat 在三档左侧」的口径。测试见
+`TestLeftSidebarViewSwitch`、`TestSidebarLayoutToggle`、`TestDirFlatToggleButton`。
+
+2026-12-30（SVG 预览、滚动保持、目录单链压缩）：三项定版并落地。① SVG：文件查看器与主区 diff 对 `.svg` 按图片预览（扩展名优先分流，文本形态 SVG 不进源码/文本 diff）；`decodeImagePreview` 统一解码（`ui.ParseSVG` 取 `Unsupported()` 列表，其余 `ui.DecodeBitmap`，Markdown 共用），`zoomImageView` 改吃 `ui.ImageSource` 并以官方 `Image` + `Pose` 渲染/缩放（SVG currentColor/深浅主题由框架处理）；文件图片区与 diff 每侧图片列底部在 `Unsupported()` 非空时显示「不支持的特性：…」，空时隐藏整行；本地与 SSH 走同一读取、判定、解码、刷新与错误口径。② 滚动保持：内容变化不重置阅读位置——只读文本复用 `editor.State` 并 `Buffer.Reset`，主 diff 复用 `DiffState` 并 Reset 两侧缓冲（按行映射滚动/展开/选区），提交历史详情外层 `ScrollView` 用按提交 hash 持有的 `ui.ScrollState`（同提交重挂/切布局保留、换提交回顶），Markdown 预览沿用会话级 `ScrollState`；同内容重读早退，图片内容变化仍归位缩放。③ 目录列表：默认 flat 模式把单目录链压缩成一行（可见条目恰好只有 1 个目录且无文件时并入，遇空目录/文件/多条目/未缓存/失败停止；标签用真实 `/` 拼接，不做 Java 包名点号或源码根特判）；行 id 用链首保稳定、abs 用链末端（右键复制/暂存作用于末端）；整链展开/收起，收起保留已解析的 `a/b/c` 标签，链中间目录记 expanded 供刷新目标/定位/切模式；根下只有唯一目录且无文件时首读自动展开链并续加载，用户显式收起后刷新/切回不再重开；文件视图头行新增 `flat` 按下态开关（默认按下；松开回到原有逐级分行展开，保留展开层级；2026-12-31 起位于两档分段右侧）；链推进统一走 `advanceDirChains`，隐藏视图/断线/失败/换根作废时停止，显式入口可重试失败层一次；SSH 与本地同管线、刷新覆盖链上各级。该条取代 2026-11-16 五次决策中「目录树默认全收起、单链压缩仅改动树/搜索树」的旧口径（改动树/搜索树行为不变）。测试见 svg_preview_test.go、scroll_keep_test.go、dirchain_test.go。
 
 2026-12-28（项目卡分支行）：分支行顺序调整为分支图标 + 分支名 + 待拉取数
 （behind ↓）+ 待 push 数（ahead ↑）+ `N 个变更`（原「N 处改动」，零为
@@ -342,7 +360,8 @@ Ctrl/Cmd 悬停链接要立即显示目标提示：`markdownPreview` 用 `ui.The
   废弃——改为**单链目录压缩**（compressDirChain，GitHub/VSCode 惯例）：无文件
   的单孩子目录链合并成一行 a/b/c（id/聚合取链最深层），仓库节点与文件不参与
   合并；教训：拿不准交互语义时先问「缺省态该是什么」，改缺省比加自动化规则
-  简单。提交列表行布局（2026-11-16，同日修订）：message+分支徽标合并一列
+  简单。（2026-12-30 修订：目录树本身也默认 flat 单链压缩并可切回逐级分行，
+  见顶部同日条目；这里的 compressDirChain 仍只指改动树/搜索树。）提交列表行布局（2026-11-16，同日修订）：message+分支徽标合并一列
   Grow 占满剩余宽度，超出省略号；hover 出完整 message 与全部分支（node.Tooltip
   原生提示层）；作者/日期列固定宽、钉在行尾。曾试过「信息列封顶行宽 50%、
   作者/日期紧跟不钉行尾」，拖宽分隔条后省出的空间全部堆成行尾空白且随宽度

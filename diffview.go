@@ -45,15 +45,19 @@ func loadSides(v git.Change) (*diffSides, error) {
 	return loadSidesContext(context.Background(), v)
 }
 
+// oldSidePath 是改动旧侧在 git 对象/解码时的路径：改名/复制的旧内容在
+// OrigPath。porcelain v1 目前不在工作区侧报 R（拆成 D + untracked），
+// unstaged 通常等于 Path；统一口径，口径变化时旧侧仍正确。
+func oldSidePath(v git.Change) string {
+	if v.OrigPath != "" {
+		return v.OrigPath
+	}
+	return v.Path
+}
+
 func loadSidesContext(ctx context.Context, v git.Change) (*diffSides, error) {
 	s := &diffSides{}
-	// oldPath 是旧侧在 git 对象里的路径：改名/复制的旧内容在 OrigPath。
-	// porcelain v1 目前不在工作区侧报 R（拆成 D + untracked），unstaged
-	// 分支通常等于 Path；统一口径，口径变化时旧侧仍正确
-	oldPath := v.Path
-	if v.OrigPath != "" {
-		oldPath = v.OrigPath
-	}
+	oldPath := oldSidePath(v)
 	// showObjectBytes 读对象字节：ShowObject 的 string 经 Run 的 bytes.Buffer
 	// 原样保留二进制内容，转换无损，不为此加 git 包的 []byte 变体
 	showObjectBytes := func(rev, path string) ([]byte, error) {
@@ -113,8 +117,9 @@ func loadSidesContext(ctx context.Context, v git.Change) (*diffSides, error) {
 		if !found {
 			return s, nil
 		}
-		// 未跟踪文件没有 diff 可问，直接看内容里有没有 NUL；新侧即工作区内容
-		if isBinary(content) {
+		// 未跟踪文件没有 diff 可问，直接看内容里有没有 NUL；图片扩展名（含
+		// 文本形态的 SVG）一律走图片对比，不因没有 NUL 落成文本 diff。
+		if isImagePath(v.Path) || isBinary(content) {
 			if err := fillBinary([]byte(content), true); err != nil {
 				return nil, err
 			}
@@ -123,9 +128,13 @@ func loadSidesContext(ctx context.Context, v git.Change) (*diffSides, error) {
 		s.newValue = content
 		return s, nil
 	case "staged":
-		binary, err := git.IsBinaryDiffContext(ctx, v.RepoPath, v.Path, true)
-		if err != nil {
-			return nil, err
+		binary := isImagePath(v.Path)
+		if !binary {
+			var err error
+			binary, err = git.IsBinaryDiffContext(ctx, v.RepoPath, v.Path, true)
+			if err != nil {
+				return nil, err
+			}
 		}
 		s.binary = binary
 		if s.binary {
@@ -147,9 +156,15 @@ func loadSidesContext(ctx context.Context, v git.Change) (*diffSides, error) {
 		s.oldValue, s.newValue = oldVal, newVal
 		return s, nil
 	default:
-		binary, err := git.IsBinaryDiffContext(ctx, v.RepoPath, v.Path, false)
-		if err != nil {
-			return nil, err
+		// 图片扩展名（含文本 SVG）不走 git 二进制探测：SVG 在 git 眼里是
+		// 文本，必须按图片两侧取字节才能做预览对比。
+		binary := isImagePath(v.Path)
+		if !binary {
+			var err error
+			binary, err = git.IsBinaryDiffContext(ctx, v.RepoPath, v.Path, false)
+			if err != nil {
+				return nil, err
+			}
 		}
 		s.binary = binary
 		if s.binary {
@@ -203,10 +218,10 @@ type diffPane struct {
 	seq     int
 	loading bool
 	sides   *diffSides
-	// bitmapOld/bitmapNew 是二进制图片两侧的解码结果（nil=该侧无字节或
-	// 解码失败，渲染时按占位提示处理）
-	bitmapOld *ui.Bitmap
-	bitmapNew *ui.Bitmap
+	// imgOld/imgNew 是图片两侧的解码结果（位图或 SVG；src=nil 表示该侧
+	// 无字节或解码失败，渲染时按占位提示处理）
+	imgOld imageSide
+	imgNew imageSide
 	// imgZoom 是图片对比两列共享的缩放/平移状态（两列传同一指针即联动）；
 	// 内容变化时在 applyDiffState 归位
 	imgZoom imageZoom
@@ -392,13 +407,22 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 		}
 		return
 	}
-	// 内容变化换一个新的 DiffState：滚动、展开、选区都属于旧内容，
-	// 新内容从默认态展示。框架已支持换缓冲复用状态，这里是要显式重置。
-	ws.diffv.ed = &editor.DiffState{HunkActions: hunkActions, ExpandUnchanged: ws.diffPrefs().Expand}
+	// 同一会话的文本 diff 内容变化：复用现有 DiffState 并 Reset 两侧缓冲，
+	// 保留滚动、展开与选区按行映射到新内容；首次打开、换文件或从图片/
+	// 二进制切回文本时仍新建状态（旧状态没有可复用的文本会话）。
+	sameSession := ws.diffv.open != nil && fileID(*ws.diffv.open) == fileID(v)
+	prevText := sameSession && ws.diffv.sides != nil && !ws.diffv.sides.binary
+	reuseEd := prevText && !sides.binary && ws.diffv.ed != nil &&
+		ws.diffv.ed.Old != nil && ws.diffv.ed.New != nil
+	if reuseEd {
+		ws.diffv.ed.HunkActions = hunkActions
+	} else {
+		ws.diffv.ed = &editor.DiffState{HunkActions: hunkActions, ExpandUnchanged: ws.diffPrefs().Expand}
+	}
 	ws.diffv.sides = sides
 	ws.diffv.loading = false
-	ws.diffv.bitmapOld = nil
-	ws.diffv.bitmapNew = nil
+	ws.diffv.imgOld = imageSide{}
+	ws.diffv.imgNew = imageSide{}
 	// 内容变化即归位图片缩放：缩放属于旧内容，新内容从适配态重新看
 	ws.diffv.imgZoom.reset()
 	// Markdown 预览的本地/远程图片按文件所在目录解析（会话内 Options 独立，
@@ -421,20 +445,17 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 		// 二进制内容不支持 Markdown 预览，切回后才能从干净状态进入
 		ws.mdPreview = false
 		// 图片在状态应用时解码一次（帧内不做 IO/解码）；单侧解码失败不
-		// 影响另一侧展示
+		// 影响另一侧展示。旧侧按原路径扩展名解码（改名可能带扩展名变化），
+		// 新侧按当前路径。
 		if len(sides.binOld) > 0 {
-			if bmp, err := ui.DecodeBitmap(sides.binOld); err == nil {
-				ws.diffv.bitmapOld = bmp
-			}
+			ws.diffv.imgOld = decodeImageSide(oldSidePath(v), sides.binOld)
 		}
 		if len(sides.binNew) > 0 {
-			if bmp, err := ui.DecodeBitmap(sides.binNew); err == nil {
-				ws.diffv.bitmapNew = bmp
-			}
+			ws.diffv.imgNew = decodeImageSide(v.Path, sides.binNew)
 		}
 		// 只有真的渲染出图片才有可聚焦的内容：两侧都解码失败时请求作废，
 		// 免得遗留的 pending 在之后别的会话上突然生效
-		if takeFocus && (ws.diffv.bitmapOld != nil || ws.diffv.bitmapNew != nil) {
+		if takeFocus && (ws.diffv.imgOld.src != nil || ws.diffv.imgNew.src != nil) {
 			ws.diffv.focusPending = true
 		}
 		// 主区只跟 mainRev 重建（diffv.rev 无订阅者）：二进制落地不 bump
@@ -451,8 +472,13 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	// 官方 diff 视图：统一/分栏、折叠上下文、内置查找；staged 只读无还原。
 	// ExpandUnchanged 取打开时的全局偏好（diffPane.expand）
 	// （布局在渲染帧按全局偏好 diffPrefs().Layout 写入，打开时不定）
-	ws.diffv.ed.Old = editor.NewBuffer(sides.oldValue)
-	ws.diffv.ed.New = editor.NewBuffer(sides.newValue)
+	if reuseEd {
+		ws.diffv.ed.Old.Reset(sides.oldValue)
+		ws.diffv.ed.New.Reset(sides.newValue)
+	} else {
+		ws.diffv.ed.Old = editor.NewBuffer(sides.oldValue)
+		ws.diffv.ed.New = editor.NewBuffer(sides.newValue)
+	}
 	lang := editor.LanguageFor(v.Path) // 未知扩展名返回 nil，按纯文本
 	ws.diffv.ed.Old.SetLanguage(lang)
 	ws.diffv.ed.New.SetLanguage(lang)
@@ -460,6 +486,9 @@ func (ws *workspace) applyDiffState(seq int, v git.Change, sides *diffSides) {
 	// 折叠分隔条走应用版渲染：官方默认的「N unmodified lines」按钮一次
 	// 点击全展开整段折叠行，这里改为分步展开（见 renderSeparator）
 	ws.diffv.ed.RenderSeparator = ws.renderSeparator
+	if reuseEd {
+		ws.diffv.ed.Refresh()
+	}
 	ws.bumpMain()
 }
 
@@ -990,8 +1019,8 @@ func (ws *workspace) diffView() {
 // 失败的一侧渲染占位文案，不挡住另一侧。
 func (ws *workspace) binaryDiffView(tk tokens) {
 	sides := ws.diffv.sides
-	oldOk := ws.diffv.bitmapOld != nil || len(sides.binOld) > 0
-	newOk := ws.diffv.bitmapNew != nil || len(sides.binNew) > 0
+	oldOk := ws.diffv.imgOld.src != nil || len(sides.binOld) > 0
+	newOk := ws.diffv.imgNew.src != nil || len(sides.binNew) > 0
 	if !oldOk && !newOk {
 		emptyState("二进制文件", "无法以文本方式比较，可在侧栏列表右键暂存、取消暂存或还原文件")
 		return
@@ -1000,46 +1029,49 @@ func (ws *workspace) binaryDiffView(tk tokens) {
 	// Stretch：默认对齐会把 pane 列垂直居中，图片区高度塌成标签行高
 	//（headless 探针实抓）
 	ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Stretch)).Children(func() {
-		side := func(label string, bmp *ui.Bitmap, data []byte, handle *ui.Element) {
+		side := func(label string, img imageSide, data []byte, handle *ui.Element) {
 			ui.Column().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Height(tk.Space(5)), style.Padding(func() style.Edges { return style.Pad(0, tk.Space(2)(), 0, tk.Space(2)()) }), style.Gap(tk.Space(2)), style.Align(style.Center)).Children(func() {
 					ui.Text(label).Style(style.FontSize(tk.FontXS), style.TextColor(tk.Muted))
-					if bmp != nil {
-						w, h := bmp.Size()
-						ui.Textf("%d×%d · %s", w, h, formatBytes(len(data))).Style(style.FontSize(tk.FontXS), style.TextColor(tk.Muted))
+					if img.src != nil {
+						w, h := imageSourceSize(img.src)
+						ui.Textf("%s×%s · %s", formatImageDim(w), formatImageDim(h), formatBytes(len(data))).Style(style.FontSize(tk.FontXS), style.TextColor(tk.Muted))
 					}
 				})
 				ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Background(tk.Surface)).Children(func() {
-					if bmp != nil {
+					if img.src != nil {
 						// 两列传同一状态指针：滚轮/拖拽作用任一列都联动。
 						// handle 只绑实际渲染出图片的一列（一个 Handle 绑
 						// 两个控件会 panic），由调用方择一传入
-						zoomImageView(bmp, &ws.diffv.imgZoom, handle, label+"图片")
+						zoomImageView(img.src, &ws.diffv.imgZoom, handle, label+"图片")
 						return
 					}
 					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						ui.Text("无法解码该图片").Style(style.TextColor(tk.Muted), style.FontSize(tk.FontSM))
 					})
 				})
+				if len(img.unsupported) > 0 {
+					svgUnsupportedFooter(tk, img.unsupported)
+				}
 			})
 		}
 		// 焦点 Handle 绑到真正渲染出图片的列：优先新版；删除图片只剩旧版
 		// 时绑旧版，否则打开请求的聚焦永远悬空
 		var oldHandle, newHandle *ui.Element
 		switch {
-		case ws.diffv.bitmapNew != nil:
+		case ws.diffv.imgNew.src != nil:
 			newHandle = &ws.diffv.zoomHandle
-		case ws.diffv.bitmapOld != nil:
+		case ws.diffv.imgOld.src != nil:
 			oldHandle = &ws.diffv.zoomHandle
 		}
 		if oldOk {
-			side("旧版", ws.diffv.bitmapOld, sides.binOld, oldHandle)
+			side("旧版", ws.diffv.imgOld, sides.binOld, oldHandle)
 		}
 		if oldOk && newOk {
 			ui.Divider()
 		}
 		if newOk {
-			side("新版", ws.diffv.bitmapNew, sides.binNew, newHandle)
+			side("新版", ws.diffv.imgNew, sides.binNew, newHandle)
 		}
 		// 打开请求把焦点落到实际渲染出的图片列；AutoFocus 在本帧布局后生效，
 		// watch 同内容重读已早退、不会重新请求

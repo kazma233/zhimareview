@@ -602,13 +602,13 @@ func (t *changeTreePane) rebuildFlatRows() {
 	}
 }
 
-// setTreeLayout 切换层级树/平铺列表并通知列表分支。
+// setTreeLayout 切换层级树/平铺列表并通知列表分支；分段控件只区分差异/
+// 目录，布局变化不影响它。
 func (ws *workspace) setTreeLayout(layout bool) {
 	ws.tree.layout = layout
 	if ws.tree.layoutSig != nil {
 		ws.tree.layoutSig.Set(layout)
 	}
-	ws.syncLeftModeSig()
 }
 
 // toggleChange 开合一个 branch 条目：展开=从收起集合里删掉（回到缺省展开），

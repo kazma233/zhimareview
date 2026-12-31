@@ -222,8 +222,11 @@ func TestRebuildDirRows(t *testing.T) {
 	ws.dirs.cache[root+"/demo/src"] = mustReadDir(t, root+"/demo/src")
 	ws.dirs.expanded = map[string]bool{root + "/demo": true, root + "/demo/src": true}
 	ws.dirs.rebuildRows(ws.root, ws.changes)
-	if len(ws.dirs.rows) != 4 {
-		t.Fatalf("rows after expand = %d, want 4 (demo/src/app.go/loose)", len(ws.dirs.rows))
+	if len(ws.dirs.rows) != 3 {
+		t.Fatalf("rows after expand = %d, want 3 (demo/src + app.go + loose)", len(ws.dirs.rows))
+	}
+	if ws.dirs.rows[0].label != "demo/src" || ws.dirs.rows[0].id != root+"/demo" || ws.dirs.rows[0].abs != root+"/demo/src" {
+		t.Errorf("compressed row = %+v, want label demo/src id demo abs demo/src", ws.dirs.rows[0])
 	}
 	// 文件行 app.go 带状态色 rank
 	found := false
@@ -270,24 +273,30 @@ func TestDirTreeRowToggle(t *testing.T) {
 		return false
 	}
 
-	// 点目录行展开，子层出现
+	// 点目录行展开：flat 默认把 demo/src 单链压成一行并显示子项
 	if err := tt.Click("demo"); err != nil {
 		t.Fatalf("click demo row: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if !dirRowsHas("src") {
-		t.Fatalf("first click did not expand: %+v", ws.dirs.rows)
+	if !dirRowsHas("demo/src") {
+		t.Fatalf("first click did not expand compressed chain: %+v", ws.dirs.rows)
+	}
+	if !dirRowsHas("app.go") {
+		t.Fatalf("first click did not show chain children: %+v", ws.dirs.rows)
 	}
 
-	// 再点同一行 → 收起
-	if err := tt.Click("demo"); err != nil {
-		t.Fatalf("click demo row again: %v", err)
+	// 再点同一行（链首行）→ 整链收起
+	if err := tt.Click("demo/src"); err != nil {
+		t.Fatalf("click compressed row again: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if dirRowsHas("src") {
-		t.Fatalf("second click did not collapse: %+v", ws.dirs.rows)
+	if dirRowsHas("app.go") {
+		t.Fatalf("second click did not collapse chain: %+v", ws.dirs.rows)
+	}
+	if !dirRowsHas("demo/src") {
+		t.Fatalf("collapsed chain should keep resolved label demo/src: %+v", ws.dirs.rows)
 	}
 }
 

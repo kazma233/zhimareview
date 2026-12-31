@@ -441,6 +441,11 @@ var (
 	icPanelRight = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`))
 	icAlert      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`))
 	icBranch     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`))
+	// 左栏差异视图的平铺列表开关（lucide list）。
+	icList = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>`))
+	// 左栏文件视图的 flat 开关：目录加减号表示收起中间层级/压平目录链
+	// （lucide folder-minus）。
+	icCompress = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>`))
 )
 
 // drawSearchIcon 画放大镜（全局搜索入口）：lucide search。
@@ -786,26 +791,25 @@ func loadingState() ui.Element {
 	})
 }
 
-// 左栏三档视图：diff树 / diff列表 / 目录。下标与标签顺序绑定；同一个
-// 分段控件替代原来的「切换左栏视图」与「切换列表布局」两个 icon 按钮。
+// 左栏头行两档分段控件的取值：差异 / 目录。下标与标签顺序绑定。
 const (
-	leftModeTree = iota
-	leftModeList
+	leftModeDiff = iota
 	leftModeFiles
 )
 
-// leftViewSegment 是左栏头行的三档分段控件：diff树/diff列表切回 diff 视图
-// 并分别落层级树/平铺列表；目录切到文件列表视图（按需加载目录）。
+// leftViewSegment 是左栏头行的两档分段控件：差异 / 目录。选「差异」切回
+// diff 视图（树/列表布局由右侧列表开关单独控制），选「目录」切到文件列表
+// 视图（按需加载目录）。
 func (ws *workspace) leftViewSegment(tk tokens) {
 	if ws.leftModeSig == nil {
 		ws.leftModeSig = ui.NewSignal(ws.leftMode())
 	}
-	seg := ui.Segmented(ws.leftModeSig, "diff树", "diff列表", "目录")
-	for i := range 3 {
-		// 左栏窄：收窄分段内边距，三档与头行标签/统计才能同排不溢出
+	seg := ui.Segmented(ws.leftModeSig, "差异", "目录")
+	for i := range 2 {
+		// 左栏窄：收窄分段内边距，两档与头行标签/统计/右侧开关才能同排不溢出
 		seg.Choice(i).Style(s.Padding(1, 8))
 	}
-	seg.Key("left-view-mode").Style(s.FontSize(tk.FontSM)).Label("左栏视图")
+	seg.Key("left-view-mode").Style(s.FontSize(tk.FontSM), s.Height(leftHeaderControlH(tk))).Label("左栏视图")
 	first := true
 	ui.Watch(ws.leftModeSig.Get, func(v, _ int) {
 		if first {
@@ -815,17 +819,75 @@ func (ws *workspace) leftViewSegment(tk tokens) {
 		if v == ws.leftMode() {
 			return
 		}
-		switch v {
-		case leftModeFiles:
+		if v == leftModeFiles {
 			ws.setLeftView(leftViewFiles)
-		case leftModeTree:
-			ws.setLeftView(leftViewDiff)
-			ws.setTreeLayout(false)
-		case leftModeList:
-			ws.setLeftView(leftViewDiff)
-			ws.setTreeLayout(true)
+			return
 		}
+		ws.setLeftView(leftViewDiff)
 	})
+}
+
+// leftHeaderControlH 是左栏头行分段控件与右侧开关的共用高度：两者并排，
+// 高度必须一致才不显得右边按钮更高。
+func leftHeaderControlH(tk tokens) func() float32 {
+	return func() float32 { return tk.RowH() - tk.Space(0.5)() }
+}
+
+// leftHeaderIconToggleStyle 是左栏头行分段右侧图标开关的共用样式：与分段
+// 整框同高的方形热区，无边框、无底色；按下只换图标色（Accent）。
+func leftHeaderIconToggleStyle(tk tokens) []s.Attr {
+	return []s.Attr{
+		s.Width(leftHeaderControlH(tk)),
+		s.Height(leftHeaderControlH(tk)),
+		s.TextColor(tk.Muted),
+		s.Hover(s.TextColor(tk.Text)),
+		s.Checked(s.TextColor(tk.Accent)),
+	}
+}
+
+// leftHeaderIconToggle 是左栏头行分段右侧的图标开关：无文字、无边框/底色，
+// 按下状态用图标颜色表达，含义走 Label/Tooltip；开关经 sync 落到业务状态。
+func (ws *workspace) leftHeaderIconToggle(tk tokens, sig *ui.Signal[bool], key, label, tooltip string, icon *ui.SVG, sync func(bool)) {
+	// ToggleBase 不带主题按钮外观（无内边距/边框/底色），行内 Align/Justify
+	// 居中，方形热区里的图标才落在正中。
+	ui.ToggleBase(sig).
+		Key(key).Label(label).Tooltip(tooltip).
+		Style(leftHeaderIconToggleStyle(tk)...).
+		Children(func() {
+			ui.Icon(icon).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+		})
+	first := true
+	ui.Watch(sig.Get, func(v, _ bool) {
+		if first {
+			first = false
+			return
+		}
+		sync(v)
+	})
+}
+
+// diffLayoutToggle 是差异视图头行的列表开关（按下=平铺列表，松开=层级树）；
+// 只改行派生，不重造头行。
+func (ws *workspace) diffLayoutToggle(tk tokens) {
+	ws.leftHeaderIconToggle(tk, ws.tree.layoutSig, "diff-layout-toggle", "diff 布局",
+		"diff 布局：按下为平铺列表，松开为层级树", icList, func(on bool) {
+			if on == ws.tree.layout {
+				return
+			}
+			ws.setTreeLayout(on)
+		})
+}
+
+// dirFlatToggle 是文件视图头行的 flat 开关（按下=单目录链压缩为一行，松开=
+// 逐级分行展开，默认按下）。只改目录行派生，不触发重读已缓存目录。
+func (ws *workspace) dirFlatToggle(tk tokens) {
+	ws.leftHeaderIconToggle(tk, ws.dirs.flatSig, "dir-flat-toggle", "flat 模式",
+		"flat 模式：按下时单目录链压缩为一行，松开时逐级分行展开", icCompress, func(on bool) {
+			if on == ws.dirs.flat {
+				return
+			}
+			ws.setDirFlat(on)
+		})
 }
 
 // imageZoom 是 zoomImageView 的缩放/平移状态：scale=1 即「适配元素框」（与
@@ -874,15 +936,15 @@ const (
 // 控件身份，调用方 Focus() 可把键盘焦点请求到图片上。事件与钳制逻辑按
 // 官方 ui/mobile.Zoomable 的桌面版改法：滚轮格是缩放（适配态无法平移），
 // Precise 滚动 scale=1 时放行给外层滚动容器。
-func zoomImageView(bm *ui.Bitmap, zoom *imageZoom, handle *ui.Element, label string) {
+func zoomImageView(src ui.ImageSource, zoom *imageZoom, handle *ui.Element, label string) {
 	if zoom.scale <= 0 {
 		zoom.scale = 1
 	}
 	if zoom.rev == nil {
 		zoom.rev = ui.NewSignal(0)
 	}
-	w0, h0 := bm.Size()
-	bw, bh := float32(w0), float32(h0)
+	w0, h0 := imageSourceSize(src)
+	bw, bh := w0, h0
 	// Focusable：点击即收焦点（框架 pointerDown 把焦点给命中链上第一个
 	// 可聚焦元素），键盘控制无需再点一次
 	box := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Role(ui.RoleImage).Focusable().Label(label)
@@ -892,6 +954,28 @@ func zoomImageView(bm *ui.Bitmap, zoom *imageZoom, handle *ui.Element, label str
 	// 视图只构建一次，Draw 不跟踪普通字段：缩放/平移状态变化后由这里
 	// 主动重绘；并排两列共享同一状态，两个视图都会收到。
 	ui.Watch(zoom.rev.Get, func(int, int) { box.Repaint() })
+	// 官方 Image 承载位图与 SVG（SVG 的 currentColor 取主题正文色、深色
+	// 主题配色由框架按主题解析）；Pose 以视口中心缩放平移，与原先手绘
+	// ImageRegion 的几何一致。SVG 光栅化尺寸由框架按 Pose 后的像素计算。
+	tk := appTokens()
+	box.Children(func() {
+		var img *ui.ImageElement
+		switch v := src.(type) {
+		case *ui.Bitmap:
+			img = ui.Image(v)
+		case *ui.SVG:
+			img = ui.Image(v)
+		default:
+			img = ui.Image(func() ui.ImageSource { return src })
+		}
+		img.Fit(ui.Contain).Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.TextColor(tk.Text),
+			s.Pose(func() s.Transform {
+				zoom.rev.Get()
+				return s.Transform{X: zoom.x, Y: zoom.y, Scale: zoom.scale}
+			}),
+		)
+	})
 	clamp := func() {
 		zoom.scale = max(1, min(zoom.scale, imageZoomMax))
 		// 平移极限=图片超出视口的一半：不足视口宽/高的轴钳回居中
@@ -1009,23 +1093,8 @@ func zoomImageView(bm *ui.Bitmap, zoom *imageZoom, handle *ui.Element, label str
 		}
 	})
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		if r.W <= 0 || r.H <= 0 {
-			return
-		}
 		// 布局后的真实矩形：事件期用它算锚点与钳制（同一帧即权威值）
 		zoom.w, zoom.h = r.W, r.H
-		// 基准 contain 矩形以框中心放大 scale 倍再平移；超出元素框的
-		// 部分由 Clip 裁掉（paintFn 不受元素框裁剪，须自己裁）
-		fw, fh := fitSize(bw, bh, r.W, r.H)
-		dst := ui.Rect{
-			X: r.X + r.W/2 - fw*zoom.scale/2 + zoom.x,
-			Y: r.Y + r.H/2 - fh*zoom.scale/2 + zoom.y,
-			W: fw * zoom.scale,
-			H: fh * zoom.scale,
-		}
-		p.Clip(r, 0, func() {
-			p.ImageRegion(bm, ui.Rect{}, dst, ui.ImageOptions{})
-		})
 	})
 }
 

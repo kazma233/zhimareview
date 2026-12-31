@@ -651,6 +651,44 @@ func seedHistoryDetail(t *testing.T, ws *workspace) {
 	}
 }
 
+// 空补丁提交也是「已加载完成」：同提交再次 loadCommitDetail 必须早退，
+// 不能因 detailText 为空反复重读、闪 loading。
+func TestEmptyCommitDetailEarlyReturn(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	gitInit(t, root)
+	gitRun(t, root, "commit", "--allow-empty", "-m", "empty")
+
+	ws := newWorkspace(nil)
+	ws.setMode("work")
+	ws.activeRepo = root
+	ws.setMainTab(1)
+	commits, err := git.LogCommits(root, 0, 0)
+	if err != nil || len(commits) == 0 {
+		t.Fatalf("LogCommits = %v, %v", err, err)
+	}
+	ws.hist.all = commits
+	ws.hist.commits = commits
+	ws.setCommits()
+	ws.setHistSel(0)
+	ws.loadCommitDetail(commits[0])
+	if ws.hist.detailLoading || !ws.hist.detailLoaded || ws.hist.detailText != "" {
+		t.Fatalf("empty commit detail: loading=%v loaded=%v text=%q",
+			ws.hist.detailLoading, ws.hist.detailLoaded, ws.hist.detailText)
+	}
+
+	// 同提交再请求（队列模式）：已加载完成应早退，不置 loading、不发起读取
+	q := &testQueue{}
+	ws.post = q.post
+	ws.loadCommitDetail(commits[0])
+	if ws.hist.detailLoading || !ws.hist.detailLoaded {
+		t.Fatalf("same empty commit reloaded: loading=%v loaded=%v",
+			ws.hist.detailLoading, ws.hist.detailLoaded)
+	}
+	if got := q.pending(); got != 0 {
+		t.Fatalf("same empty commit queued %d async tasks, want 0", got)
+	}
+}
+
 // 重过滤清掉选中后，补丁必须随详情一起释放：补丁是按选中加载的派生数据，
 // 选中消失后留在模型里是纯内存占用（大补丁提交可到十几 MB）。
 func TestRefilterReleasesCommitPatch(t *testing.T) {

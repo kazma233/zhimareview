@@ -140,7 +140,7 @@ func TestContentModeSwitchOnDiff(t *testing.T) {
 	waitDiffLoaded(t, ws)
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("查看 diff") || tt.HasText("差异") {
+	if tt.HasText("查看 diff") {
 		t.Fatalf("retired controls still present: %q", tt.Texts())
 	}
 	assertContentModeChoice(t, tt, "统一", false, true)
@@ -569,11 +569,11 @@ func zoomUntilVerticalPan(t *testing.T, tt *ui.Tester, ws *workspace, x, y float
 	t.Helper()
 	z := &ws.dirs.file.imgZoom
 	f := ws.dirs.file
-	if f == nil || f.bitmap == nil || z.w <= 0 || z.h <= 0 {
+	if f == nil || f.img.src == nil || z.w <= 0 || z.h <= 0 {
 		t.Fatalf("image viewport not ready: file=%v view=%vx%v", f, z.w, z.h)
 	}
-	w0, h0 := f.bitmap.Size()
-	_, fh := fitSize(float32(w0), float32(h0), z.w, z.h)
+	w0, h0 := imageSourceSize(f.img.src)
+	_, fh := fitSize(w0, h0, z.w, z.h)
 	for i := 0; i < 4 && fh*z.scale <= z.h; i++ {
 		tt.Wheel(ui.Point{X: float32(x), Y: float32(y)}, 0, -40, false, 0)
 	}

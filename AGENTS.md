@@ -15,7 +15,7 @@ zhimareview：MyGo（Go 原生 UI，GPU 绘制）单窗口多 tab git 查看工�
 - **线程模型**：MyGo 1.0 的 view 在窗口打开时于主线程构建一次，之后由 signal 驱动局部重建；MyGo API 可从任意 goroutine 调用——主线程上直接执行，其他 goroutine 的调用会投递到主线程并同步等待结果（不要在持有主线程也要获取的锁时调用；帧内直接调用窗口 API 如 `SetTitle` 是安全的）。后台数据更新一律经 `post`（= `win.Update`）回主线程，落地后 bump 对应视图信号；`App.Path` 线程安全。
 - **挂载契约**：布局内容必须在 `Children` 闭包内创建，闭包外的元素不会挂到该父节点；`ui.Dialog`、`ToastViewportBase` 等 layer 注册 API 在 view 顶层调用，由框架 layer 承载，不属于布局挂载。
 - **有状态控件**（Tabs/Segmented/TextInput/Split/两棵树）构建前统一 `.Key(...)`；输入/选择等高频状态存 `ui.Signal`，不 bump 整页，避免丢焦点与滚动位置。
-- **editor 生命周期**：beta.11 起统一/分栏切换复用同一 `DiffState`，框架负责重挂绘制；内容变化仍换新的 `DiffState`，用来重置滚动、展开等会话状态。
+- **editor 生命周期**：beta.11 起统一/分栏切换复用同一 `DiffState`，框架负责重挂绘制；同会话文本内容变化复用同一 `DiffState` 并 Reset 两侧缓冲保留滚动/展开/选区（首次打开、换文件或从图片/二进制切回文本才新建），同内容重读早退；只读文本同文件重载复用 `editor.State` 并 `Buffer.Reset`。
 - **剩余高度**用 Grow 不用 Fill（Fill=父容器 100%，叠加其他行后基数超限）。
 - **git 写操作**走进程内写互斥 + `index.lock` 撞锁退避重试，不绕过互斥另起写进程。
 - **后台只读管线**走 `loadAsync(ws, ctx, load, apply)`：取消由 workspace 的 `taskSlot`（重扫/换仓库/开关内容会话）与 `taskRoot`（`shutdown`）驱动，`ctx` 取消后落地不执行 `apply`；必须收尾的写操作、拨号、fetch/pull 传 `context.Background()`。`internal/git` 只读命令透传 `...Context(ctx)`，不把取消当读取失败。

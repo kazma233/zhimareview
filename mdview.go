@@ -282,7 +282,7 @@ func (p *mdSession) loadImage(raw string) (ui.ImageSource, error) {
 	if !st.exists {
 		st = mdFileStat{exists: true, size: int64(len(data))}
 	}
-	src, derr := decodeMDImage(rp, data)
+	src, _, derr := decodeImagePreview(rp, data)
 	p.recordRef(raw, rp, st)
 	if derr != nil {
 		noteFailure("markdown", key, "markdown.image.load_fail", errKind(derr), "host_id", hostID(p.remote))
@@ -290,15 +290,6 @@ func (p *mdSession) loadImage(raw string) (ui.ImageSource, error) {
 	}
 	recoverFailure("markdown", key, "markdown.image.recover")
 	return src, nil
-}
-
-// decodeMDImage 解码 Markdown 图片：.svg 走矢量解析，其余按位图解码
-// （PNG/JPEG/GIF/WebP/BMP 由包内 image 解码器注册覆盖）。
-func decodeMDImage(rp string, data []byte) (ui.ImageSource, error) {
-	if strings.EqualFold(path.Ext(rp), ".svg") {
-		return ui.ParseSVG(data)
-	}
-	return ui.DecodeBitmap(data)
 }
 
 // decodeMDDataURL 解码 Markdown 内嵌的 data: 图片（base64 或 percent 编码），

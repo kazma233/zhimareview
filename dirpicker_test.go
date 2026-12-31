@@ -20,8 +20,9 @@ type fakeFS struct {
 	dirs  map[string][]fsx.Entry
 	files map[string][]byte
 	// 调用计数：轮询刷新与懒加载的观察点（headless 同步，无竞态）
-	dirReads  int
-	fileReads int
+	dirReads     int
+	dirReadCount map[string]int
+	fileReads    int
 	// closes 记录 Close 调用次数：连接替换/作废路径的泄漏观察点
 	closes int
 	// done 模拟连接失活信号（nil = 无信号，与不可监测的假连接同义）；
@@ -78,6 +79,10 @@ func (i fakeInfo) Sys() any           { return nil }
 
 func (f *fakeFS) ReadDir(dir string) ([]fsx.Entry, error) {
 	f.dirReads++
+	if f.dirReadCount == nil {
+		f.dirReadCount = map[string]int{}
+	}
+	f.dirReadCount[dir]++
 	entries, ok := f.dirs[dir]
 	if !ok {
 		return nil, errors.New("fake: no such dir " + dir)

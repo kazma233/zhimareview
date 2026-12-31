@@ -18,6 +18,10 @@ func TestDirTreeTreeBaseSemantics(t *testing.T) {
 	if err := os.WriteFile(sub+"/deep.txt", []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// 根下再放一个文件，避免根单链自动展开改变默认收起断言
+	if err := os.WriteFile(root+"/other.txt", []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ws := newWorkspace(nil)
 	ws.setMode("work")
 	ws.root = root

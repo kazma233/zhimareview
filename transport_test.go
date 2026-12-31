@@ -996,6 +996,7 @@ func TestRemotePollRefresh(t *testing.T) {
 		files: map[string][]byte{"/home/tester/README.md": []byte("# hello\n")},
 	}
 	ws := newWorkspace(nil)
+	ws.setDirFlat(false)
 	ws.dirPick.fs = f
 	ws.chooseDirConnected("ssh://u@h:2222/home/tester", f)
 	ws.setLeftView(leftViewFiles)
@@ -1590,15 +1591,21 @@ func TestScanFindFailureKeepsModel(t *testing.T) {
 // 不重置：走 connectRemote 的真实落地分支。
 func TestConnectRemoteSameRootResumesSession(t *testing.T) {
 	ws := newWorkspace(nil)
-	first := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}, files: map[string][]byte{"/srv/proj/a.txt": []byte("v1\n")}}
+	first := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{
+		"/srv/proj":     {fdir("src")},
+		"/srv/proj/src": {},
+	}, files: map[string][]byte{"/srv/proj/a.txt": []byte("v1\n")}}
 	ws.chooseDirConnected("ssh://u@h:2222/srv/proj", first)
+	// 根下只有 src：flat 默认自动展开这条单链。
 	ws.setLeftView(leftViewFiles)
-	ws.toggleDir("ssh://u@h:2222/srv/proj/src")
 	ws.openFile("ssh://u@h:2222/srv/proj/a.txt")
 	if ws.dirs.file == nil {
 		t.Fatal("file should be open")
 	}
-	second := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}, files: map[string][]byte{"/srv/proj/a.txt": []byte("v2\n")}}
+	second := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{
+		"/srv/proj":     {fdir("src")},
+		"/srv/proj/src": {},
+	}, files: map[string][]byte{"/srv/proj/a.txt": []byte("v2\n")}}
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return second, nil }
 
 	// 断线态 → 手动重连开密码模态（预填当前根）→ 输入密码连接
@@ -1762,7 +1769,10 @@ func TestRestoreKeyProfileAutoTryResetsRootState(t *testing.T) {
 	ws.dirs.cache[ws.root] = []fsEntry{{name: "stale", abs: spec + "/stale", folder: true}}
 	ws.dirs.expanded[ws.root+"/stale"] = true
 	ws.dirs.fail[ws.root] = "stale failure"
-	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{"/srv/proj": {fdir("src")}}}
+	f := &fakeFS{home: "/home/u", dirs: map[string][]fsx.Entry{
+		"/srv/proj":     {fdir("src")},
+		"/srv/proj/src": {},
+	}}
 	ws.dialRemote = func(*fsx.Remote, string, bool) (fsx.FS, error) { return f, nil }
 
 	ws.restoreRemoteRoot(&fsx.Remote{User: "u", Host: "h", Port: 2222}, "/srv/proj")
@@ -1772,8 +1782,11 @@ func TestRestoreKeyProfileAutoTryResetsRootState(t *testing.T) {
 	if len(ws.dirs.cache[ws.root]) != 1 || ws.dirs.cache[ws.root][0].name != "src" {
 		t.Fatalf("dir cache = %+v, want reset then loaded fresh", ws.dirs.cache[ws.root])
 	}
-	if len(ws.dirs.expanded) != 0 {
-		t.Fatalf("expanded dirs = %v, want reset", ws.dirs.expanded)
+	if ws.dirs.expanded[spec+"/stale"] {
+		t.Fatalf("stale expanded dir survived reset: %v", ws.dirs.expanded)
+	}
+	if !ws.dirs.expanded[spec+"/src"] {
+		t.Fatalf("expanded dirs = %v, want root single-chain src auto expanded", ws.dirs.expanded)
 	}
 	if ws.dirs.fail[ws.root] != "" {
 		t.Fatalf("dir failure = %q, want cleared by reset", ws.dirs.fail[ws.root])

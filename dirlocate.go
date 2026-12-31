@@ -121,34 +121,31 @@ func (ws *workspace) locateFileInList(abs string) {
 	}
 	ws.dirs.locate = dirLocate{target: abs, parent: chain[len(chain)-1]}
 	// 先展开祖先，再走统一激活入口：ensureDirView 会把已展开的缓存目录
-	// 一并重读，避免隐藏期间缓存过期。
+	// 一并重读、按显式入口重试失败层一次并推进链加载，避免隐藏期间缓存
+	// 过期；失败层只由这次显式入口尝试一次，后续 reload 落地不再重试。
 	for _, dir := range chain[1:] {
 		ws.dirs.expanded[dir] = true
 	}
-	rootCached := ws.dirRefreshable(ws.root)
-	if ws.leftView != leftViewFiles {
+	_, rootHadCache := ws.dirs.cache[ws.root]
+	viewChanged := ws.leftView != leftViewFiles
+	if viewChanged {
 		ws.setLeftView(leftViewFiles)
 	} else {
 		ws.ensureDirView()
 	}
-	// 根命中缓存时 ensureDirView 已统一重读已展开缓存目录；根未命中时
-	// 链上已缓存的祖先单独刷新，保证定位以最新目录内容判定。
-	var refresh []string
-	if !rootCached {
+	// 根原本未缓存时 ensureDirView 只首读根、不重读已展开的缓存祖先；
+	// 定位前单独刷新链上已缓存祖先，保证目标消失判定基于最新目录内容。
+	if !rootHadCache {
+		var refresh []string
 		for _, dir := range chain[1:] {
-			if ws.dirRefreshable(dir) {
+			if ws.dirs.dirRefreshable(dir) {
 				refresh = append(refresh, dir)
 			}
 		}
+		if len(refresh) > 0 {
+			ws.reloadDirs(refresh)
+		}
 	}
-	for _, dir := range chain {
-		ws.loadDir(dir)
-	}
-	if len(refresh) > 0 {
-		ws.reloadDirs(refresh)
-	}
-	ws.dirs.rebuildRows(ws.root, ws.changes)
-	bumpSig(&ws.dirs.rev)
 	ws.settleDirLocate()
 }
 
