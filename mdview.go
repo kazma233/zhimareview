@@ -257,8 +257,12 @@ func (p *mdSession) handleLink(raw string) bool {
 // loadImage 实现 markdown.Options.LoadImage：经会话捕获的 fs 读取（本地 os、
 // 远程 SFTP 同一条路），解码后回填框架；每次尝试都把解析路径与 stat 快照
 // 记进 refs，刷新检查据此判断文件是否变化。data: 内嵌图片直接在内存解码，
-// 不落 refs（没有文件可监听/stat）。
-func (p *mdSession) loadImage(raw string) (ui.ImageSource, error) {
+// 不落 refs（没有文件可监听/stat）。ctx 在视图卸载/文档变化后被框架取消：
+// SFTP 读取贵，取消后不再发起。
+func (p *mdSession) loadImage(ctx context.Context, raw string) (ui.ImageSource, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if strings.HasPrefix(raw, "data:") {
 		src, derr := decodeMDDataURL(raw)
 		if derr != nil {

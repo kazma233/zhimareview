@@ -100,6 +100,26 @@
 > `go tool mygo vet .`、`go build -tags e2e ./...`、`go test ./...`、
 > `CGO_ENABLED=0 go test ./...` 与 `go tool mygo build -skip-dmg` 全部通过。
 > 窗口内渲染与交互需人工冒烟。
+>
+> 2027-01-01：依赖升级到 MyGo 1.0.0-beta.20。破坏性变更仅 `ui/markdown`
+> 的 `Options.LoadImage` 签名（`func(string)` → `func(context.Context, string)`）：
+> `mdview.go` 的 `loadImage` 加 ctx 参数，入口处取消即早退（SFTP 读取贵）；
+> 框架新增的 6 worker 并发上限与 128 MiB LRU 解码缓存免费获得，本项目无
+> 对应自制件。`go tool mygo migrate-ui .` 把 `notify*`/`dismissNotice`
+> 六处调用点连同定义改写为「去 `*ui.Context` 参数、函数体内 `ui.Current()`」
+> ——已整体回退并确认为工具误报：它对本包内所有带上下文参数的函数套用
+> 1.0 组件规则，但 `notify*` 不是组件，调用点含原生应用菜单（框架分发
+> Click 不推入窗口上下文，`ui.Current()` 会 panic）与 headless 同步路径
+> （无窗口，需 nil 安全跳过）；显式穿参正是 migration.md 的官方口径
+> （goroutine/线程外先捕获再 Post）。后续升级再遇到这 6 条 TODO 直接
+> 忽略，不落 `-write` 后的改写。框架补丁盘点：坑 11（选区显式空值起步，
+> 已收敛在 `newSelList` 唯一构造点）、坑 14（Grow 契约）、dirpicker 选区
+> 跟随滚动（列表不拿焦点的设计选择）与 menudot（原生菜单 PNG 图标）均非
+> 可撤补丁，beta.20 变更清单无对应修复。`go vet ./...`、
+> `go tool mygo vet .`、`go build -tags e2e ./...`、`go test ./...` 与
+> `CGO_ENABLED=0 go test ./...` 全部通过。beta.20 的内联控件高度对齐
+> （#4970）、Windows IME（#4969/#5038/#5050）、剪贴板 TYMED_HGLOBAL
+> （#4946）、SVG CSS/虚线修复与列表布局修复需窗口内人工冒烟。
 
 2026-12-31（左栏头行改两档分段 + 上下文开关）：左栏头行由三档分段
 `diff树 / diff列表 / 目录` 改为两档 `差异 / 目录`；分段右侧是当前视图的
