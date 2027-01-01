@@ -1,0 +1,15 @@
+# 仓库统一 LF：blob 已全 LF，Go 工具链（gofmt/migrate-ui）也只写 LF；
+# eol 在 text=auto 上不生效，按扩展名显式 text + eol 落地，
+# 消除 autocrlf 往返造成的「有变更但内容一样」噪音。
+* text=auto
+*.go text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
+LICENSE text eol=lf
+.gitignore text eol=lf
+# Windows 专属脚本按 CRLF 往返：在 Windows 编辑器里改不会产生换行符噪音
+*.ps1 text eol=crlf
+*.png binary
